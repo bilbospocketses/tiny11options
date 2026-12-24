@@ -530,7 +530,7 @@ public class BuildHandlers : IBridgeHandler
     }
 
     private static Bridge.BridgeMessage Error(string msg)
-        => new() { Type = "handler-error", Payload = new JsonObject { ["message"] = msg } };
+        => Bridge.BridgeMessage.HandlerError("start-build", msg);
 
     // Catch-all dismount for the source ISO when a build was killed or crashed
     // before its own try/finally Dismount-Tiny11Source could run. Only acts on

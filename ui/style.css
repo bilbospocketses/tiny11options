@@ -460,6 +460,13 @@ section.customize .row {
     color: var(--fg-muted);
 }
 
+/* Result of the last profile save or load; an error uses .error instead. */
+.profile-status {
+    margin: var(--gap) 0;
+    color: var(--fg-muted);
+    font-size: 13px;
+}
+
 /* Drill-in (Step 2) */
 section.drill h2 {
     margin: var(--gap) 0;

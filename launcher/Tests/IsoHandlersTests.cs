@@ -26,4 +26,12 @@ public class IsoHandlersTests
         Assert.Equal(expectedType, reply!.Type);
         Assert.Equal(@"D:\a.iso", reply.Payload!["path"]!.ToString());
     }
+
+    [Fact]
+    public async Task ValidateIso_WithoutAPath_NamesTheRequest()
+    {
+        var reply = await new IsoHandlers(new PwshRunner(), Path.GetTempPath()).HandleAsync("validate-iso", new JsonObject());
+        Assert.Equal("handler-error", reply!.Type);
+        Assert.Equal("validate-iso", reply.Payload!["requestType"]!.ToString());
+    }
 }

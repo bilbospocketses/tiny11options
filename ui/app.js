@@ -124,6 +124,8 @@ const state = {
     enableNet35: false,
     drilledCategory: null,
     search: '',
+    profileStatus: null,       // { kind: 'progress' | 'success' | 'error', message } of the last profile save or load
+    openFolderError: '',
     building: false,
     validating: false,         // true while we're awaiting iso-validated / iso-error
     // v1.0.9 smoke 2: path validation (parallels iso-validated pattern).
@@ -524,7 +526,9 @@ function renderStep3SummaryCards() {
         ),
         state.coreMode
             ? el('div', { class: 'step3-row' }, el('span', { class: 'lbl' }, 'Note'), el('span', { class: 'val' }, "Customizations don't apply to Core builds — Core builds a fixed minimal image."))
-            : el('div', { class: 'step3-row' }, el('span', { class: 'lbl' }, 'Applied'), el('span', { class: 'val' }, `${totalApplied} items (out of ${state.catalog.items.length})`))
+            : el('div', { class: 'step3-row' }, el('span', { class: 'lbl' }, 'Applied'), el('span', { class: 'val' }, `${totalApplied} items (out of ${state.catalog.items.length})`)),
+        // A load that failed, or has not finished, means these are not the profile's items.
+        state.profileStatus && state.profileStatus.kind !== 'success' ? renderProfileStatus() : null
     );
 
     return [pathsCard, modeCard, customCard];
@@ -863,9 +867,14 @@ function renderCompleteCard() {
         el('h2', null, 'Build complete'),
         el('p', null, `Output: ${c.outputPath}`),
         el('div', { class: 'row' },
-            el('button', { onclick: () => ps({ type: 'open-folder', payload: { path: c.outputPath } }) }, 'Open output folder'),
+            el('button', { onclick: () => {
+                state.openFolderError = '';
+                renderStep();
+                ps({ type: 'open-folder', payload: { path: c.outputPath } });
+            } }, 'Open output folder'),
             el('button', { onclick: () => ps({ type: 'close', payload: {} }) }, 'Close')
         ),
+        state.openFolderError ? el('div', { class: 'error', role: 'alert' }, state.openFolderError) : null,
         renderCompletionCleanupBlock()
     );
 }
@@ -953,6 +962,7 @@ function bulkSelectButton(items, resolved) {
         disabled: unlocked.length === 0,
         onclick: () => {
             unlocked.forEach(it => state.selections[it.id] = target);
+            state.profileStatus = null;
             renderStep();
         }
     }, label);
@@ -972,6 +982,7 @@ function renderItemRow(it, r, badge) {
                 'aria-describedby': `item-desc-${it.id}`,
                 onchange: ev => {
                     state.selections[it.id] = ev.target.checked ? 'apply' : 'skip';
+                    state.profileStatus = null;
                     renderStep();
                 }
             }),
@@ -981,6 +992,14 @@ function renderItemRow(it, r, badge) {
             r.locked ? el('span', { class: 'lock' }, `🔒 Locked — kept because: ${r.lockedBy.join(', ')}`) : null
         )
     );
+}
+
+function renderProfileStatus() {
+    const s = state.profileStatus;
+    if (!s) return null;
+    return s.kind === 'error'
+        ? el('div', { class: 'error', role: 'alert' }, s.message)
+        : el('div', { class: 'profile-status', role: 'status' }, s.message);
 }
 
 function countsByCategory(resolved) {
@@ -1045,8 +1064,9 @@ function renderCustomizeStep() {
                 ps({ type: 'browse-save-file', payload: { context: 'profile-save', title: 'Save profile as...', filter: 'JSON|*.json', defaultName: 'profile.json' } });
             } }, 'Save profile...'),
             el('button', { onclick: () => ps({ type: 'browse-file', payload: { context: 'profile-load', title: 'Load profile...', filter: 'JSON|*.json|All files|*.*' } }) }, 'Load profile...'),
-            el('button', { onclick: () => { resetSelections(); renderStep(); } }, 'Reset to defaults')
+            el('button', { onclick: () => { resetSelections(); state.profileStatus = null; renderStep(); } }, 'Reset to defaults')
         ),
+        renderProfileStatus(),
         el('div', { class: 'card-grid' }, cards)
     );
 }
@@ -1081,8 +1101,9 @@ function renderSearchResults(term, resolved) {
                     ps({ type: 'browse-save-file', payload: { context: 'profile-save', title: 'Save profile as...', filter: 'JSON|*.json', defaultName: 'profile.json' } });
                 } }, 'Save profile...'),
                 el('button', { onclick: () => ps({ type: 'browse-file', payload: { context: 'profile-load', title: 'Load profile...', filter: 'JSON|*.json|All files|*.*' } }) }, 'Load profile...'),
-                el('button', { onclick: () => { resetSelections(); renderStep(); } }, 'Reset to defaults')
-            )
+                el('button', { onclick: () => { resetSelections(); state.profileStatus = null; renderStep(); } }, 'Reset to defaults')
+            ),
+            renderProfileStatus()
         ),
         matchingItems.length === 0
             ? el('p', { class: 'hint' }, `No items match "${state.search}".`)
@@ -1378,9 +1399,13 @@ onPs(msg => {
         else if (p.context === 'profile-save') {
             ps({ type: 'save-profile', payload: { path: p.path, selections: pendingSaveProfileSelections } });
             pendingSaveProfileSelections = null;
+            state.profileStatus = { kind: 'progress', message: 'Saving profile…' };
+            renderStep();
         }
         else if (p.context === 'profile-load') {
             ps({ type: 'load-profile', payload: { path: p.path } });
+            state.profileStatus = { kind: 'progress', message: 'Loading profile…' };
+            renderStep();
         }
     } else if (msg.type === 'profile-loaded') {
         resetSelections();
@@ -1390,6 +1415,7 @@ onPs(msg => {
         // view from before the load.
         state.search = '';
         state.drilledCategory = null;
+        state.profileStatus = { kind: 'success', message: `Profile loaded: ${p.path}` };
         renderStep();
     }
 });
@@ -1452,30 +1478,39 @@ onPs(msg => {
         // pwsh. No UI change needed — cleanup-progress markers carry the
         // narrative from here.
     } else if (msg.type === 'profile-saved') {
-        // v1: log only; future: transient toast.
-        console.log('Profile saved:', p.path);
+        state.profileStatus = { kind: 'success', message: `Profile saved: ${p.path}` };
+        renderStep();
     } else if (msg.type === 'handler-error') {
         console.error('Handler error:', p.message);
-        // If a cleanup or cancel-and-cleanup was in flight, surface to the UI
-        // — otherwise a thrown handler (e.g. Process.Start) leaves the user
-        // stuck on a "Starting cleanup…" spinner forever. The Retry cleanup
-        // button on the error status row gives them a way out.
-        if (state.cleaning || state.pendingCleanupAfterCancel) {
+        // requestType names the request that failed. Only that request's state changes: a profile that is rejected while
+        // a build runs says nothing about the build.
+        const request = p.requestType;
+        const message = p.message || 'unknown error';
+        if (state.cleaning && (request === 'start-cleanup' || request === 'cancel-build')) {
+            // Without this the user is stuck on a "Starting cleanup…" spinner. The Retry cleanup button on the error
+            // row gives them a way out.
             state.cleaning = false;
             state.pendingCleanupAfterCancel = false;
-            state.cleanupStatus = { kind: 'error', message: 'Cleanup handler failed: ' + (p.message || 'unknown') };
+            state.cleanupStatus = { kind: 'error', message: 'Cleanup handler failed: ' + message };
             renderStep();
-        } else if (state.building) {
-            // start-build was rejected by C# server-side guards (empty outputIso /
-            // source, or some other handler-level failure) before the subprocess
-            // spawned. The Build ISO onclick had already set state.building=true,
-            // so we'd otherwise hang on the progress screen forever. Reset and
-            // surface the message; client-side gates make this rare in practice
-            // (defense in depth), so an alert is acceptable for v1.0.0 rather
-            // than building a dedicated inline banner.
+        } else if (state.building && request === 'start-build') {
+            // The launcher refused before it started a build process, and the Build ISO click had already set
+            // state.building, so the progress screen would stay forever. The client-side gates make this rare, so an
+            // alert will do.
             state.building = false;
             renderStep();
-            window.alert('Build could not start: ' + (p.message || 'unknown error'));
+            window.alert('Build could not start: ' + message);
+        } else if (state.validating && request === 'validate-iso') {
+            stopValidationSpinner();
+            state.sourceError = message;
+            renderStep();
+        } else if (request === 'save-profile' || request === 'load-profile') {
+            const verb = request === 'save-profile' ? 'saved' : 'loaded';
+            state.profileStatus = { kind: 'error', message: `Profile not ${verb}: ${message}` };
+            renderStep();
+        } else if (request === 'open-folder') {
+            state.openFolderError = message;
+            renderStep();
         }
     }
 });

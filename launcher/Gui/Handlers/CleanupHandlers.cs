@@ -156,5 +156,5 @@ public class CleanupHandlers : IBridgeHandler
     }
 
     private static Bridge.BridgeMessage Error(string msg)
-        => new() { Type = "handler-error", Payload = new JsonObject { ["message"] = msg } };
+        => Bridge.BridgeMessage.HandlerError("start-cleanup", msg);
 }

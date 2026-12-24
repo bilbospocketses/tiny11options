@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Step 3 no longer says "0 items" when every item will be removed.** Going from Step 1 straight to "3. Build", or choosing "Reset to defaults", showed that nothing would be removed, but the build then applied the catalog defaults, which remove everything. The page now holds and sends the defaults from the start.
 - **Loading a profile no longer freezes the output path.** A profile holds only the item choices, so the automatic output path keeps following Core mode and the scratch directory.
 - **Step 2 works from the keyboard, and with a screen reader.** Space on an item did nothing except raise a script error, so an item could be changed only with the mouse. The checkboxes now also have names, the update dialog closes on Escape, and Tab no longer leaves that dialog for the page behind it.
+- **A rejected profile or a failed profile save is reported.** Both left the page unchanged, so it was easy to believe a profile had loaded and to build with the old choices. Step 2 now shows the result of the last load or save, and Step 3 shows a load that failed. A failed "Open output folder" is reported too.
+- **An unrelated error no longer takes the page out of a running build.** When a profile was rejected while a build ran, the page said "Build could not start", removed Cancel and offered Build ISO, while the build went on. Every error now names the request it belongs to, and changes only that request's state.
 
 ### Added
 
