@@ -52,8 +52,12 @@ Describe 'ui/app.js -- cleanup wiring' {
             $script:content | Should -Match "function startCleanupFlow[\s\S]{0,400}state\.cleaning\s*=\s*true[\s\S]{0,200}kind:\s*'progress'"
         }
 
-        It 'navigates to Step 3 (building=false, completed=null, step=build)' {
-            $script:content | Should -Match "function startCleanupFlow[\s\S]{0,600}state\.building\s*=\s*false[\s\S]{0,200}state\.completed\s*=\s*null[\s\S]{0,200}state\.step\s*=\s*'build'"
+        It 'navigates to Step 3 (building=false, buildError=null, step=build)' {
+            $script:content | Should -Match "function startCleanupFlow[\s\S]{0,600}state\.building\s*=\s*false[\s\S]{0,200}state\.buildError\s*=\s*null[\s\S]{0,200}state\.step\s*=\s*'build'"
+        }
+
+        It 'keeps state.completed (a cleanup retry must not drop the "Build complete" card)' {
+            $script:content | Should -Not -Match 'function startCleanupFlow[\s\S]{0,800}state\.completed\s*=\s*null[\s\S]{0,800}function backToBuild'
         }
 
         It "posts start-cleanup with state.mountDir + state.sourceDir" {
@@ -178,8 +182,15 @@ Describe 'ui/app.js -- cleanup wiring' {
             $script:content | Should -Match 'function renderComplete[\s\S]{0,800}renderCompletionCleanupBlock\(\)'
         }
 
-        It 'passes outputIso: state.outputPath to start-cleanup (engages script-side ISO guard)' {
-            $script:content | Should -Match "function renderCompletionCleanupBlock[\s\S]{0,1500}type:\s*'start-cleanup'[\s\S]{0,400}outputIso:\s*state\.outputPath"
+        It 'passes outputIso: state.lastBuiltIso to start-cleanup (engages script-side ISO guard)' {
+            $script:content | Should -Match "function renderCompletionCleanupBlock[\s\S]{0,1500}type:\s*'start-cleanup'[\s\S]{0,400}outputIso:\s*state\.lastBuiltIso"
+        }
+
+        It 'every start-cleanup post names the finished ISO' {
+            $posts = [regex]::Matches($script:content, "type:\s*'start-cleanup'")
+            $guarded = [regex]::Matches($script:content, "type:\s*'start-cleanup',\s*payload:\s*\{[^}]*outputIso:\s*state\.lastBuiltIso")
+            $posts.Count | Should -BeGreaterThan 0
+            $guarded.Count | Should -Be $posts.Count
         }
 
         It 'labels the button "Clean up scratch directory"' {
@@ -265,7 +276,7 @@ Describe 'ui/app.js -- cleanup wiring' {
             $script:content | Should -Match 'takeown /F[\s\S]{0,200}/R /D Y'
             $script:content | Should -Match 'icacls[\s\S]{0,200}/grant Administrators:F'
             # Both mount and source dirs targeted by Remove-Item.
-            $script:content | Should -Match 'Remove-Item -Path[\s\S]{0,300}\$\{mount\}[\s\S]{0,400}Remove-Item -Path[\s\S]{0,300}\$\{source\}'
+            $script:content | Should -Match 'Remove-Item -LiteralPath \$\{psQuote\(mount\)\}[\s\S]{0,400}Remove-Item -LiteralPath \$\{psQuote\(source\)\}'
         }
     }
 

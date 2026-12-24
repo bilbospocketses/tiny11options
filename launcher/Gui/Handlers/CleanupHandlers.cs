@@ -37,10 +37,9 @@ public class CleanupHandlers : IBridgeHandler
     {
         var mountDir = payload?["mountDir"]?.ToString() ?? "";
         var sourceDir = payload?["sourceDir"]?.ToString() ?? "";
-        // Optional: build-complete cleanup carries the output ISO path so the
-        // PS script can refuse to wipe a target that contains the deliverable.
-        // Cancel/error cleanup omits it (no completed ISO to protect).
-        var outputIso = payload?["outputIso"]?.ToString() ?? "";
+        // The ISO of the last finished build, empty when there is none. The PS
+        // script refuses to wipe a target that contains it.
+        var outputIso = IsoToProtect(payload?["outputIso"]?.ToString() ?? "");
 
         if (string.IsNullOrWhiteSpace(mountDir) || string.IsNullOrWhiteSpace(sourceDir))
         {
@@ -137,6 +136,10 @@ public class CleanupHandlers : IBridgeHandler
         }
         catch { /* malformed line -- ignore */ }
     }
+
+    // The script judges the path alone, and tells the user to move the ISO out and try again. Once it has been moved
+    // there is nothing left to protect, and naming the old path would make every retry fail.
+    internal static string IsoToProtect(string outputIso) => File.Exists(outputIso) ? outputIso : "";
 
     // Extracted for testability: builds the powershell.exe -Arguments string.
     // Callers that need to unit-test the routing can invoke this directly via

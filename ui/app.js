@@ -140,6 +140,9 @@ const state = {
     validatingOutput: false,
     validatingStart: 0,        // Date.now() when validation kicked off — drives the elapsed counter
     completed: null,
+    // The ISO of the last finished build. Every cleanup names it, so the cleanup script can refuse to delete it.
+    // state.outputPath will not do: it can be edited after the build.
+    lastBuiltIso: '',
     progress: null,
     buildError: null,
     buildDetailsOpen: false,
@@ -418,8 +421,8 @@ function canMoveForward() {
 }
 
 function updateNav() {
-    document.getElementById('back-btn').disabled = state.step === 'source' || state.building || !!state.completed;
-    document.getElementById('next-btn').disabled = !canAdvance() || state.building || !!state.completed;
+    document.getElementById('back-btn').disabled = state.step === 'source' || state.building;
+    document.getElementById('next-btn').disabled = !canAdvance() || state.building;
 }
 
 function canAdvance() {
@@ -549,6 +552,7 @@ function renderIdleCtaCard() {
                 if (buildDisabled) return;
                 state.building = true;
                 state.buildError = null;
+                state.progress = null;
                 state.cleaning = false;
                 state.cleanupStatus = null;
                 state.pendingCleanupAfterCancel = false;
@@ -589,6 +593,13 @@ function renderIdleCtaCard() {
 // dism /Unmount-Image, DISM marches to 100% then errors with 0xc1420117
 // ("directory could not be completely unmounted") because the hive files are
 // still in use. C5h-iteration regression: 2026-05-12.
+//
+// The paths are single-quoted, and Remove-Item takes them with -LiteralPath, because PowerShell expands $name in double
+// quotes and reads [1] in -Path as a pattern: such a command would delete nothing and say nothing.
+function psQuote(text) {
+    // PowerShell also ends a single-quoted string at a typographic quote.
+    return "'" + text.replace(/['\u2018-\u201B]/g, '$&$&') + "'";
+}
 function buildCleanupCommands(mount, source) {
     return [
         '# Recovery sequence -- run ALL commands in order, top to bottom. Individual',
@@ -615,12 +626,12 @@ function buildCleanupCommands(mount, source) {
         'reg unload HKLM\\zSOFTWARE',
         'reg unload HKLM\\zSYSTEM',
         '',
-        `dism /unmount-image /mountdir:"${mount}" /discard`,
+        `dism /unmount-image ${psQuote('/mountdir:' + mount)} /discard`,
         `dism /cleanup-mountpoints`,
-        `takeown /F "${mount}" /R /D Y`,
-        `icacls "${mount}" /grant Administrators:F /T /C`,
-        `Remove-Item -Path "${mount}" -Recurse -Force -ErrorAction SilentlyContinue`,
-        `Remove-Item -Path "${source}" -Recurse -Force -ErrorAction SilentlyContinue`,
+        `takeown /F ${psQuote(mount)} /R /D Y`,
+        `icacls ${psQuote(mount)} /grant Administrators:F /T /C`,
+        `Remove-Item -LiteralPath ${psQuote(mount)} -Recurse -Force -ErrorAction SilentlyContinue`,
+        `Remove-Item -LiteralPath ${psQuote(source)} -Recurse -Force -ErrorAction SilentlyContinue`,
     ];
 }
 
@@ -633,10 +644,22 @@ function startCleanupFlow() {
     state.cleaning = true;
     state.cleanupStatus = { kind: 'progress', message: 'Starting cleanup…' };
     state.building = false;
-    state.completed = null;
+    state.buildError = null;
+    // state.completed stays: a retry of the cleanup after a finished build must not take its "Build complete" card away.
     state.step = 'build';
     renderStep();
-    ps({ type: 'start-cleanup', payload: { mountDir: state.mountDir, sourceDir: state.sourceDir } });
+    ps({ type: 'start-cleanup', payload: { mountDir: state.mountDir, sourceDir: state.sourceDir, outputIso: state.lastBuiltIso } });
+}
+
+// Leaves the result of the last build, so another one can start.
+function backToBuild() {
+    state.buildError = null;
+    state.completed = null;
+    state.openFolderError = '';
+    // A failed cleanup keeps Build ISO disabled. That is right while the image is still mounted, but not after a
+    // finished build, where only leftover folders remain.
+    if (!state.mountActive && !state.cleaning) state.cleanupStatus = null;
+    renderStep();
 }
 
 // Two-step flow for mid-build "Cancel build & clean up": send cancel-build now,
@@ -687,7 +710,7 @@ function renderCleanupBlock() {
     if (!mount || !source) return null;
 
     const cmds = buildCleanupCommands(mount, source);
-    const tooltip = 'Runs the six cleanup commands automatically. WARNING: dism /cleanup-mountpoints clears the system-wide DISM mount-point cache — only click this if no other DISM operations are running on this machine.';
+    const tooltip = 'Runs the cleanup commands below automatically. WARNING: dism /cleanup-mountpoints clears the system-wide DISM mount-point cache — only click this if no other DISM operations are running on this machine.';
 
     const cleanupButton = el('button', {
         class: 'cleanup-warn-button',
@@ -829,7 +852,7 @@ function renderCompletionCleanupBlock() {
             ps({ type: 'start-cleanup', payload: {
                 mountDir: mount,
                 sourceDir: source,
-                outputIso: state.outputPath || '',
+                outputIso: state.lastBuiltIso,
             } });
             renderStep();
         },
@@ -853,7 +876,7 @@ function renderCompletionCleanupBlock() {
     return el('div', { class: 'completion-cleanup' },
         el('p', { style: 'margin: 0 0 8px 0;' },
             'Optional: remove temporary scratch directories used during the build. The output ISO at ',
-            el('code', null, state.outputPath || '—'),
+            el('code', null, state.lastBuiltIso),
             ' will NOT be touched -- only the work subdirectories under the scratch root.'
         ),
         cleanupButton,
@@ -872,6 +895,7 @@ function renderCompleteCard() {
                 renderStep();
                 ps({ type: 'open-folder', payload: { path: c.outputPath } });
             } }, 'Open output folder'),
+            el('button', { onclick: backToBuild }, 'Back to build'),
             el('button', { onclick: () => ps({ type: 'close', payload: {} }) }, 'Close')
         ),
         state.openFolderError ? el('div', { class: 'error', role: 'alert' }, state.openFolderError) : null,
@@ -892,7 +916,10 @@ function renderErrorCard() {
         children.push(el('p', { class: 'log-hint' }, 'Full build log: ', el('code', null, e.logPath)));
     }
     if (cleanupBlock) children.push(cleanupBlock);
-    children.push(el('button', { onclick: () => { state.buildError = null; ps({ type: 'close', payload: {} }); } }, 'Close'));
+    children.push(el('div', { class: 'row' },
+        el('button', { onclick: backToBuild }, 'Back to build'),
+        el('button', { onclick: () => ps({ type: 'close', payload: {} }) }, 'Close')
+    ));
     return el('div', { class: 'step3-card error' }, ...children);
 }
 
@@ -901,6 +928,7 @@ function renderBuildStep() {
     const [pathsCard, modeCard, customCard] = renderStep3SummaryCards();
 
     let card4;
+    let leftover = null;
     if (state.building) {
         card4 = renderProgressCard();
     } else if (state.completed) {
@@ -909,6 +937,8 @@ function renderBuildStep() {
         card4 = renderErrorCard();
     } else {
         card4 = renderIdleCtaCard();
+        // Still offered here while the last build's image is mounted, for a user who went back or whose cleanup failed.
+        leftover = renderCleanupBlock();
     }
 
     return el('section', { class: 'build step3-stack' },
@@ -916,7 +946,8 @@ function renderBuildStep() {
         pathsCard,
         modeCard,
         customCard,
-        card4
+        card4,
+        leftover
     );
 }
 
@@ -1440,6 +1471,7 @@ onPs(msg => {
     } else if (msg.type === 'build-complete') {
         state.building = false;
         state.completed = p;
+        state.lastBuiltIso = p.outputPath || '';
         renderStep();
     } else if (msg.type === 'build-error') {
         state.building = false;
@@ -1449,7 +1481,7 @@ onPs(msg => {
             state.step = 'build';
             state.completed = null;
             renderStep();
-            ps({ type: 'start-cleanup', payload: { mountDir: state.mountDir, sourceDir: state.sourceDir } });
+            ps({ type: 'start-cleanup', payload: { mountDir: state.mountDir, sourceDir: state.sourceDir, outputIso: state.lastBuiltIso } });
             return;
         }
         // v1.0.9: stash the error info on state and re-render Step 3 so Cards 1-3
