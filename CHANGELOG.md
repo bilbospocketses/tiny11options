@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A Standard build no longer reports "Build complete" when the ISO was not written.** The exit code of `oscdimg.exe` was never checked in the Standard pipeline, so a full disk or a bad output path ended in success with no ISO, or with an old one. Both pipelines now write the ISO through one function (`Invoke-Tiny11Oscdimg`), which fails the build when `oscdimg` fails, or when it exits 0 and there is no file.
 - **Sources that carry `install.esd` build for every edition.** The selected edition is exported to a new `install.wim`, which holds one image, but the build went on to mount the edition's index in the ESD, so every edition except the first failed. Core did not convert an ESD at all and failed at its first mount; it does now.
 - **`autounattend.xml` names the right image on a normal (non-FastBuild) Standard build.** The final export leaves one edition in `install.wim`, at index 1, but the answer file still named the source index (6 for Pro on a consumer ISO), an image that is not in the file. FastBuild keeps every edition, and still names the selected one.
+- **Typing in a path field is no longer cut short.** When a reply from the launcher arrived while you typed an output or scratch path, the field kept only what was typed so far, that half path was saved, and the next keys went nowhere. A redraw now keeps the text, the cursor and the focus, and a path is saved only when you leave the field.
+- **The first click after editing a path counts.** Leaving the field redrew the page between pressing and releasing the mouse, which lost the click. Keyboard focus also stays on the control you used instead of jumping to the top of the page.
 
 ### Added
 

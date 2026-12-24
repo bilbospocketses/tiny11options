@@ -66,9 +66,15 @@ function initTheme() {
     });
 }
 
+// True while renderStep swaps the content. Taking the focused field out of the page makes the browser fire its change and
+// blur events in the middle of the swap; they must not save a half-typed value or start another render.
+let swapping = false;
+
 // DOM construction helper. children may be strings (textContent) or DOM nodes.
 function el(tag, attrs, ...children) {
     const e = document.createElement(tag);
+    // `committed` is the value the app knows. A field whose value differs from it holds text the user is still typing.
+    if (tag === 'input') e.addEventListener('change', () => { if (!swapping) e.committed = e.value; });
     if (attrs) {
         for (const [k, v] of Object.entries(attrs)) {
             if (v == null || v === false) continue;
@@ -77,7 +83,7 @@ function el(tag, attrs, ...children) {
             else if (k === 'checked')    e.checked = !!v;
             else if (k === 'disabled')   e.disabled = !!v;
             else if (k === 'value')      e.value = v;
-            else if (k.startsWith('on')) e.addEventListener(k.slice(2).toLowerCase(), v);
+            else if (k.startsWith('on')) e.addEventListener(k.slice(2).toLowerCase(), ev => { if (!swapping) v(ev); });
             else                          e.setAttribute(k, v);
         }
     }
@@ -89,11 +95,8 @@ function el(tag, attrs, ...children) {
             e.appendChild(c);
         }
     }
+    if (tag === 'input') e.committed = e.value;
     return e;
-}
-
-function clear(parent) {
-    while (parent.firstChild) parent.removeChild(parent.firstChild);
 }
 
 const state = {
@@ -285,13 +288,65 @@ function syncOutputFilenameToMode() {
     if (next !== null) state.outputPath = next;
 }
 
+// A click needs its mousedown and mouseup on the same element. Leaving an edited field saves it between the two, and a
+// render at that moment would replace the control under the mouse and lose the click. So renders wait for the release.
+// mouseup can go missing (a <select> popup or a native dialog takes it), hence the other signs that the button is up.
+let mouseDown = false;
+let renderWaiting = false;
+function mouseReleased() {
+    if (!mouseDown) return;
+    mouseDown = false;
+    // The click event follows mouseup in the same task, so the timer runs after it.
+    setTimeout(() => { if (renderWaiting) renderStep(); }, 0);
+}
+window.addEventListener('mousedown', ev => { mouseDown = ev.button === 0; }, true);
+window.addEventListener('mouseup', mouseReleased, true);
+window.addEventListener('mousemove', ev => { if (!(ev.buttons & 1)) mouseReleased(); }, true);
+window.addEventListener('keydown', mouseReleased, true);
+window.addEventListener('blur', ev => { if (ev.target === window) mouseReleased(); });
+
+function controlsLike(root, tag, text) {
+    return [...root.querySelectorAll(tag)].filter(node => node.textContent === text);
+}
+
+// Remembers which control has the focus, and what is typed in it, so a render does not take either away.
+function captureFocus(root) {
+    const node = document.activeElement;
+    if (!node || node === root || !root.contains(node)) return null;
+    const isText = node.matches('input[type="text"]');
+    return {
+        id: node.id,
+        tag: node.tagName,
+        text: node.textContent,
+        nth: controlsLike(root, node.tagName, node.textContent).indexOf(node),
+        draft: isText && node.value !== node.committed ? node.value : null,
+        selection: isText ? [node.selectionStart, node.selectionEnd, node.selectionDirection] : null,
+    };
+}
+
+function restoreFocus(root, focus) {
+    if (!focus) return;
+    const node = focus.id
+        ? document.getElementById(focus.id)
+        : controlsLike(root, focus.tag, focus.text)[focus.nth];
+    if (!node) return;
+    if (focus.draft !== null) {
+        node.value = focus.draft;
+        // The browser fires no change event for a value that a script put there, so leaving the field must save it.
+        node.addEventListener('blur', () => {
+            if (!swapping && node.value !== node.committed) node.dispatchEvent(new Event('change'));
+        });
+    }
+    node.focus({ preventScroll: true });
+    if (focus.selection) node.setSelectionRange(...focus.selection);
+}
+
 function renderStep() {
-    // Preserve focus + cursor position on the search input across re-renders, so typing isn't disrupted.
-    const wasFocusedSearch = document.activeElement && document.activeElement.id === 'search';
-    const cursorPos = wasFocusedSearch ? document.activeElement.selectionStart : 0;
+    renderWaiting = mouseDown;
+    if (mouseDown) return;
 
     const root = document.getElementById('content');
-    clear(root);
+    const focus = captureFocus(root);
     // v1.0.9: breadcrumb steps are now <button> elements; query .crumb-btn class.
     // Three gate sources for the disabled state:
     //   (a) forward navigation from source step before canMoveForward is true
@@ -324,18 +379,13 @@ function renderStep() {
             btn.removeAttribute('aria-describedby');
         }
     });
-    if (state.step === 'source')    root.appendChild(renderSourceStep());
-    if (state.step === 'customize') root.appendChild(renderCustomizeStep());
-    if (state.step === 'build')     root.appendChild(renderBuildStep());
+    const content = state.step === 'source' ? renderSourceStep()
+        : state.step === 'customize' ? renderCustomizeStep()
+        : renderBuildStep();
+    swapping = true;
+    try { root.replaceChildren(content); } finally { swapping = false; }
     updateNav();
-
-    if (wasFocusedSearch) {
-        const restored = document.getElementById('search');
-        if (restored) {
-            restored.focus();
-            restored.setSelectionRange(cursorPos, cursorPos);
-        }
-    }
+    restoreFocus(root, focus);
 }
 
 // v1.0.9: forward-nav predicate. Shared between Next button (canAdvance) and
