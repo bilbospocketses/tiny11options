@@ -524,6 +524,10 @@ function New-Tiny11PostBootTaskXml {
     # provided task). The schtasks /tn arg in SetupComplete.cmd
     # (New-Tiny11PostBootSetupCompleteScript below) matches this URI
     # minus the leading backslash. Both must stay in lockstep.
+    #
+    # Triggers: boot; every sign-in, because a user's hive can only be corrected while they are
+    # signed in; daily at 03:00; and "update installed" (event 19). Sources disagree on whether
+    # Windows writes event 19 to the System log or to the Operational log, so it listens on both.
     @'
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -538,6 +542,10 @@ function New-Tiny11PostBootTaskXml {
       <Enabled>true</Enabled>
       <Delay>PT10M</Delay>
     </BootTrigger>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <Delay>PT1M</Delay>
+    </LogonTrigger>
     <CalendarTrigger>
       <StartBoundary>2026-01-01T03:00:00</StartBoundary>
       <Enabled>true</Enabled>
@@ -545,7 +553,7 @@ function New-Tiny11PostBootTaskXml {
     </CalendarTrigger>
     <EventTrigger>
       <Enabled>true</Enabled>
-      <Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="Microsoft-Windows-WindowsUpdateClient/Operational"&gt;&lt;Select Path="Microsoft-Windows-WindowsUpdateClient/Operational"&gt;*[System[(EventID=19)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
+      <Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="System"&gt;&lt;Select Path="System"&gt;*[System[Provider[@Name='Microsoft-Windows-WindowsUpdateClient'] and (EventID=19)]]&lt;/Select&gt;&lt;Select Path="Microsoft-Windows-WindowsUpdateClient/Operational"&gt;*[System[(EventID=19)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
     </EventTrigger>
   </Triggers>
   <Principals>
@@ -578,18 +586,101 @@ function New-Tiny11PostBootTaskXml {
 '@
 }
 
-function New-Tiny11PostBootSetupCompleteScript {
+# The first lines of both SetupComplete.cmd files (Standard here, Core in Tiny11.Core.psm1).
+function New-Tiny11SetupCompleteOpening {
     [CmdletBinding()] param()
     @'
 @echo off
+:: Two things can start this file: Windows Setup, as SYSTEM, and the answer file, at the first
+:: sign-in, for the PCs where Windows Setup skips it (an OEM product key). Only one copy may run:
+:: cmd.exe cannot open the lock file for writing while another copy has it open.
+if not "%~1"=="locked" (
+    9>"%~dp0tiny11-setup.lock" call "%~f0" locked
+    del /F /Q "%~dp0tiny11-setup.lock" >nul 2>&1
+    exit /b
+)
+
+'@
+}
+
+# Runs the SetupComplete.cmd the source image came with, if it had one. A separate cmd.exe, so an
+# `exit` in it does not end ours. TINY11_LOG must be set before this.
+function New-Tiny11ImageSetupCompleteCall {
+    [CmdletBinding()] param()
+    @'
+if exist "%~dp0SetupComplete.orig.cmd" (
+    echo [tiny11options] Running the SetupComplete.cmd this Windows image came with >> "%TINY11_LOG%"
+    cmd.exe /d /c ""%~dp0SetupComplete.orig.cmd"" >> "%TINY11_LOG%" 2>&1
+)
+
+'@
+}
+
+# TRUE when a file in the image was written by tiny11options. Every script we write says so.
+function Test-Tiny11OwnFile {
+    [CmdletBinding()] param([Parameter(Mandatory)][string] $Path)
+    [System.IO.File]::ReadAllText($Path).Contains('[tiny11options]')
+}
+
+# Moves a SetupComplete.cmd that is not ours aside, where ours calls it first.
+function Save-Tiny11ImageSetupComplete {
+    [CmdletBinding()] param([Parameter(Mandatory)][string] $ScriptsDir)
+    $cmdPath = Join-Path $ScriptsDir 'SetupComplete.cmd'
+    if ((Test-Path -LiteralPath $cmdPath) -and -not (Test-Tiny11OwnFile -Path $cmdPath)) {
+        Move-Item -LiteralPath $cmdPath -Destination (Join-Path $ScriptsDir 'SetupComplete.orig.cmd') -Force -ErrorAction Stop
+    }
+}
+
+# Windows skips SetupComplete.cmd on a PC with an OEM product key (except Enterprise), so the
+# answer files start it at the first sign-in. It deletes itself when it has run, so this does
+# nothing where Setup already ran it. findstr checks that the file is ours: a script the source
+# image brought was already run by Setup, or is called by ours.
+# Same text in autounattend.template.xml; Tiny11.Autounattend.Drift.Tests.ps1 keeps them equal.
+function Get-Tiny11FirstLogonCommandLine {
+    [CmdletBinding()] param()
+    'cmd.exe /d /c findstr /l /c:"[tiny11options]" "%SystemRoot%\Setup\Scripts\SetupComplete.cmd" >nul 2>&1 && call "%SystemRoot%\Setup\Scripts\SetupComplete.cmd"'
+}
+
+# The answer file for the Core image. Only that one command: everything else in Setup and OOBE
+# stays as it is without an answer file.
+function New-Tiny11FirstLogonUnattendXml {
+    [CmdletBinding()] param()
+    $command = [System.Security.SecurityElement]::Escape((Get-Tiny11FirstLogonCommandLine))
+    $components = foreach ($architecture in 'amd64', 'arm64') {
+        @"
+        <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" name="Microsoft-Windows-Shell-Setup" processorArchitecture="$architecture" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+            <FirstLogonCommands>
+                <SynchronousCommand wcm:action="add">
+                    <Order>1</Order>
+                    <CommandLine>$command</CommandLine>
+                </SynchronousCommand>
+            </FirstLogonCommands>
+        </component>
+"@
+    }
+    @"
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [tiny11options] Starts SetupComplete.cmd at the first sign-in if Windows Setup skipped it. -->
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+    <settings pass="oobeSystem">
+$($components -join "`n")
+    </settings>
+</unattend>
+"@
+}
+
+function New-Tiny11PostBootSetupCompleteScript {
+    [CmdletBinding()] param()
+    (New-Tiny11SetupCompleteOpening) + @'
 :: tiny11options post-boot cleanup
-:: Runs once at first boot via SetupComplete.cmd contract:
-::   Registers the Post-Boot Cleanup scheduled task.
+:: Runs once: registers the Post-Boot Cleanup scheduled task and does the first cleanup run.
 
 set TINY11_LOG=%SystemDrive%\Windows\Logs\tiny11-cleanup-setup.log
 if not exist "%SystemDrive%\Windows\Logs" mkdir "%SystemDrive%\Windows\Logs" >nul 2>&1
 
-echo [tiny11options] Registering Post-Boot Cleanup scheduled task at %date% %time% > "%TINY11_LOG%"
+echo [tiny11options] First-boot setup started at %date% %time% > "%TINY11_LOG%"
+'@ + "`n" + (New-Tiny11ImageSetupCompleteCall) + @'
+echo [tiny11options] Registering Post-Boot Cleanup scheduled task >> "%TINY11_LOG%"
 schtasks /create /xml "%SystemDrive%\Windows\Setup\Scripts\tiny11-cleanup.xml" /tn "tiny11options\Post-Boot Cleanup" /f >> "%TINY11_LOG%" 2>&1
 echo [tiny11options] schtasks exited with %ERRORLEVEL% >> "%TINY11_LOG%"
 
@@ -612,13 +703,22 @@ function Install-Tiny11PostBootCleanup {
     $scriptsDir = Join-Path $MountDir 'Windows\Setup\Scripts'
     if (-not $Enabled) {
         # A4 W4: Scrub any artifacts a prior cleanup-enabled build wrote into
-        # the same mount. Worker SetupComplete.cmd, tiny11-cleanup.ps1, and
+        # the same mount. Our SetupComplete.cmd, tiny11-cleanup.ps1, and
         # tiny11-cleanup.xml all exist ONLY for the cleanup task, so removing
-        # all three when disabled is correct. Idempotent if absent.
+        # all three when disabled is correct. Idempotent if absent. A
+        # SetupComplete.cmd the source image brought is not ours to remove, and
+        # one a prior build moved aside goes back to its place.
         if (Test-Path -LiteralPath $scriptsDir) {
             foreach ($f in 'SetupComplete.cmd','tiny11-cleanup.ps1','tiny11-cleanup.xml') {
                 $p = Join-Path $scriptsDir $f
-                if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+                if (-not (Test-Path -LiteralPath $p)) { continue }
+                if ($f -eq 'SetupComplete.cmd' -and -not (Test-Tiny11OwnFile -Path $p)) { continue }
+                Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+            }
+            $setupCmd = Join-Path $scriptsDir 'SetupComplete.cmd'
+            $original = Join-Path $scriptsDir 'SetupComplete.orig.cmd'
+            if ((Test-Path -LiteralPath $original) -and -not (Test-Path -LiteralPath $setupCmd)) {
+                Move-Item -LiteralPath $original -Destination $setupCmd -ErrorAction Stop
             }
         }
         return
@@ -629,6 +729,7 @@ function Install-Tiny11PostBootCleanup {
     }
 
     # 1. SetupComplete.cmd -- ASCII + CRLF
+    Save-Tiny11ImageSetupComplete -ScriptsDir $scriptsDir
     $cmdContent     = New-Tiny11PostBootSetupCompleteScript
     $cmdContentCRLF = ($cmdContent -split "`r?`n") -join "`r`n"
     [System.IO.File]::WriteAllText(
@@ -658,4 +759,10 @@ Export-ModuleMember -Function `
     New-Tiny11PostBootCleanupScript, `
     New-Tiny11PostBootTaskXml, `
     New-Tiny11PostBootSetupCompleteScript, `
+    New-Tiny11SetupCompleteOpening, `
+    New-Tiny11ImageSetupCompleteCall, `
+    Test-Tiny11OwnFile, `
+    Save-Tiny11ImageSetupComplete, `
+    Get-Tiny11FirstLogonCommandLine, `
+    New-Tiny11FirstLogonUnattendXml, `
     Install-Tiny11PostBootCleanup

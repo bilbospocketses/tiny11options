@@ -86,12 +86,45 @@ Describe 'Install-Tiny11PostBootCleanup' {
         $scriptsDir = Join-Path $script:tempMount 'Windows\Setup\Scripts'
         New-Item -ItemType Directory -Path $scriptsDir -Force | Out-Null
         foreach ($f in 'SetupComplete.cmd','tiny11-cleanup.ps1','tiny11-cleanup.xml') {
-            Set-Content -LiteralPath (Join-Path $scriptsDir $f) -Value 'stale prior content' -Force
+            Set-Content -LiteralPath (Join-Path $scriptsDir $f) -Value 'echo [tiny11options] stale prior content' -Force
         }
         Install-Tiny11PostBootCleanup -MountDir $script:tempMount -Catalog $script:tinyCatalog -ResolvedSelections $script:tinyResolved -Enabled:$false
         Test-Path (Join-Path $scriptsDir 'SetupComplete.cmd')   | Should -Be $false
         Test-Path (Join-Path $scriptsDir 'tiny11-cleanup.ps1')  | Should -Be $false
         Test-Path (Join-Path $scriptsDir 'tiny11-cleanup.xml')  | Should -Be $false
+    }
+
+    Context 'the source image already has its own SetupComplete.cmd (PB-14)' {
+        BeforeEach {
+            $script:scriptsDir = Join-Path $script:tempMount 'Windows\Setup\Scripts'
+            New-Item -ItemType Directory -Path $script:scriptsDir -Force | Out-Null
+            $script:setup = Join-Path $script:scriptsDir 'SetupComplete.cmd'
+            $script:orig  = Join-Path $script:scriptsDir 'SetupComplete.orig.cmd'
+            Set-Content -LiteralPath $script:setup -Value 'echo vendor setup'
+        }
+
+        It 'keeps it as SetupComplete.orig.cmd when cleanup is on' {
+            Install-Tiny11PostBootCleanup -MountDir $script:tempMount -Catalog $script:tinyCatalog -ResolvedSelections $script:tinyResolved -Enabled:$true
+            Get-Content -LiteralPath $script:orig  | Should -Be 'echo vendor setup'
+            Get-Content -LiteralPath $script:setup -Raw | Should -Match '\[tiny11options\]'
+        }
+
+        It 'still keeps it after a second build of the same image' {
+            1..2 | ForEach-Object { Install-Tiny11PostBootCleanup -MountDir $script:tempMount -Catalog $script:tinyCatalog -ResolvedSelections $script:tinyResolved -Enabled:$true }
+            Get-Content -LiteralPath $script:orig | Should -Be 'echo vendor setup'
+        }
+
+        It 'leaves it alone when cleanup is off' {
+            Install-Tiny11PostBootCleanup -MountDir $script:tempMount -Catalog $script:tinyCatalog -ResolvedSelections $script:tinyResolved -Enabled:$false
+            Get-Content -LiteralPath $script:setup | Should -Be 'echo vendor setup'
+        }
+
+        It 'puts it back when a build with cleanup is followed by one without' {
+            Install-Tiny11PostBootCleanup -MountDir $script:tempMount -Catalog $script:tinyCatalog -ResolvedSelections $script:tinyResolved -Enabled:$true
+            Install-Tiny11PostBootCleanup -MountDir $script:tempMount -Catalog $script:tinyCatalog -ResolvedSelections $script:tinyResolved -Enabled:$false
+            Get-Content -LiteralPath $script:setup | Should -Be 'echo vendor setup'
+            Test-Path -LiteralPath $script:orig | Should -BeFalse
+        }
     }
 
     It '-Enabled:$false against a fresh mount is still a no-op (no spurious creation)' {
