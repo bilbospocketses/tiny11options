@@ -35,14 +35,14 @@ Security fixes target the latest commit on `main`. Older commits and tagged rele
 
 - The PowerShell ISO builder (`tiny11maker.ps1`, `tiny11Coremaker.ps1`, and the `-from-config.ps1` variants)
 - The .NET / WebView2 launcher (`launcher/tiny11options.Launcher`) and its bridge code
-- The Velopack-managed auto-update flow (manifest fetch, signature verification, install/restart)
+- The Velopack-managed auto-update flow (manifest fetch, package hash check, install/restart). Releases are not code-signed yet
 - The autounattend.xml template (bundled + embedded as of v1.0.28 — the runtime fetch from our fork was retired) and the runtime fetch of `oscdimg.exe` from Microsoft's symbol server
 - Catalog application logic (registry hive editing, Appx removal, capability deprovisioning)
 
 **Out of scope:**
 
 - Vulnerabilities in upstream tools that have not been released against tiny11options — report those to their respective projects:
-  - Microsoft `oscdimg.exe`, `dism.exe`, `reg.exe`, `wmic.exe`
+  - Microsoft `oscdimg.exe`, `dism.exe`, `reg.exe`
   - Microsoft.Web.WebView2 runtime
   - Velopack auto-updater library
 - Issues requiring physical or local-admin access to a host already running the app (the app is itself an ISO-modification tool; admin is the entry condition)

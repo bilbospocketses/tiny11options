@@ -39,7 +39,7 @@ dotnet test launcher/Tests/tiny11options.Launcher.Tests.csproj -c Release  # xUn
 pwsh -NoProfile -File tests/Run-Tests.ps1            # Pester (PowerShell module tests)
 ```
 
-The Pester runner re-launches itself in a fresh `pwsh -NoProfile -NonInteractive` and imports exactly the pinned Pester (6.1.0), so an already-loaded Pester in your shell cannot win over the pin and the suite cannot silently drift to whatever the gallery calls latest. `-PesterVersion` trials a newer engine without editing the pin.
+The Pester runner re-launches itself in a fresh `pwsh -NoProfile -NonInteractive` and imports exactly the pinned Pester (6.1.0), so an already-loaded Pester in your shell cannot win over the pin and the suite cannot silently drift to whatever the gallery calls latest. `-PesterVersion` trials a newer engine without editing the pin. A skipped or inconclusive test fails the run. The `Synthetic` tests need administrator rights: without them, run with `-ExcludeTag Synthetic`.
 
 ## Project Structure
 
@@ -54,7 +54,7 @@ tiny11options/
 ├── tiny11-cancel-cleanup.ps1        Scratch cleanup on cancellation
 ├── autounattend.template.xml        Bundled autounattend template (embedded in the exe; no runtime fetch as of v1.0.28)
 ├── catalog/                         Removal lists, registry tweaks, capability deprovisioning data
-├── config/                          Default JSON profiles consumed by the GUI + headless flows
+├── config/                          Example JSON profiles for -Config and "Load profile"; nothing loads them by itself
 ├── src/                             PowerShell modules (Tiny11.*.psm1)
 ├── ui/                              WebView2 UI assets (index.html, app.js, style.css)
 ├── launcher/                        .NET 10 WebView2 host
@@ -70,7 +70,7 @@ tiny11options/
 - **C# 13 / .NET 10:** nullable reference types enabled; file-scoped namespaces; primary constructors welcome; `dotnet format` clean before commit
 - **No PowerShell string interpolation into native commands** — use parameter binding / argument arrays; `Invoke-RegCommand` (in `src/Tiny11.Hives.psm1`) wraps `reg.exe` safely
 - **Offline registry hives: `reg.exe` only — never the .NET registry provider.** Read/write loaded offline hives via `reg.exe` (`Invoke-RegCommand` / `Get-Tiny11RegValueNames` / `Test-Tiny11HiveLoaded`), never `Get-Item`/`Set-ItemProperty`/`Test-Path` on `HKLM:\z*`. The provider caches an in-process hive handle that survives `reg unload` and locks `Dismount-WindowsImage -Save` ("being used by another process"). Enforced by `tests/Tiny11.OfflineHive.NoProvider.Drift.Tests.ps1`. Build-process `reg.exe`/`dism.exe`/`robocopy.exe` resolve from the absolute `%SystemRoot%\System32` path (`Get-Tiny11RegExePath` / `Get-Tiny11DismExePath`), not `%PATH%`.
-- **Logging:** use the launcher's bridge-routed logger; do not `Write-Host` in PS modules (breaks the UI bridge); use `Write-BridgeLog -Level Info/Warning/Error`
+- **Logging:** do not `Write-Host` in PS modules: the launcher reads the build's standard output as JSON lines. Report progress through the `-ProgressCallback` the pipeline passes in; the wrapper scripts turn it into those lines (`Write-Marker`). In Core code, `Write-CoreLog` writes to the build log
 - **No AI-generated attribution lines** in commit messages
 
 ## Tests

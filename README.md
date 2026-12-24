@@ -33,7 +33,7 @@ Both entry points support both modes. The Interactive and Scripted sections belo
 
 A 1200×900 wizard window opens (resizable; size remembered between sessions in `%LOCALAPPDATA%\tiny11options\settings.json`). The theme follows your system light/dark preference on first launch, with a toggle button in the header to override (override is persisted in WebView2 localStorage):
 
-1. **Source** — two-column layout. **Left card (Source & paths)** carries four required fields marked with a red asterisk: Win11 ISO source, edition, scratch directory, output ISO path. Scratch auto-prefills at boot to a per-build temp path you can replace; output auto-prefills to `<scratchDir>\tiny11.iso` once scratch is set. Path fields validate format + parent-exists + writability before letting you advance. A right-aligned "Fields marked with * are required" legend sits in the card header. **Right card (Build options)** carries five toggles: unmount source ISO when finished, fast-build (skip recovery compression), install post-boot cleanup task (default on), log build output (default on; expands an indented "Append to existing log" sub-toggle that preserves prior log entries instead of overwriting), and Core mode (checking it expands a drawer with the Core-mode warning + a ".NET 3.5" sub-option; Core mode skips Step 2 entirely).
+1. **Source** — two-column layout. **Left card (Source & paths)** carries four required fields marked with a red asterisk: Win11 ISO source, edition, scratch directory, output ISO path. Scratch auto-prefills at boot to a per-build temp path you can replace; output auto-prefills to `tiny11.iso` in the folder that holds the scratch directory. Path fields validate format + parent-exists + writability before letting you advance. A right-aligned "Fields marked with * are required" legend sits in the card header. **Right card (Build options)** carries five toggles: unmount source ISO when finished, fast-build (skip recovery compression), install post-boot cleanup task (default on), log build output (default on; expands an indented "Append to existing log" sub-toggle that preserves prior log entries instead of overwriting), and Core mode (checking it expands a drawer with the Core-mode warning + a ".NET 3.5" sub-option; Core mode skips Step 2 entirely).
 2. **Customize** — browse 10 categories of removable items + tweaks; drill into any category to fine-tune; click anywhere on a row to toggle it; "Check all" / "Uncheck all" button operates on the visible filtered set; Save / Load profile JSON; cross-category search.
 3. **Build** — read-only four-card confirmation: **Paths**, **Build mode**, **Customizations**, and a fourth "Ready to build" CTA card. The first three carry per-card "Edit in Step X" buttons that jump back and focus the relevant field. The fourth card transforms in place when you click Build: progress bar + phase + step + cancel buttons during the build, with an expandable "Show build details" panel; completion + error + cancel surfaces also reuse the fourth card while the first three stay frozen at click-time values. The wizard breadcrumb at the top is clickable for both forward and backward navigation (forward gated by the same required-fields check as the Next button; all navigation is disabled mid-build).
 
@@ -61,32 +61,35 @@ A 1200×900 wizard window opens (resizable; size remembered between sessions in 
 
 Pass `-NonInteractive` and the build args (the same things you'd otherwise click through in the GUI) to either entry point. All forms below produce identical builds.
 
+**Run them from an elevated terminal** ("Run as administrator"). The build needs administrator rights, and `tiny11maker.ps1 -NonInteractive` stops with an error when it does not have them.
+
 **Easiest — bundled launcher (`tiny11options.exe`):**
 
 ```powershell
 .\tiny11options.exe -NonInteractive `
     -Source "C:\path\to\Win11.iso" `
-    -Config "config\examples\tiny11-classic.json" `
     -Edition "Windows 11 Pro" `
     -OutputPath "C:\out\tiny11.iso"
 ```
 
-The launcher forwards every wrapper-script argument verbatim to `tiny11maker.ps1` (it does not parse them itself); internally it always invokes Windows PowerShell 5.1, so it's immune to the pwsh-from-pwsh constraint that affects the direct-script path below. `tiny11options.exe` also supports two launcher-only flags for build logging (`--log` / `--append`) — see [Build logging](#build-logging-launcher-only-v103) below.
+Without `-Config` the build applies every catalog item, the same as `tiny11-classic.json`. To keep some, add `-Config` with the path of a profile: one you saved in the wizard, or one of the [examples](config/examples/), which are in this repo and not in the installed app.
+
+Relative paths are read from the folder you run the command in. The launcher adds `-NonInteractive` when you leave it out and passes every other argument on to `tiny11maker.ps1`; internally it always invokes Windows PowerShell 5.1, so it's immune to the pwsh-from-pwsh constraint that affects the direct-script path below. `tiny11options.exe` also supports two launcher-only flags for build logging (`--log` / `--append`) — see [Build logging](#build-logging-launcher-only-v103) below.
 
 **From source (`tiny11maker.ps1`):** four working forms — all produce identical builds, copy-paste safely into `cmd.exe`, `powershell.exe`, or `pwsh.exe`. **Pick whichever feels least ugly. The ONLY invocation that doesn't work is bare `pwsh -File tiny11maker.ps1` typed into a `pwsh.exe` terminal** (the rejected pwsh-from-pwsh pattern; see the red example at the bottom of this section).
 
 #### Using Windows PowerShell 5.1 (works on every Windows — no extra install required)
 
-Direct invocation:
+Direct invocation. `-ExecutionPolicy Bypass` applies to this one command; without it, Windows 11 refuses to run any script file, because its default policy is `Restricted`:
 
 ```powershell
-powershell -NoProfile -File tiny11maker.ps1 -Source "C:\path\to\Win11.iso" -Config "config\examples\tiny11-classic.json" -Edition "Windows 11 Pro" -OutputPath "C:\out\tiny11.iso" -NonInteractive
+powershell -NoProfile -ExecutionPolicy Bypass -File tiny11maker.ps1 -Source "C:\path\to\Win11.iso" -Config "config\examples\tiny11-classic.json" -Edition "Windows 11 Pro" -OutputPath "C:\out\tiny11.iso" -NonInteractive
 ```
 
-Equivalent with an explicit `cmd /c` wrapper (useful if `powershell.exe` somehow isn't on `PATH` — unusual but possible on heavily-locked-down installs):
+Equivalent with an explicit `cmd /c` wrapper:
 
 ```bat
-cmd /c powershell -NoProfile -File tiny11maker.ps1 -Source "C:\path\to\Win11.iso" -Config "config\examples\tiny11-classic.json" -Edition "Windows 11 Pro" -OutputPath "C:\out\tiny11.iso" -NonInteractive
+cmd /c powershell -NoProfile -ExecutionPolicy Bypass -File tiny11maker.ps1 -Source "C:\path\to\Win11.iso" -Config "config\examples\tiny11-classic.json" -Edition "Windows 11 Pro" -OutputPath "C:\out\tiny11.iso" -NonInteractive
 ```
 
 #### Using PowerShell 7+ (`pwsh.exe` must be installed first)
@@ -94,11 +97,11 @@ cmd /c powershell -NoProfile -File tiny11maker.ps1 -Source "C:\path\to\Win11.iso
 If you haven't installed PowerShell 7+ yet, use the Windows PowerShell 5.1 forms above instead — they work on a stock Windows install with no extra download. The forms below only work AFTER you've installed `pwsh.exe` (`winget install Microsoft.PowerShell`, the Microsoft Store, or the [GitHub releases page](https://github.com/PowerShell/PowerShell/releases)). Both forms route through a non-pwsh parent process (`cmd.exe` or `powershell.exe`) so the script's pwsh-from-pwsh gate stays quiet regardless of where you started:
 
 ```bat
-cmd /c pwsh -NoProfile -File tiny11maker.ps1 -Source "C:\path\to\Win11.iso" -Config "config\examples\tiny11-classic.json" -Edition "Windows 11 Pro" -OutputPath "C:\out\tiny11.iso" -NonInteractive
+cmd /c pwsh -NoProfile -ExecutionPolicy Bypass -File tiny11maker.ps1 -Source "C:\path\to\Win11.iso" -Config "config\examples\tiny11-classic.json" -Edition "Windows 11 Pro" -OutputPath "C:\out\tiny11.iso" -NonInteractive
 ```
 
 ```powershell
-powershell -NoProfile -Command "pwsh -NoProfile -File tiny11maker.ps1 -Source 'C:\path\to\Win11.iso' -Config 'config\examples\tiny11-classic.json' -Edition 'Windows 11 Pro' -OutputPath 'C:\out\tiny11.iso' -NonInteractive"
+powershell -NoProfile -Command "pwsh -NoProfile -ExecutionPolicy Bypass -File tiny11maker.ps1 -Source 'C:\path\to\Win11.iso' -Config 'config\examples\tiny11-classic.json' -Edition 'Windows 11 Pro' -OutputPath 'C:\out\tiny11.iso' -NonInteractive"
 ```
 
 #### The only invocation that DOESN'T work
@@ -130,10 +133,10 @@ These are the wrapper-script arguments — accepted by both `tiny11options.exe -
 - **`-Edition`** — resolves an edition name (case-insensitive exact match) to the right `ImageIndex` by enumerating the source. Cleaner than `-ImageIndex` because the index varies between ISOs.
 - **`-ImageIndex`** — the edition index inside `install.wim` (typically 6 for Pro on consumer ISOs). Mutually exclusive with `-Edition`; use whichever you prefer.
 - **`-Config`** — one of the example profiles in `config/examples/` or your own JSON.
-- **`-ScratchDir`** — working directory the build pipeline uses for scratch space (DISM mount root, hive temp files, intermediate WIM exports). **Needs ~10 GB free.** Optional. **When invoking `tiny11maker.ps1` directly:** defaults to the script's own directory (`$PSScriptRoot`) — i.e. your repo clone, which usually isn't where you want a multi-GB write. Specify a `-ScratchDir <path>` explicitly to control where it lands. **When invoking via `tiny11options.exe`:** the GUI Step 1 auto-populates with `<UserDocuments>\tiny11_outputs\tiny11-<8charhex>` (v1.0.11+; was `%TEMP%\tiny11-<hex>` v1.0.9-v1.0.10) — you can replace the suggested path with your own choice or leave it for a one-shot scratch under the durable outputs folder. The headless CLI accepts `-ScratchDir <path>` like any other wrapper arg; the launcher then forwards your choice to the script.
-- **`-OutputPath`** — output ISO path. Optional. **When invoking `tiny11maker.ps1` directly:** defaults to `<scratchDir>\tiny11.iso` (script-internal fallback). **When invoking via `tiny11options.exe`:** the GUI Step 1 auto-fills `<parent-of-scratchDir>\tiny11.iso` (or `tiny11core.iso` in Core mode) — pairing the new v1.0.11 scratch default with parent-of-scratch output yields `<UserDocuments>\tiny11_outputs\tiny11.iso` directly under the durable outputs folder.
-- **`-NonInteractive`** — suppresses the GUI; implied when both `-Source` and `-Config` are present.
-- **`-FastBuild`** — skip the post-build recovery-image compression pass (~2 GB smaller savings forfeited, ~5–10 minutes faster).
+- **`-ScratchDir`** — working directory the build pipeline uses for scratch space (DISM mount root, hive temp files, intermediate WIM exports). **Needs about 15 GB free, or more**; nothing checks this before the build. Optional. **When invoking `tiny11maker.ps1` directly:** defaults to the script's own directory (`$PSScriptRoot`) — i.e. your repo clone, which usually isn't where you want a multi-GB write. Specify a `-ScratchDir <path>` explicitly to control where it lands. **When invoking via `tiny11options.exe`:** the GUI Step 1 auto-populates with `<UserDocuments>\tiny11_outputs\tiny11-<8charhex>` (v1.0.11+; was `%TEMP%\tiny11-<hex>` v1.0.9-v1.0.10) — you can replace the suggested path with your own choice or leave it for a one-shot scratch under the durable outputs folder. In a headless run, pass `-ScratchDir <path>` to choose it.
+- **`-OutputPath`** — output ISO path. Optional. **When invoking `tiny11maker.ps1` directly:** defaults to `<scratchDir>\tiny11.iso` (script-internal fallback). **When invoking via `tiny11options.exe`:** the GUI Step 1 auto-fills `<parent-of-scratchDir>\tiny11.iso` (or `tiny11core.iso` in Core mode) — pairing the new v1.0.11 scratch default with parent-of-scratch output yields `<UserDocuments>\tiny11_outputs\tiny11.iso` directly under the durable outputs folder. In a headless run, pass `-OutputPath` yourself, so you know where the ISO goes.
+- **`-NonInteractive`** — suppresses the GUI. `tiny11options.exe` adds it to every headless run; for `tiny11maker.ps1` it is implied when both `-Source` and `-Config` are present. Without administrator rights the script then stops instead of asking for them.
+- **`-FastBuild`** — skip the post-build recovery-image compression pass (about 25–40 minutes faster; the ISO is about 2 GB larger).
 - **`-NoPostBootCleanup`** — opt out of installing the [post-boot cleanup task](#post-boot-cleanup-task-v101). Default behavior installs the task; this switch suppresses it.
 
 The authoritative reference is the script itself:
@@ -167,14 +170,18 @@ Example with `--log`:
 ```powershell
 .\tiny11options.exe -NonInteractive --log C:\logs\tiny11build.log `
     -Source "C:\path\to\Win11.iso" `
-    -Config "config\examples\tiny11-classic.json" `
     -Edition "Windows 11 Pro" `
     -OutputPath "C:\out\tiny11.iso"
 ```
 
 #### Exit codes
 
-`tiny11options.exe`:
+`tiny11options.exe` is a windowed program, so a terminal does not wait for it and the prompt comes back while the build runs. To wait for the build and read its exit code, start it like this:
+
+```powershell
+$build = Start-Process .\tiny11options.exe -Wait -PassThru -ArgumentList '-NonInteractive -Source "C:\path\to\Win11.iso" -Edition "Windows 11 Pro" -OutputPath "C:\out\tiny11.iso"'
+$build.ExitCode
+```
 
 | Code | Meaning |
 |---|---|
@@ -192,16 +199,25 @@ Example with `--log`:
 
 Windows cumulative updates silently restage inbox apps (Clipchamp, Copilot, Outlook, etc.) and reset hardening registry values. Microsoft confirms this is by design ([Q&A 4081909](https://learn.microsoft.com/en-us/answers/questions/4081909/windows-11-cumulative-update-changing-registry-com): *"Windows Update restores registry settings. This is by design."*).
 
-The post-boot cleanup task re-removes only the items you chose to remove at build time, every time Windows Update finishes installing a CU (plus daily at 03:00 and 10 minutes after every boot, as a backstop).
+The post-boot cleanup task re-removes only the items you chose to remove at build time, every time Windows Update finishes installing an update (plus daily at 03:00, 10 minutes after every boot and 1 minute after every sign-in, as a backstop).
 
 The task:
 
 - Is **tailored per build** -- your selections at Step 2 of the launcher determine exactly what gets re-removed. Items you chose to keep are never touched.
-- Is **idempotent** -- already-correct state is a fast read-and-skip; only restaged items get the work done. Logged to `C:\Windows\Logs\tiny11-cleanup.log` (5000-line rolling, ~3 months of history).
-- Runs as **SYSTEM** at boot + daily + on every WU EventID 19. Default execution time limit 30 minutes.
+- Is **idempotent** -- already-correct state is a fast read-and-skip; only restaged items get the work done. Logged to `C:\Windows\Logs\tiny11-cleanup.log` (two files of 5000 lines, about the last 25 to 50 runs: one to three weeks for most PCs).
+- Runs as **SYSTEM** at boot, at sign-in, daily and on every WU EventID 19. Default execution time limit 30 minutes. One run at a time; a run that could not do something says `FAILED` in the log and ends with result `0x1` in Task Scheduler.
+- Corrects per-user settings only for **signed-in users** and for profiles created later. A signed-out user is corrected at their next sign-in, which is why the task also runs then.
 - Is **opt-out**. Uncheck "Install post-boot cleanup task" in Step 1 of the launcher, or pass `-NoPostBootCleanup` on the CLI.
 
 **Sponsored-app coverage (catalog-complete since v1.0.3).** The `tweak-disable-sponsored-apps` item disables the full `ContentDeliveryManager` value set (sponsored content, Start-pin suggestions, lock-screen rotation/slideshow, feature management, consumer features) plus the `HKLM\SOFTWARE\Policies\Microsoft\WindowsStore\AutoDownload=2` policy, and zeroes any residual `SubscribedContent-*Enabled` values via a pattern-zero pass. These per-user values propagate to profiles created after cleanup runs (the task loads `C:\Users\Default\NTUSER.DAT` into a transient `HKU:\tiny11_default` mount, writes through it, and unloads -- new accounts inherit the disabled state).
+
+### When the task gets set up
+
+Windows Setup runs the script that registers the task (`C:\Windows\Setup\Scripts\SetupComplete.cmd`) at the end of the installation. **On a PC with a Windows product key in its firmware, as laptops and brand-name PCs usually have, Windows skips that script** (except on Enterprise editions). There the ISO starts it at the **first sign-in** instead: a console window may open, and the desktop can take a few minutes longer to appear, once. The first account created during setup is an administrator, which this needs. If the first person to sign in is not an administrator, Windows asks for one; after Cancel, the task is not registered.
+
+This covers both build modes. In Core it is also what registers the task that keeps Windows Update disabled. If the source image already had a `SetupComplete.cmd`, it is kept as `SetupComplete.orig.cmd` and runs first.
+
+To check a PC: `Get-ScheduledTask -TaskPath '\tiny11options\'` in an elevated PowerShell should list `Post-Boot Cleanup` (and `Keep WU Disabled` for Core).
 
 ### Choose carefully -- build-time selections are permanent for the life of this ISO
 
@@ -209,13 +225,13 @@ The cleanup task carries the contract in BOTH directions:
 
 - **Items you chose to KEEP at build time will always stay.** If you kept Edge, the cleanup task literally contains no Edge-removal code -- it's not a runtime "should I skip this?" check, the relevant commands are simply not in the generated `C:\Windows\Setup\Scripts\tiny11-cleanup.ps1`. Microsoft can restage Edge through every CU it wants; the task will never touch it.
 
-- **Items you chose to REMOVE at build time will keep getting removed -- forever.** If you removed Clipchamp at build time and later change your mind and install it from the Store, the cleanup task will detect it and remove it again at the next trigger (every boot, daily at 03:00, and on every Windows Update EventID 19). There is no "pause for this user", no "ignore once", no opt-out at runtime.
+- **Items you chose to REMOVE at build time will keep getting removed -- forever.** If you removed Clipchamp at build time and later change your mind and install it from the Store, the cleanup task will detect it and remove it again at the next trigger (every boot, every sign-in, daily at 03:00, and on every Windows Update EventID 19). There is no "pause for this user", no "ignore once", no opt-out at runtime.
 
 **Plan your selections with long-term use in mind.** The cleanup task makes your decisions stick -- that's the whole point of v1.0.1 -- but it also means you need to choose at build time as if your selections are baked into the OS, because they effectively are.
 
 **Changing your mind later means a full reinstall.** If 6 months in you decide you actually want an app you removed, the only path back is:
 
-1. Build a fresh ISO with the updated selections (or import your prior `.json` profile from Step 4 and tweak it).
+1. Build a fresh ISO with the updated selections (or import your prior `.json` profile in Step 2 and tweak it).
 2. Reinstall Windows from the new ISO.
 3. Reinstall your applications, restore your data, redo your customizations.
 4. You *could* delete the prebuilt task in Task Scheduler, but this would allow all of the other apps that you don't want back in as well. 
@@ -252,7 +268,7 @@ Significantly more aggressive image reduction. In addition to standard tiny11's 
 
 **Build time:** Core builds take ~30-45 minutes with default compression. The WinSxS-wipe phase alone runs ~5-10 minutes — longer than any single phase in a standard build. **Fast Build** (checkbox in Step 1) skips Phase 22's recovery compression and swaps Phase 20's `/Compress:max` for `/Compress:fast`, saving roughly 15-30 minutes per Core build at the cost of a modestly larger ISO. Recommended for VM testing and iterative builds where ISO size doesn't matter.
 
-**Cancellation cleanup:** if you cancel during the WinSxS-wipe phase, the scratch directory is left in a non-resumable state (locked NTFS permissions, half-populated WinSxS_edit, dangling DISM mount). The Build failed screen surfaces a "⚠ Run cleanup automatically" button that runs the six recovery commands for you — one click, no manual elevated-PowerShell session needed. The same six commands are shown below the button as a copy-paste fallback for manual control or if the automatic run fails. Standard tiny11 builds don't reach this state — cancel cleanup is automatic in both modes.
+**Cancellation cleanup:** if you cancel during the WinSxS-wipe phase, the scratch directory is left in a non-resumable state (locked NTFS permissions, half-populated WinSxS_edit, dangling DISM mount). The Build failed screen surfaces a "⚠ Run cleanup automatically" button that runs the recovery commands for you — one click, no manual elevated-PowerShell session needed. The same commands are shown below the button as a copy-paste fallback for manual control or if the automatic run fails. A canceled Standard build can also leave a mounted image and loaded registry hives behind, because Cancel stops the build process at once; the same button cleans those up.
 
 **Post-build cleanup:** after a successful build, the Build complete screen offers an optional "Clean up scratch directory" button that removes the temporary build directories (multi-GB on Core builds). Your output ISO is preserved — the script refuses to run if the ISO path falls inside one of the cleanup targets.
 
@@ -264,7 +280,7 @@ This is **not** a generic "remove all Edge stuff" script. We strip the Edge **br
 
 Why: the WebView2 Runtime is the rendering engine behind the Start menu's web-results pane, the Widgets surface, the Settings app's payment pages, and several other Win11 shell surfaces. Removing it leaves the system functional-but-broken in subtle ways (no Start search results, blank Widgets panel, etc.). Upstream tiny11builder removes both; tiny11options keeps the Runtime so the resulting OS still feels "stock Win11" minus the bloat.
 
-The catalog item `remove-edge` controls Edge browser; `remove-edge-webview` (if you check it) removes the WebView2 *binary* but leaves the Runtime registry entries intact. Choose carefully.
+The catalog item `remove-edge` controls Edge browser; `remove-edge-webview` (on by default) removes `Windows\System32\Microsoft-Edge-Webview`, a separate copy inside Windows. It is not the WebView2 Runtime, which stays.
 
 ## Catalog
 
@@ -276,7 +292,7 @@ Each item has:
 - `displayName` / `description`
 - `default` — `apply` (remove/tweak) or `skip` (keep)
 - `actions` — one or more typed action records (`registry`, `registry-pattern-zero`, `provisioned-appx`, `filesystem`, `scheduled-task`)
-- `runtimeDepsOn` — array of other item ids this item *requires* to also be applied (locks them when the parent is kept)
+- `runtimeDepsOn` — array of other item ids this item needs in order to work. Keeping an item also keeps, and locks, the items it needs. No catalog item uses it today
 
 To add a new removal: append a new item to `catalog.json` matching the schema, run `pwsh -File tests/Run-Tests.ps1` (the catalog-loader tests will validate the schema), and submit a PR or just commit on your own fork.
 
@@ -299,10 +315,10 @@ A profile JSON has shape `{ "version": 1, "selections": { "<item-id>": "apply"|"
 - **Host architecture: x64.** The bundled `tiny11options.exe` launcher is published `win-x64` only and rejects non-x64 hosts at startup (see [Architecture and language support](#architecture-and-language-support) below).
 - Windows PowerShell 5.1 (`powershell.exe`, built into every Windows install) is sufficient for both the GUI and scripted mode; PowerShell 7+ (`pwsh.exe`) also works
 - Microsoft Edge WebView2 Runtime (preinstalled on Win11; on Win10, install from https://developer.microsoft.com/microsoft-edge/webview2/)
-- ~10 GB free in the scratch directory
+- About 15 GB free, or more, for the scratch directory and the output ISO. Nothing checks this before the build
 - A Windows 11 ISO (Microsoft media-creation-tool, direct ISO download, or VL/MSDN multi-edition).
 
-The build process self-elevates via UAC; no need to launch as admin manually.
+`tiny11options.exe` asks for administrator rights when it starts. Scripted `tiny11maker.ps1` runs do not: start them from an elevated terminal.
 
 ## Architecture and language support
 
@@ -319,8 +335,8 @@ Core mode auto-detects the source architecture via `dism /Get-WimInfo` and selec
 **Workaround for arm64 hosts**: invoke the PowerShell entry-point directly. The build pipeline itself is fully arm64-compatible.
 
 ```powershell
-# From cmd.exe or Windows PowerShell 5.1 (NOT from pwsh — see "Known caveat" below)
-pwsh -NoProfile -File tiny11maker.ps1 `
+# From an elevated Windows PowerShell 5.1 terminal
+powershell -NoProfile -ExecutionPolicy Bypass -File tiny11maker.ps1 `
     -Source 'C:\path\to\Win11_arm64.iso' `
     -Edition 'Windows 11 Pro' `
     -OutputPath 'C:\out\tiny11-arm64.iso' `
@@ -359,7 +375,7 @@ One blocked:
 pwsh -NoProfile -File tests/Run-Tests.ps1
 ```
 
-The runner pins Pester 6.1.0 (its `PESTER_PIN` line is the only place the version lives; CI reads it from there) and runs the suite in a fresh process. `-Tag` / `-ExcludeTag` filter as before.
+The runner pins Pester 6.1.0 (its `PESTER_PIN` line is the only place the version lives; CI reads it from there) and runs the suite in a fresh process. `-Tag` / `-ExcludeTag` filter as before. Without a filter, a skipped test fails the run; without administrator rights, add `-ExcludeTag Synthetic`.
 
 The test suite spans **Pester** (PowerShell module behavior — catalog parsing + schema validation, the selection / reconcile / lock model, registry-hive helpers, the four typed action handlers, the action dispatcher, ISO mounting + edition enumeration, autounattend templating + drift detection, Worker / Core dispatch, the bridge protocol, WebView2 SDK detection, and the post-boot cleanup generator) and **xUnit** (the .NET launcher — bridge contracts, manifest + embedded-resource extraction/drift, path validation, the architecture gate, and headless `--log` arg parsing). The live counts come from the runs themselves — `pwsh -NoProfile -File tests/Run-Tests.ps1` for Pester, `dotnet test` for xUnit — rather than a hardcoded figure that drifts every release.
 
