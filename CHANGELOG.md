@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The prefilled output ISO and scratch folder can be renamed before the first build.** They lie in `Documents\tiny11_outputs`, which only the first build creates, so any change was rejected with "Output directory does not exist". A path in that folder is now accepted while the folder is missing, and the build creates it.
 - **A profile that names an unknown item is rejected.** A mistyped or renamed item ID was ignored, so an item the profile meant to keep was removed. Loading such a profile, in the app or with `-Config`, now fails with a message that names every unknown ID.
 - **ISO and profile files with `[` or `]` in the name are found**, for example `Win11[x64].iso`. They were reported as missing.
+- **Paths with accented or other non-English letters reach the app intact.** The ISO and profile checks wrote their reply in the console's code page and the app read it in another, so `C:\Users\José` arrived damaged. The replies are pure ASCII now, with every other character escaped.
 
 ### Added
 
