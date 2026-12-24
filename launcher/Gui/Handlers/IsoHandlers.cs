@@ -67,6 +67,8 @@ public class IsoHandlers : IBridgeHandler
                 Payload = new JsonObject
                 {
                     ["message"] = parsed["message"]?.ToString() ?? "Validation failed (no message)",
+                    // The UI drops an error for a path that is no longer the source.
+                    ["path"] = iso,
                 },
             };
         }
@@ -80,7 +82,7 @@ public class IsoHandlers : IBridgeHandler
         return new BridgeMessage
         {
             Type = "iso-error",
-            Payload = new JsonObject { ["message"] = fallback },
+            Payload = new JsonObject { ["message"] = fallback, ["path"] = iso },
         };
     }
 

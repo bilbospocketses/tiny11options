@@ -222,6 +222,23 @@ function stopValidationSpinner() {
     if (validationTimerId) { clearInterval(validationTimerId); validationTimerId = null; }
 }
 
+// The one way to set the source. Whatever was read from the previous ISO goes with it, so a build can never pair a new
+// ISO with an edition of the old one.
+function setSource(path) {
+    state.source = path.trim();
+    state.editions = null;
+    state.edition = null;
+    if (!state.source) {
+        stopValidationSpinner();
+        state.sourceError = 'Source is required.';
+        renderStep();
+        return;
+    }
+    state.sourceError = '';
+    ps({ type: 'validate-iso', payload: { path: state.source } });
+    startValidationSpinner();
+}
+
 function dispatchScratchValidation(path) {
     state.validatingScratch = true;
     ps({ type: 'validate-scratch', payload: { path } });
@@ -397,9 +414,10 @@ function canMoveForward() {
     const editionFilled = state.edition !== null;
     const scratchFilled = !!(state.scratchDir && state.scratchDir.trim());
     const outputFilled  = !!(state.outputPath  && state.outputPath.trim());
+    const sourceClean   = !state.sourceError && !state.validating;
     const scratchClean  = !state.scratchError && !state.validatingScratch;
     const outputClean   = !state.outputError && !state.validatingOutput;
-    return sourceFilled && editionFilled && scratchFilled && outputFilled && scratchClean && outputClean;
+    return sourceFilled && editionFilled && scratchFilled && outputFilled && sourceClean && scratchClean && outputClean;
 }
 
 function updateNav() {
@@ -1212,14 +1230,7 @@ function renderSourceStep() {
                 id: 'src-input', type: 'text', value: state.source || '',
                 'aria-required': 'true',
                 placeholder: 'ISO or drive letter where Windows 11 media is located (ex - E: or C:\\path\\win11.iso)',
-                onchange: e => {
-                    state.source = e.target.value;
-                    state.editions = null;
-                    state.edition = null;
-                    state.sourceError = '';   // v1.0.9 smoke 5: clear stale error while new validation runs
-                    ps({ type: 'validate-iso', payload: { path: state.source } });
-                    startValidationSpinner();
-                }
+                onchange: e => setSource(e.target.value)
             }),
             el('button', { id: 'src-browse', onclick: () => ps({ type: 'browse-file', payload: { context: 'source', title: 'Select Win11 ISO', filter: 'ISO files|*.iso|All files|*.*' } }) }, 'Browse...')
         ),
@@ -1258,6 +1269,7 @@ function renderSourceStep() {
                         // Auto-restore: empty field -> default. No validation needed (boot path is trusted).
                         state.scratchDir = window.__autoScratchPath;
                         state.scratchError = '';
+                        state.validatingScratch = false;  // a check still running is for the path just cleared
                         autofillOutputPath();
                         renderStep();
                         return;
@@ -1391,6 +1403,7 @@ onPs(msg => {
         state.sourceError = '';
         renderStep();
     } else if (msg.type === 'iso-error') {
+        if (p.path && p.path !== state.source) return;  // stale response
         stopValidationSpinner();
         // v1.0.9 smoke 5: stash error in state so it survives re-renders triggered
         // by unrelated field validations. renderSourceStep reads state.sourceError
@@ -1409,7 +1422,7 @@ onPs(msg => {
         renderStep();
     } else if (msg.type === 'browse-result') {
         if (!p.path) return; // user cancelled the dialog
-        if (p.context === 'source')  { state.source = p.path; state.sourceError = ''; ps({ type: 'validate-iso', payload: { path: p.path } }); startValidationSpinner(); }
+        if (p.context === 'source') setSource(p.path);
         else if (p.context === 'scratch') {
             state.scratchDir = p.path;
             state.scratchError = '';

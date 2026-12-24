@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`autounattend.xml` names the right image on a normal (non-FastBuild) Standard build.** The final export leaves one edition in `install.wim`, at index 1, but the answer file still named the source index (6 for Pro on a consumer ISO), an image that is not in the file. FastBuild keeps every edition, and still names the selected one.
 - **Typing in a path field is no longer cut short.** When a reply from the launcher arrived while you typed an output or scratch path, the field kept only what was typed so far, that half path was saved, and the next keys went nowhere. A redraw now keeps the text, the cursor and the focus, and a path is saved only when you leave the field.
 - **The first click after editing a path counts.** Leaving the field redrew the page between pressing and releasing the mouse, which lost the click. Keyboard focus also stays on the control you used instead of jumping to the top of the page.
+- **A second ISO no longer keeps the first one's edition.** After browsing to another ISO, the old edition stayed selected and Next stayed enabled, also when the new ISO was rejected, so a build could pair the new ISO with the wrong edition number. Choosing a source now clears the editions, and Next waits until that source has been checked without an error.
+- **Clearing the Source field says "Source is required."** instead of showing a check that never ends. An error for an ISO you have already replaced is no longer shown against the new one, and restoring the default scratch path no longer leaves Next disabled while an earlier path is still being checked.
 
 ### Added
 
