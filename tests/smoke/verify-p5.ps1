@@ -56,10 +56,8 @@ Cmd 'Test-Path msedge.exe' { Test-Path 'C:\Program Files (x86)\Microsoft\Edge\Ap
 Section 'Test 7: no Post-Boot Cleanup task on a -NoPostBootCleanup build' 'Expected: PASS'
 Assert-NoTask '\tiny11options\' 'Post-Boot Cleanup'
 
-Section 'Test 8: telemetry tasks the build removed are not registered' 'Expected: PASS on all three (this build has no cleanup task that would unregister them later). A FAIL means the offline removal left the task registered.'
-Assert-NoTask '\Microsoft\Windows\Customer Experience Improvement Program\' 'Consolidator'
-Assert-NoTask '\Microsoft\Windows\Customer Experience Improvement Program\' 'UsbCeip'
-Assert-NoTask '\Microsoft\Windows\Windows Error Reporting\' 'QueueReporting'
+Section 'Test 8: telemetry tasks on a build without the cleanup task' 'For the record, no pass or fail: a current Windows image does not hold these tasks yet, Windows adds them after installation, and only the cleanup task would unregister them'
+Cmd 'CEIP and QueueReporting tasks' { Get-ScheduledTask -TaskPath '\Microsoft\Windows\Customer Experience Improvement Program\', '\Microsoft\Windows\Windows Error Reporting\' -ErrorAction SilentlyContinue | Format-Table -AutoSize TaskPath, TaskName, State }
 
 Write-Host ''
 Write-Host "Done. Output written to $out"

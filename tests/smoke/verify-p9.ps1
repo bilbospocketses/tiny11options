@@ -104,7 +104,7 @@ $catalogAppx = @(
     'Microsoft.BingNews',
     'Microsoft.BingSearch',
     'Microsoft.BingWeather',
-    'Microsoft.Windows.CrossDevice',
+    'MicrosoftWindows.CrossDevice',
     'Microsoft.GetHelp',
     'Microsoft.Getstarted',
     'Microsoft.Microsoft3DViewer',
