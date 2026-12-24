@@ -98,8 +98,11 @@ function Enter-Tiny11BuildLock {
 function Exit-Tiny11BuildLock {
     [CmdletBinding()]
     param([Parameter(Mandatory)][AllowNull()]$Lock)
+    # Runs in finally blocks, so it never throws. A lock that is not released here is released
+    # by Windows when the process ends.
     if (-not $Lock) { return }
-    try { $Lock.ReleaseMutex() } finally { $Lock.Dispose() }
+    try { $Lock.ReleaseMutex() } catch { Write-Warning "The build lock could not be released: $($_.Exception.Message)" }
+    $Lock.Dispose()
 }
 
 function Invoke-RegCommand {

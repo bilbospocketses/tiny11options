@@ -1,4 +1,103 @@
 Set-StrictMode -Version Latest
+# Invoke-Takeown / Invoke-Icacls. No -Force: a reload would replace what the pipelines loaded.
+Import-Module "$PSScriptRoot/Tiny11.Actions.Filesystem.psm1" -DisableNameChecking -Global
+
+# ---------- Work folders ----------
+# Each pipeline builds in two folders under the scratch folder, and deletes them. The scratch
+# folder can be one the user picked by hand, so a folder of that name may hold the user's own
+# files. What tells ours apart is a marker file BESIDE the folder ("source" -> "source.tiny11"):
+# beside, because everything inside the source folder goes into the ISO.
+
+function Get-Tiny11WorkDirMarker {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    $Path.TrimEnd('\', '/') + '.tiny11'
+}
+
+function Assert-Tiny11WorkDir {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string[]]$Path)
+    # Throws when one of the folders exists, holds something, and was not created by us.
+    foreach ($p in $Path) {
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        if (Test-Path -LiteralPath (Get-Tiny11WorkDirMarker -Path $p) -PathType Leaf) { continue }
+        $empty = (Test-Path -LiteralPath $p -PathType Container) -and
+                 -not (Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Select-Object -First 1)
+        if (-not $empty) {
+            throw "'$p' already exists and was not created by tiny11options, so it was left alone. The build needs that name for a folder of its own: choose another scratch folder."
+        }
+    }
+}
+
+function Test-Tiny11ImageMounted {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    # Is an image mounted at $Path, as DISM has it on record?
+    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    @(Get-WindowsImage -Mounted -ErrorAction Stop | Where-Object { $_.Path.TrimEnd('\', '/') -ieq $full }).Count -gt 0
+}
+
+function Remove-FolderLink {
+    param([Parameter(Mandatory)][string]$Path)
+    # Deletes the folder links under $Path, never what they point to, and returns the ones
+    # that stay. What is left of a Windows image has links such as "Documents and Settings" to
+    # C:\Users, which a recursive delete could follow into the build PC's own files.
+    $folders = New-Object System.Collections.Generic.Stack[string]
+    $folders.Push($Path)
+    while ($folders.Count) {
+        foreach ($d in @(Get-ChildItem -LiteralPath $folders.Pop() -Directory -Force -ErrorAction SilentlyContinue)) {
+            if (-not ($d.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $folders.Push($d.FullName); continue }
+            try { $d.Delete() } catch { $d.FullName }
+        }
+    }
+}
+
+function Remove-Tiny11WorkDir {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    # Deletes one work folder and then its marker, or throws. Only a folder with a marker is
+    # deleted. The caller makes sure that no image is mounted there. The marker goes last, so
+    # a folder that could not be deleted completely is still known as ours.
+    $marker = Get-Tiny11WorkDirMarker -Path $Path
+    if (Test-Path -LiteralPath $Path) {
+        if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "'$Path' was not created by tiny11options, so it was not deleted." }
+        $problem = $null
+        foreach ($takeOwnership in $false, $true) {
+            if ($takeOwnership) {
+                Invoke-Takeown -Path $Path -Recurse $true
+                Invoke-Icacls -Path $Path
+            }
+            $links = @(Remove-FolderLink -Path $Path)
+            if ($links) { throw "'$Path' could not be deleted: it holds a link to another folder that cannot be removed ($($links[0]))." }
+            Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable problem
+            if (-not (Test-Path -LiteralPath $Path)) { break }
+        }
+        if (Test-Path -LiteralPath $Path) { throw "'$Path' could not be deleted: $($problem | Select-Object -First 1)" }
+    }
+    if (Test-Path -LiteralPath $marker) { Remove-Item -LiteralPath $marker -Force -ErrorAction Stop }
+}
+
+function Initialize-Tiny11WorkDir {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string[]]$Path)
+    # Gives a build its empty, marked work folders. Someone else's folder stops the build
+    # before anything is written. Our own from an earlier build is cleared, so nothing old can
+    # reach the new ISO; an image still mounted in one of them is discarded first, while the
+    # image file in the other folder is still there.
+    Assert-Tiny11WorkDir -Path $Path
+    foreach ($p in $Path) {
+        if (-not (Test-Path -LiteralPath (Get-Tiny11WorkDirMarker -Path $p)) -or -not (Test-Tiny11ImageMounted -Path $p)) { continue }
+        $result = Dismount-Tiny11WimMount -MountPath $p -Save $false
+        if (-not $result.Released) { throw "An image from an earlier build is still mounted at '$p' and could not be discarded: $($result.Message) Restart the PC and try again, or choose another scratch folder." }
+    }
+    foreach ($p in $Path) {
+        if (Test-Path -LiteralPath (Get-Tiny11WorkDirMarker -Path $p)) { Remove-Tiny11WorkDir -Path $p }
+        New-Item -ItemType Directory -Force -Path $p -ErrorAction Stop | Out-Null
+        Set-Content -LiteralPath (Get-Tiny11WorkDirMarker -Path $p) -Value 'tiny11options created the folder with this name, and deletes it with everything in it. If you delete the folder yourself, delete this file too.' -Encoding ASCII -ErrorAction Stop
+    }
+}
+
+# ---------- Images ----------
 
 function Assert-Tiny11WimIntegrity {
     [CmdletBinding()]
@@ -55,6 +154,39 @@ function Invoke-Tiny11WimDismountSave {
     throw "Dismount-WindowsImage -Save failed for '$MountPath' after $Attempts attempt(s): $($lastError.Exception.Message)"
 }
 
+function Dismount-Tiny11WimMount {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$MountPath,
+        [Parameter(Mandatory)][bool]$Save,
+        [Parameter()][int]$Attempts = 3,
+        [Parameter()][int]$DelaySeconds = 2
+    )
+    # Ends a mount, and never throws, because it runs in finally blocks. A save that keeps
+    # failing is followed by a discard: the build is lost either way, but the PC must not be
+    # left with a live mount.
+    #   Saved    : the changes are in the image file
+    #   Released : DISM confirmed that the image is no longer mounted
+    #   Message  : what went wrong, if anything
+    $problems = @()
+    if ($Save) {
+        try {
+            Invoke-Tiny11WimDismountSave -MountPath $MountPath -Attempts $Attempts -DelaySeconds $DelaySeconds
+            return [pscustomobject]@{ Saved = $true; Released = $true; Message = '' }
+        } catch { $problems += $_.Exception.Message }
+    }
+    for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
+        try {
+            Dismount-WindowsImage -Path $MountPath -Discard -ErrorAction Stop | Out-Null
+            return [pscustomobject]@{ Saved = $false; Released = $true; Message = ($problems -join ' ') }
+        } catch {
+            if ($attempt -eq $Attempts) { $problems += "Dismount-WindowsImage -Discard failed for '$MountPath': $($_.Exception.Message)" }
+            elseif ($DelaySeconds -gt 0) { Start-Sleep -Seconds ($DelaySeconds * $attempt) }
+        }
+    }
+    [pscustomobject]@{ Saved = $false; Released = $false; Message = ($problems -join ' ') }
+}
+
 function Convert-Tiny11InstallEsd {
     [CmdletBinding()]
     [OutputType([int])]
@@ -76,4 +208,4 @@ function Convert-Tiny11InstallEsd {
     return 1
 }
 
-Export-ModuleMember -Function Assert-Tiny11WimIntegrity, Invoke-Tiny11WimDismountSave, Convert-Tiny11InstallEsd
+Export-ModuleMember -Function Get-Tiny11WorkDirMarker, Assert-Tiny11WorkDir, Test-Tiny11ImageMounted, Remove-Tiny11WorkDir, Initialize-Tiny11WorkDir, Dismount-Tiny11WimMount, Assert-Tiny11WimIntegrity, Invoke-Tiny11WimDismountSave, Convert-Tiny11InstallEsd

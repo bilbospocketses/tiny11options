@@ -1,0 +1,258 @@
+Import-Module "$PSScriptRoot/Tiny11.TestHelpers.psm1" -Force
+Import-Tiny11Module -Name 'Tiny11.Worker'
+
+# Runs the real Invoke-Tiny11BuildPipeline with stand-ins for Windows itself: the ISO mount,
+# DISM, reg.exe, robocopy and oscdimg. $script:sim holds the state they share, so a test reads
+# what the build left behind and not how the source text looks.
+Describe 'Invoke-Tiny11BuildPipeline' {
+    BeforeAll {
+        $script:iso = Join-Path $TestDrive 'iso'
+        New-Item -ItemType Directory -Force -Path (Join-Path $script:iso 'sources') | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:iso 'sources/install.wim') -Value 'iso install.wim'
+        Set-Content -LiteralPath (Join-Path $script:iso 'sources/boot.wim') -Value 'iso boot.wim'
+        New-PSDrive -Name Q -PSProvider FileSystem -Root $script:iso -Scope Global | Out-Null
+
+        $catalogDir = Join-Path $TestDrive 'app/catalog'
+        New-Item -ItemType Directory -Force -Path $catalogDir | Out-Null
+        Set-Content -LiteralPath (Join-Path $TestDrive 'app/autounattend.template.xml') -Value '<x/>'
+        $script:catalog = [pscustomobject]@{
+            Path  = Join-Path $catalogDir 'catalog.json'
+            Items = @([pscustomobject]@{ id = 'hw'; category = 'hardware-bypass'; actions = @([pscustomobject]@{ type = 'registry' }) })
+        }
+        $script:resolved = @{ hw = [pscustomobject]@{ ItemId = 'hw'; EffectiveState = 'apply' } }
+
+        function Invoke-Sim {
+            param([hashtable]$With = @{})
+            $p = @{
+                Source = 'C:\w.iso'; ImageIndex = 6; ScratchDir = $script:scratch; OutputPath = $script:out; UnmountSource = $true
+                Catalog = $script:catalog; ResolvedSelections = $script:resolved
+                ProgressCallback = { param($m) $script:sim.markers.Add($m) }
+            }
+            foreach ($k in $With.Keys) { $p[$k] = $With[$k] }
+            $script:sim.error = $null
+            try { Invoke-Tiny11BuildPipeline @p -WarningAction SilentlyContinue -WarningVariable script:warnings | Out-Null } catch { $script:sim.error = $_.Exception.Message }
+        }
+        function Get-MountStates { @($script:sim.markers | Where-Object { $_.phase -eq 'mount-state' }) }
+    }
+    AfterAll { Remove-PSDrive -Name Q -Scope Global -Force }
+
+    BeforeEach {
+        $script:scratch = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $script:scratch | Out-Null
+        $script:tiny   = Join-Path $script:scratch 'tiny11'
+        $script:mount  = Join-Path $script:scratch 'scratchdir'
+        $script:out    = Join-Path $script:scratch 'out/tiny11.iso'
+        $script:sim = @{
+            markers = [System.Collections.Generic.List[object]]::new(); log = [System.Collections.Generic.List[string]]::new()
+            mounted = $null; hives = $false; isoFiles = $null; error = $null
+            failApply = $false; failHiveLoad = $false; failSaveOf = $null; failDiscard = $false; failOscdimg = $false
+        }
+
+        Mock -ModuleName Tiny11.Worker Enter-Tiny11BuildLock { $script:sim.log.Add('lock'); 'the lock' }
+        Mock -ModuleName Tiny11.Worker Exit-Tiny11BuildLock { $script:sim.log.Add('unlock') }
+        Mock -ModuleName Tiny11.Worker Clear-Tiny11StaleHives { }
+        Mock -ModuleName Tiny11.Worker Clear-WindowsCorruptMountPoint { }
+        Mock -ModuleName Tiny11.Worker Mount-Tiny11Source { $script:sim.log.Add('mount-source'); [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $true; IsoPath = 'C:\w.iso' } }
+        Mock -ModuleName Tiny11.Worker Dismount-Tiny11Source { $script:sim.log.Add('dismount-source') }
+        Mock -ModuleName Tiny11.Worker Resolve-Tiny11Oscdimg { $script:sim.log.Add('oscdimg-resolve'); if ($script:sim.failOscdimg) { throw 'no internet' }; 'oscdimg.exe' }
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11Oscdimg {
+            $script:sim.isoFiles = @(Get-ChildItem -LiteralPath $SourceDir -Recurse -File -Force | ForEach-Object Name)
+            $script:sim.outDirThere = Test-Path -LiteralPath (Split-Path -Parent $OutputPath)
+        }
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11HostTool {
+            $script:sim.log.Add($Name)
+            if ($Name -eq 'robocopy.exe') { Copy-Item -Path "$($script:iso)/*" -Destination $Arguments[1] -Recurse -Force }
+            elseif ($Arguments -contains '/Export-Image') { Set-Content -LiteralPath (Join-Path $script:tiny 'sources/install2.wim') -Value 'exported' }
+            [pscustomobject]@{ ExitCode = 0; Output = @() }
+        }
+        Mock -ModuleName Tiny11.Worker Mount-WindowsImage { if ($script:sim.mounted) { throw 'already mounted' }; $script:sim.mounted = Split-Path -Leaf ($ImagePath -replace '\\', '/') }
+        Mock -ModuleName Tiny11.Worker Mount-Tiny11AllHives { $script:sim.hives = $true; if ($script:sim.failHiveLoad) { throw 'reg load refused' } }
+        Mock -ModuleName Tiny11.Worker Dismount-Tiny11AllHives { $script:sim.hives = $false }
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11ApplyActions { if ($script:sim.failApply) { throw 'an action failed' } }
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11Action { if ($script:sim.failApply) { throw 'an action failed' } }
+        Mock -ModuleName Tiny11.Worker Install-Tiny11PostBootCleanup { }
+        Mock -ModuleName Tiny11.Worker Assert-Tiny11WimIntegrity { }
+        Mock -ModuleName Tiny11.Worker Get-Tiny11AutounattendTemplate { [pscustomobject]@{ Content = '<x/>' } }
+        Mock -ModuleName Tiny11.Worker Get-Tiny11AutounattendBindings { @{} }
+        Mock -ModuleName Tiny11.Worker Render-Tiny11Autounattend { '<x/>' }
+        Mock -ModuleName Tiny11.Wim Start-Sleep { }
+        Mock -ModuleName Tiny11.Wim Get-WindowsImage { if ($script:sim.mounted) { [pscustomobject]@{ Path = $script:mount } } }
+        Mock -ModuleName Tiny11.Wim Dismount-WindowsImage {
+            # As DISM does: nothing can be unmounted while a hive inside it is loaded.
+            if ($script:sim.hives) { throw 'the directory could not be completely unmounted' }
+            if ($Save -and $script:sim.failSaveOf -eq $script:sim.mounted) { throw 'the file is in use' }
+            if ($Discard -and $script:sim.failDiscard) { throw 'discard refused' }
+            $script:sim.mounted = $null
+        }
+    }
+
+    It 'builds, and leaves no mount, hive, work folder or lock' {
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.markers.phase | Should -Contain 'complete'
+        $script:sim.mounted, $script:sim.hives | Should -Be @($null, $false)
+        $script:tiny, $script:mount, "$($script:tiny).tiny11", "$($script:mount).tiny11" | Should -Not -Exist
+        $script:sim.log[0], $script:sim.log[-1] | Should -Be @('lock', 'unlock')
+    }
+    It 'keeps its marker files out of the ISO' {
+        Invoke-Sim
+        $script:sim.isoFiles | Should -Contain 'boot.wim'
+        $script:sim.isoFiles | Where-Object { $_ -like '*.tiny11' } | Should -BeNullOrEmpty
+    }
+    It 'refuses a "<Folder>" folder that holds the user''s own files, before it touches anything' -ForEach @(@{ Folder = 'tiny11' }, @{ Folder = 'scratchdir' }) {
+        $mine = Join-Path $script:scratch "$Folder/my.iso"
+        New-Item -ItemType File -Force -Path $mine -Value 'user data' | Out-Null
+        Invoke-Sim
+        $script:sim.error | Should -Match 'not created by tiny11options'
+        Get-Content -LiteralPath $mine | Should -Be 'user data'
+        @(Get-ChildItem -LiteralPath $script:scratch -Force).Name | Should -Be $Folder
+        $script:sim.log | Should -Be @('lock', 'unlock')
+    }
+    It 'resolves oscdimg and creates the output folder before the source is copied' {
+        Invoke-Sim
+        $script:sim.log.IndexOf('oscdimg-resolve') | Should -BeLessThan $script:sim.log.IndexOf('mount-source')
+        $script:sim.outDirThere | Should -BeTrue
+    }
+    It 'refuses an output path inside a folder it is going to delete' {
+        Invoke-Sim -With @{ OutputPath = (Join-Path $script:tiny 'my.iso') }
+        $script:sim.error | Should -Match 'my\.iso.*a folder the build deletes'
+        $script:sim.log | Should -Not -Contain 'robocopy.exe'
+    }
+    It 'fails before the long work, and cleans up, when oscdimg cannot be had' {
+        $script:sim.failOscdimg = $true
+        Invoke-Sim
+        $script:sim.error | Should -Match 'no internet'
+        $script:sim.log | Should -Not -Contain 'robocopy.exe'
+        $script:tiny | Should -Not -Exist
+    }
+    It 'unloads the hives and discards the image when <What>' -ForEach @(
+        @{ What = 'an action fails'; Switch = 'failApply'; Message = 'an action failed' }
+        @{ What = 'a hive load fails half-way'; Switch = 'failHiveLoad'; Message = 'reg load refused' }
+    ) {
+        $script:sim[$Switch] = $true
+        Invoke-Sim
+        $script:sim.error | Should -Match $Message
+        $script:sim.hives, $script:sim.mounted | Should -Be @($false, $null)
+        (Get-MountStates)[-1].mountActive | Should -BeFalse
+        $script:tiny | Should -Not -Exist
+    }
+    It 'unloads the hives and discards boot.wim when its tweaks fail' {
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11Action { throw 'boot tweak failed' }
+        Invoke-Sim
+        $script:sim.error | Should -Match 'boot tweak failed'
+        $script:sim.hives, $script:sim.mounted | Should -Be @($false, $null)
+    }
+    It 'fails when <Image> cannot be saved, and discards it' -ForEach @(@{ Image = 'install.wim' }, @{ Image = 'boot.wim' }) {
+        $script:sim.failSaveOf = $Image
+        Invoke-Sim
+        $script:sim.error | Should -Match "$([regex]::Escape($Image)) could not be saved.*the file is in use"
+        $script:sim.mounted | Should -BeNullOrEmpty
+        (Get-MountStates)[-1].mountActive | Should -BeFalse
+        $script:sim.markers.phase | Should -Not -Contain 'complete'
+    }
+    It 'says that <Image> is still mounted, and keeps the files its recovery needs, when DISM never lets go' -ForEach @(@{ Image = 'install.wim' }, @{ Image = 'boot.wim' }) {
+        $script:sim.failSaveOf = $Image; $script:sim.failDiscard = $true
+        Invoke-Sim
+        $last = (Get-MountStates)[-1]
+        $last.mountActive | Should -BeTrue
+        $last.mountDir, $last.sourceDir | Should -Be @($script:mount, $script:tiny)
+        Join-Path $script:tiny "sources/$Image" | Should -Exist
+        "$($script:tiny).tiny11", "$($script:mount).tiny11" | Should -Exist
+        $script:sim.log[-1] | Should -Be 'unlock'
+    }
+    It 'recovers in the next build from a mount that was left behind' {
+        $script:sim.failSaveOf = 'install.wim'; $script:sim.failDiscard = $true
+        Invoke-Sim
+        $script:sim.mounted | Should -Be 'install.wim'
+        $script:sim.failSaveOf = $null; $script:sim.failDiscard = $false
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.mounted | Should -BeNullOrEmpty
+    }
+    It 'cleans up and releases the lock when the source cannot be dismounted' {
+        Mock -ModuleName Tiny11.Worker Dismount-Tiny11Source { throw 'busy' }
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:tiny | Should -Not -Exist
+        $script:sim.log[-1] | Should -Be 'unlock'
+    }
+    It 'builds in a scratch folder with [ ] in its name' {
+        $script:scratch = Join-Path $script:scratch '[iso] work'
+        $script:tiny  = Join-Path $script:scratch 'tiny11'
+        $script:mount = Join-Path $script:scratch 'scratchdir'
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11HostTool {
+            if ($Name -eq 'robocopy.exe') { Get-ChildItem -LiteralPath $script:iso | Copy-Item -Destination $Arguments[1] -Recurse -Force }
+            elseif ($Arguments -contains '/Export-Image') { Set-Content -LiteralPath (Join-Path $script:tiny 'sources/install2.wim') -Value 'exported' }
+            [pscustomobject]@{ ExitCode = 0; Output = @() }
+        }
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:tiny | Should -Not -Exist
+    }
+    It 'stops with robocopy''s own words when the copy fails' {
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11HostTool { [pscustomobject]@{ ExitCode = 16; Output = @('ERROR 112 There is not enough space on the disk.') } }
+        Invoke-Sim
+        $script:sim.error | Should -Match 'robocopy failed \(exit 16\).*not enough space'
+    }
+}
+
+Describe 'Invoke-Tiny11BuildPipeline and the build lock' {
+    It 'does nothing at all when another build is running' {
+        Mock -ModuleName Tiny11.Worker Enter-Tiny11BuildLock { throw 'Another tiny11options build is already running on this PC.' }
+        Mock -ModuleName Tiny11.Worker Clear-Tiny11StaleHives { }
+        Mock -ModuleName Tiny11.Worker Mount-Tiny11Source { }
+        $scratch = Join-Path $TestDrive 'locked-out'
+        { Invoke-Tiny11BuildPipeline -Source 'C:\w.iso' -ImageIndex 1 -ScratchDir $scratch -OutputPath (Join-Path $scratch 'o.iso') -UnmountSource $true `
+            -Catalog ([pscustomobject]@{ Items = @() }) -ResolvedSelections @{ x = 1 } -ProgressCallback { } } | Should -Throw -ExpectedMessage '*already running*'
+        # The hives of the running build have the same names, so they must not be "recovered".
+        Should -Invoke -ModuleName Tiny11.Worker Clear-Tiny11StaleHives -Times 0 -Exactly
+        $scratch | Should -Not -Exist
+    }
+}
+
+Describe 'Resolve-Tiny11Oscdimg' {
+    BeforeEach {
+        $script:cache = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $script:cache | Out-Null
+        $script:exe = Join-Path $script:cache 'oscdimg.exe'
+        $script:good = 'the pinned tool'
+        # The stand-in "pinned" hash is the hash of $good; every other content is a mismatch.
+        Mock -ModuleName Tiny11.Worker Get-FileHash {
+            $text = [System.IO.File]::ReadAllText($LiteralPath)
+            [pscustomobject]@{ Hash = $(if ($text -eq 'the pinned tool') { 'F5129F313ED7EB46F2677CF522E64264A225F226307ED0DDB52BB14C46E7CFDD' } else { '00' }) }
+        }
+        Mock -ModuleName Tiny11.Worker Get-AdkOscdimgPath { }
+        $script:served = $script:good
+        Mock -ModuleName Tiny11.Worker Invoke-WebRequest { [System.IO.File]::WriteAllText($OutFile, $script:served) }
+    }
+    It 'downloads the file, checks it and only then gives it its name' {
+        Resolve-Tiny11Oscdimg -CacheDir $script:cache | Should -Be $script:exe
+        Should -Invoke -ModuleName Tiny11.Worker Invoke-WebRequest -Times 1 -Exactly -ParameterFilter { $OutFile -ne $script:exe -and $UseBasicParsing }
+        @(Get-ChildItem -LiteralPath $script:cache -Force).Name | Should -Be 'oscdimg.exe'
+    }
+    It 'uses a cached copy that matches, without a download' {
+        [System.IO.File]::WriteAllText($script:exe, $script:good)
+        Resolve-Tiny11Oscdimg -CacheDir $script:cache | Should -Be $script:exe
+        Should -Invoke -ModuleName Tiny11.Worker Invoke-WebRequest -Times 0 -Exactly
+    }
+    It 'replaces a cached copy that does not match (cut off, or put there by another program)' {
+        [System.IO.File]::WriteAllText($script:exe, 'something else')
+        Resolve-Tiny11Oscdimg -CacheDir $script:cache | Should -Be $script:exe
+        [System.IO.File]::ReadAllText($script:exe) | Should -Be $script:good
+    }
+    It 'refuses a download that does not match, and leaves nothing to run' {
+        $script:served = 'tampered'
+        { Resolve-Tiny11Oscdimg -CacheDir $script:cache } | Should -Throw -ExpectedMessage '*oscdimg.exe*does not match*'
+        Get-ChildItem -LiteralPath $script:cache -Force | Should -BeNullOrEmpty
+    }
+    It 'says what to do when there is no internet' {
+        Mock -ModuleName Tiny11.Worker Invoke-WebRequest { throw 'The remote name could not be resolved' }
+        { Resolve-Tiny11Oscdimg -CacheDir $script:cache } | Should -Throw -ExpectedMessage '*could not be downloaded*remote name*internet*Deployment*'
+        Get-ChildItem -LiteralPath $script:cache -Force | Should -BeNullOrEmpty
+    }
+    It 'uses the copy of an installed ADK as it is' {
+        Mock -ModuleName Tiny11.Worker Get-AdkOscdimgPath { 'K:\Windows Kits\oscdimg.exe' }
+        Resolve-Tiny11Oscdimg -CacheDir $script:cache | Should -BeLike '*Windows Kits*oscdimg.exe'
+        Should -Invoke -ModuleName Tiny11.Worker Invoke-WebRequest -Times 0 -Exactly
+    }
+}

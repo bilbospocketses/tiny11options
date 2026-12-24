@@ -72,16 +72,14 @@ Describe 'Invoke-Tiny11BuildPipeline install.wim commit/discard symmetry (B6/B7 
     It 'has Dismount-WindowsImage in a finally branch with both -Save and -Discard arms' {
         # The unmount must live in a finally so it runs even when the inner
         # try throws, and it must choose between -Save (success) and -Discard
-        # (failure) based on the flag.
-        $script:workerSource | Should -Match 'Invoke-Tiny11WimDismountSave -MountPath \$scratchImg'
-        $script:workerSource | Should -Match 'Dismount-WindowsImage -Path \$scratchImg -Discard'
-        $script:workerSource | Should -Match '(?ms)finally\s*\{[\s\S]*?Dismount-WindowsImage -Path \$scratchImg -Discard'
+        # (failure) based on the flag. Dismount-Tiny11WimMount holds both arms;
+        # Tiny11.Wim.WorkDir.Tests.ps1 and Tiny11.Worker.Pipeline.Tests.ps1 run them.
+        $script:workerSource | Should -Match '(?ms)finally\s*\{\s*\$dismountVerb = if \(\$installPipelineSucceeded\)[\s\S]*?Dismount-Tiny11WimMount -MountPath \$scratchImg -Save \$installPipelineSucceeded'
     }
-    It 'rethrows with a mid-flight diagnostic when the inner pipeline fails' {
-        # After the finally branch, a clean re-throw with a recognisable
-        # message lets the launcher distinguish "build failed mid-pipeline"
-        # from "build failed during teardown".
-        $script:workerSource | Should -Match "throw 'Worker build pipeline failed mid-flight"
+    It 'fails with its own message when the save fails after a good pipeline' {
+        # The inner error reaches the launcher by itself. A failed teardown needs
+        # a message that tells it apart from a failed step.
+        $script:workerSource | Should -Match 'if \(-not \$dismount\.Saved\) \{ throw "install\.wim could not be saved'
     }
 }
 
@@ -99,11 +97,10 @@ Describe 'Invoke-Tiny11BuildPipeline boot.wim commit/discard symmetry (v1.0.2 ca
     }
     It 'has boot.wim Dismount-WindowsImage in a finally with both -Save and -Discard arms' {
         # Both arms must exist, gated by the flag. Match the install.wim block's structure.
-        $script:workerSource | Should -Match '(?ms)if \(\$bootPipelineSucceeded\) \{\s*Invoke-Tiny11WimDismountSave -MountPath \$scratchImg'
-        $script:workerSource | Should -Match '(?ms)\} else \{\s*Dismount-WindowsImage -Path \$scratchImg -Discard'
+        $script:workerSource | Should -Match '(?ms)finally\s*\{\s*\$dismountVerb = if \(\$bootPipelineSucceeded\)[\s\S]*?Dismount-Tiny11WimMount -MountPath \$scratchImg -Save \$bootPipelineSucceeded'
     }
-    It 'rethrows with a boot.wim mid-flight diagnostic when the inner pipeline fails' {
-        $script:workerSource | Should -Match "throw 'Worker boot\.wim pipeline failed mid-flight"
+    It 'fails with its own message when the boot.wim save fails after a good pipeline' {
+        $script:workerSource | Should -Match 'if \(-not \$dismount\.Saved\) \{ throw "boot\.wim could not be saved'
     }
 }
 
@@ -115,8 +112,11 @@ Describe 'Invoke-Tiny11BuildPipeline WIM-integrity gate' {
         $script:workerSource | Should -Match 'Import-Module[^\r\n]*Tiny11\.Wim\.psm1'
     }
     It 'routes both WIM commits through Invoke-Tiny11WimDismountSave' {
-        ([regex]::Matches($script:workerSource, 'Invoke-Tiny11WimDismountSave -MountPath \$scratchImg')).Count |
+        # Through Dismount-Tiny11WimMount, whose save arm is Invoke-Tiny11WimDismountSave.
+        ([regex]::Matches($script:workerSource, 'Dismount-Tiny11WimMount -MountPath \$scratchImg')).Count |
             Should -BeGreaterOrEqual 2
+        Get-Content (Join-Path $PSScriptRoot '..' 'src' 'Tiny11.Wim.psm1') -Raw | Should -Match '(?s)function Dismount-Tiny11WimMount.*?Invoke-Tiny11WimDismountSave -MountPath \$MountPath'
+        $script:workerSource | Should -Not -Match '(?m)^[^#\r\n]*Dismount-WindowsImage '
     }
     It 'verifies install.wim integrity post-save and post-export, and boot.wim post-save' {
         $script:workerSource | Should -Match 'Assert-Tiny11WimIntegrity -ImagePath "\$tinyDir\\sources\\install\.wim" -Index \$wimIndex'
