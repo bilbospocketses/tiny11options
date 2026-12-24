@@ -76,7 +76,11 @@ function Build-RelaunchArgs {
     # from -replace because the outer double-quoted string re-parses the
     # subexpression result, eating one of the two quotes.
     $q = '"'
-    $parts = @("-NoProfile", "-File", ($q + ($ScriptPath -replace '"', '""') + $q))
+    # A backslash right before the closing quote would escape it, and the next parameters
+    # would become part of this value: "E:\" needs to be "E:\\".
+    $quote = { param($text) $q + (("$text" -replace '"', '""') -replace '(\\+)$', '$1$1') + $q }
+    # -ExecutionPolicy: the elevated process does not inherit the Bypass of this one.
+    $parts = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", (& $quote $ScriptPath))
     foreach ($entry in $Bound.GetEnumerator()) {
         if ($entry.Key -eq 'Internal') { continue }
         $val = $entry.Value
@@ -87,14 +91,32 @@ function Build-RelaunchArgs {
             # them as multiple values for the same parameter.
             foreach ($item in $val) {
                 $parts += "-$($entry.Key)"
-                $parts += $q + ($item -replace '"', '""') + $q
+                $parts += & $quote $item
             }
         } else {
             $parts += "-$($entry.Key)"
-            $parts += $q + ($val -replace '"', '""') + $q
+            $parts += & $quote $val
         }
     }
     $parts -join ' '
+}
+
+function Resolve-BoundPath {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Bound)
+    # Returns a copy of the bound parameters with every path absolute: the elevated process
+    # starts in System32, where a relative path means something else.
+    $copy = [ordered]@{}
+    foreach ($entry in $Bound.GetEnumerator()) {
+        $value = $entry.Value
+        $isPath = $entry.Key -in 'Source', 'Config', 'ScratchDir', 'OutputPath' -and "$value".Trim()
+        # E, E: and E:\ are a drive, not a relative path.
+        if ($isPath -and -not ($entry.Key -eq 'Source' -and $value -match '^[a-zA-Z](:\\?)?$')) {
+            $value = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($value)
+        }
+        $copy[$entry.Key] = $value
+    }
+    $copy
 }
 
 function Test-IsAdmin {
@@ -113,8 +135,9 @@ function Invoke-SelfElevate {
         throw "tiny11maker.ps1: -NonInteractive requires a pre-elevated session. Self-elevation across UAC cannot propagate exit codes back to the caller. Re-launch as administrator."
     }
 
-    $argString = Build-RelaunchArgs -Bound $Bound -ScriptPath $PSCommandPath
-    $pwshPath = (Get-Process -Id $PID).Path
+    $argString = Build-RelaunchArgs -Bound (Resolve-BoundPath -Bound $Bound) -ScriptPath $PSCommandPath
+    # Windows PowerShell, whatever runs this script: a pwsh started by pwsh is refused below.
+    $pwshPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
     Write-Output "Restarting tiny11options as admin..."
     # v1.0.8 audit WARNING scripts A1: -Wait -PassThru captures the elevated
     # child's ExitCode so the caller (e.g. tiny11options.exe HeadlessRunner)
@@ -179,6 +202,7 @@ if ($nonInteractive) {
             $ImageIndex = Resolve-Tiny11ImageIndex -Editions $editions -Edition $Edition
             Write-Output "Resolved -Edition '$Edition' to ImageIndex $ImageIndex."
         }
+        Assert-Tiny11ImageIndex -Editions $editions -ImageIndex $ImageIndex
     } finally {
         if ($preflightMount.MountedByUs) {
             Dismount-Tiny11Source -IsoPath $preflightMount.IsoPath -MountedByUs:$preflightMount.MountedByUs -ForceUnmount:$true

@@ -67,10 +67,17 @@ Describe 'Wrapper <Name> -- behavior' -ForEach @(
         Invoke-Wrapper
         $sim.calls[0] | Should -Be 'utf8'
     }
-    It 'dismounts the ISO after the edition check only when asked to' {
+    It 'leaves the ISO as it found it after the edition check (user had mounted it: <Before>)' -ForEach @(@{ Before = $false }, @{ Before = $true }) {
+        $sim.mountedByUs = -not $Before
+        Mock Mount-Tiny11Source { [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $sim.mountedByUs; IsoPath = 'C:\w.iso' } }
         Invoke-Wrapper
-        $sim.calls | Should -Not -Contain 'dismount'
-        Invoke-Wrapper -With @{ UnmountSource = $true }
+        ($sim.calls -contains 'dismount') | Should -Be (-not $Before)
+    }
+    It 'refuses an image index the source does not have before the pipeline starts' {
+        Invoke-Wrapper -With @{ ImageIndex = 9 }
+        $script:exitCode | Should -Be 1
+        $script:markers[-1].payload.message | Should -Match 'no edition with index 9.*Windows 11 Pro \(index 6\)'
+        $sim.calls | Should -Not -Contain 'pipeline'
         $sim.calls | Should -Contain 'dismount'
     }
 }

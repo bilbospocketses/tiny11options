@@ -4,13 +4,12 @@
 # scalar fields that don't fit naturally in the config (and let the wrapper
 # stay greppable from the launcher side).
 #
-# AUDIT REFERENCE: tiny11maker.ps1:131-175 (legacy non-interactive branch +
-# preflight) and tiny11maker.ps1:242-296 (legacy `build` handler in the
-# interactive dispatch table). This wrapper matches both: it does the
-# legacy preflight (mount + enumerate + VL check + Edition/ImageIndex
-# resolve) and then calls Invoke-Tiny11BuildPipeline with the same shape
-# the legacy build worker did. Progress markers + completion + error are
-# emitted as JSON lines on STDOUT for line-by-line parsing in BuildHandlers.
+# AUDIT REFERENCE: the non-interactive branch of tiny11maker.ps1 and its
+# legacy `build` handler. This wrapper matches both: it does the same
+# preflight (mount + enumerate + Edition/ImageIndex resolve) and then calls
+# Invoke-Tiny11BuildPipeline with the same shape the legacy build worker did.
+# Progress markers + completion + error are emitted as JSON lines on STDOUT
+# for line-by-line parsing in BuildHandlers.
 
 [CmdletBinding()]
 param(
@@ -84,9 +83,11 @@ try {
         if ($Edition -and $ImageIndex -le 0) {
             $ImageIndex = Resolve-Tiny11ImageIndex -Editions $editions -Edition $Edition
         }
+        if ($ImageIndex -gt 0) { Assert-Tiny11ImageIndex -Editions $editions -ImageIndex $ImageIndex }
     } finally {
-        # "Unmount source ISO/DVD when build finishes" off means that the ISO stays mounted.
-        if ($preflightMount.MountedByUs -and $UnmountSource) {
+        # Back to how it was: an ISO the user had mounted stays mounted here. What happens to
+        # it after the build is the pipeline's -UnmountSource.
+        if ($preflightMount.MountedByUs) {
             Dismount-Tiny11Source -IsoPath $preflightMount.IsoPath -MountedByUs:$preflightMount.MountedByUs -ForceUnmount:$true
         }
     }

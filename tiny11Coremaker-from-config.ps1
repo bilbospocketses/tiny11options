@@ -104,9 +104,11 @@ try {
             $ImageIndex = Resolve-Tiny11ImageIndex -Editions $editions -Edition $Edition
             Write-CoreLog "PREFLIGHT: resolved Edition='$Edition' to ImageIndex=$ImageIndex"
         }
+        if ($ImageIndex -gt 0) { Assert-Tiny11ImageIndex -Editions $editions -ImageIndex $ImageIndex }
     } finally {
-        # "Unmount source ISO/DVD when build finishes" off means that the ISO stays mounted.
-        if ($preflightMount.MountedByUs -and $UnmountSource) {
+        # Back to how it was: an ISO the user had mounted stays mounted here. What happens to
+        # it after the build is the pipeline's -UnmountSource.
+        if ($preflightMount.MountedByUs) {
             Dismount-Tiny11Source -IsoPath $preflightMount.IsoPath -MountedByUs:$preflightMount.MountedByUs -ForceUnmount:$true
             Write-CoreLog 'PREFLIGHT: Dismount-Tiny11Source done'
         }
