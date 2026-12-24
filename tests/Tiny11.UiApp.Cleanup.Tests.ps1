@@ -267,12 +267,12 @@ Describe 'ui/app.js -- cleanup wiring' {
             $script:content | Should -Match 'hive was NOT loaded|hive may not be loaded|not loaded'
         }
 
-        It 'recipe still includes dism /cleanup-mountpoints, takeown, icacls, and Remove-Item against mount + source' {
+        # What the commands do is tested by running them: launcher/Tests/Ui/RecoveryCommandsUiTests.cs.
+        It 'recipe carries dism /cleanup-mountpoints, takeown and icacls that stay off links, and -LiteralPath deletes' {
             $script:content | Should -Match 'dism /cleanup-mountpoints'
-            $script:content | Should -Match 'takeown /F[\s\S]{0,200}/R /D Y'
-            $script:content | Should -Match 'icacls[\s\S]{0,200}/grant Administrators:F'
-            # Both mount and source dirs targeted by Remove-Item.
-            $script:content | Should -Match 'Remove-Item -LiteralPath \$\{psQuote\(mount\)\}[\s\S]{0,400}Remove-Item -LiteralPath \$\{psQuote\(source\)\}'
+            $script:content | Should -Match 'takeown /F \$mount /A /R /SKIPSL /D \$yes'
+            $script:content | Should -Match "icacls \`$mount /grant '\*S-1-5-32-544:F' /T /C /L"
+            $script:content | Should -Match 'Remove-Item -LiteralPath \$mount [\s\S]{0,800}Remove-Item -LiteralPath \$source '
         }
     }
 

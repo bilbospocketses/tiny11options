@@ -762,6 +762,19 @@ section.build button.primary {
     margin-top: var(--gap);
 }
 
+/* What the build warned about, on the complete and error cards. */
+.build-warnings {
+    margin-top: var(--gap);
+    padding: 8px 12px;
+    border: 1px solid var(--warn-border);
+    border-radius: var(--radius);
+    background: var(--warn-bg);
+    color: var(--warn-fg);
+    font-size: 13px;
+}
+.build-warnings p { margin: 0; }
+.build-warnings ul { margin: 4px 0 0 0; padding-left: 20px; }
+
 /* Cleanup panels — cancel/error (yellow warning) and build-complete (plain).
    Theme-aware via var(--bg-card)/var(--border); replaced previous inline
    #fafafa/#ddd which ignored dark mode. */

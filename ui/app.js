@@ -144,6 +144,9 @@ const state = {
     // state.outputPath will not do: it can be edited after the build.
     lastBuiltIso: '',
     progress: null,
+    buildWarnings: [],         // what the running or last build warned about
+    canceling: false,          // from the Cancel click until the launcher answers, which is when the build has ended
+    cancelError: '',
     buildError: null,
     buildDetailsOpen: false,
     // mount-state tracking for the cancel-cleanup button. PS pipeline emits
@@ -556,6 +559,9 @@ function renderIdleCtaCard() {
                 state.building = true;
                 state.buildError = null;
                 state.progress = null;
+                state.buildWarnings = [];
+                state.canceling = false;
+                state.cancelError = '';
                 state.cleaning = false;
                 state.cleanupStatus = null;
                 state.pendingCleanupAfterCancel = false;
@@ -584,57 +590,63 @@ function renderIdleCtaCard() {
     );
 }
 
-// Common cleanup command list, surfaced both in the recipe block (in-progress
-// details panel) and the cancel/error screen's cleanup section.
-//
-// Order is load-bearing and mirrors tiny11-cancel-cleanup.ps1 (step 1 + step 2):
-// the build pipeline `reg load`s the offline image's hives into HKLM\z* via
-// Mount-Tiny11AllHives, and those stay loaded in the HOST OS even after the
-// build process is Process.Kill-ed -- the System process holds NTUSER.DAT /
-// SOFTWARE / SYSTEM / DEFAULT / COMPONENTS open INSIDE the mount dir until
-// `reg unload` is called. If users skip these and jump straight to
-// dism /Unmount-Image, DISM marches to 100% then errors with 0xc1420117
-// ("directory could not be completely unmounted") because the hive files are
-// still in use. C5h-iteration regression: 2026-05-12.
-//
-// The paths are single-quoted, and Remove-Item takes them with -LiteralPath, because PowerShell expands $name in double
-// quotes and reads [1] in -Path as a pattern: such a command would delete nothing and say nothing.
+// The commands that do by hand what tiny11-cancel-cleanup.ps1 does, shown in the in-progress details panel and on the
+// cancel/error card. They are one script block, so that `return` stops everything after it, and their order matters:
+//   1. The build loads the image's registry hives into this PC's HKLM\z* keys, where they stay when the build is killed.
+//      While they are loaded, files inside the mount folder are open and DISM cannot unmount the image.
+//   2. DISM unmounts while the source folder with the install.wim is still there; without it the mount stays Invalid.
+//   3. Nothing is touched while DISM still lists the mount. A mounted Windows image has links that lead to this PC's own
+//      C:\Users and C:\ProgramData, and takeown and icacls would change the permissions there. /SKIPSL and /L keep them
+//      off links in what is left afterwards, and the links are removed before the recursive delete could follow one.
+//   4. The source folder goes only after the mount folder has gone. The build put a marker file beside each folder,
+//      which says that the folder is its own; a marker goes only after its folder, or a later folder of the user's with
+//      that name would count as the build's.
+// takeown wants the letter for "yes" of the display language, which choice.exe shows in its prompt. *S-1-5-32-544 is the
+// Administrators group, whose name is translated too.
 function psQuote(text) {
     // PowerShell also ends a single-quoted string at a typographic quote.
     return "'" + text.replace(/['\u2018-\u201B]/g, '$&$&') + "'";
 }
 function buildCleanupCommands(mount, source) {
     return [
-        '# Recovery sequence -- run ALL commands in order, top to bottom. Individual',
-        '# lines may report errors; that is expected (the build was interrupted at',
-        '# some unknown point, so some teardown steps will find "nothing to do").',
-        '# The cumulative effect is recovery. Two specific quirks to expect:',
-        '#',
-        '#   reg unload  -- "ERROR: The parameter is incorrect."',
-        '#       Windows quirk: reg.exe misreports "hive not loaded" as a parameter',
-        '#       error. Means the build was cancelled before the hive-load phase --',
-        '#       fine, nothing to unload. Keep going.',
-        '#',
-        '#   dism /Unmount-Image  -- "The request is not supported." or 0xc1420117',
-        '#       Mount is in NeedsRemount/Invalid state, or files are still open',
-        '#       inside it. The next command (/Cleanup-Mountpoints) clears stale',
-        '#       registrations regardless. Keep going.',
-        '#',
-        '# Only the final two Remove-Item lines must succeed for recovery to be',
-        '# complete; if they leave dirs on disk, reboot and retry.',
-        '',
+        '# Copy all of this and paste it into Windows PowerShell, opened with "Run as administrator".',
+        '# It stops by itself, with a warning, when it is not safe to go on.',
+        '# Only the reg and dism lines may report errors without harm: a registry hive that is not loaded',
+        '# ("ERROR: The parameter is incorrect.") and an image that is not mounted need nothing done.',
+        '& {',
+        `$mount  = ${psQuote(mount)}`,
+        `$source = ${psQuote(source)}`,
         'reg unload HKLM\\zCOMPONENTS',
         'reg unload HKLM\\zDEFAULT',
         'reg unload HKLM\\zNTUSER',
         'reg unload HKLM\\zSOFTWARE',
         'reg unload HKLM\\zSYSTEM',
-        '',
-        `dism /unmount-image ${psQuote('/mountdir:' + mount)} /discard`,
-        `dism /cleanup-mountpoints`,
-        `takeown /F ${psQuote(mount)} /R /D Y`,
-        `icacls ${psQuote(mount)} /grant Administrators:F /T /C`,
-        `Remove-Item -LiteralPath ${psQuote(mount)} -Recurse -Force -ErrorAction SilentlyContinue`,
-        `Remove-Item -LiteralPath ${psQuote(source)} -Recurse -Force -ErrorAction SilentlyContinue`,
+        'dism /unmount-image "/mountdir:$mount" /discard',
+        'dism /cleanup-mountpoints',
+        'try { $mounted = @(Get-WindowsImage -Mounted -ErrorAction Stop | Where-Object { $_.Path.TrimEnd("\\") -eq $mount }) }',
+        'catch { Write-Warning "STOPPED: DISM does not say what is mounted. Nothing was deleted. Restart the PC and paste this again. $_"; return }',
+        'if ($mounted) { Write-Warning "STOPPED: DISM still lists an image mounted at $mount. Nothing was deleted. Restart the PC and paste this again."; return }',
+        'if (Test-Path -LiteralPath $mount) {',
+        "    $yes = if (((cmd /d /c 'choice <nul 2>nul') -join ' ') -match '\\[(\\w),') { $Matches[1] } else { 'Y' }",
+        '    takeown /F $mount /A /R /SKIPSL /D $yes',
+        "    icacls $mount /grant '*S-1-5-32-544:F' /T /C /L",
+        '    try {',
+        '        $folders = New-Object System.Collections.Stack; $folders.Push($mount)',
+        '        while ($folders.Count) {',
+        '            foreach ($d in @(Get-ChildItem -LiteralPath $folders.Pop() -Directory -Force -ErrorAction SilentlyContinue)) {',
+        '                if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { $d.Delete() } else { $folders.Push($d.FullName) }',
+        '            }',
+        '        }',
+        '    } catch { Write-Warning "STOPPED: a link in $mount cannot be removed. Nothing else was deleted. Restart the PC and paste this again. $_"; return }',
+        '    Remove-Item -LiteralPath $mount -Recurse -Force -ErrorAction SilentlyContinue',
+        '}',
+        'if (Test-Path -LiteralPath $mount) { Write-Warning "STOPPED: $mount is still in use. $source was kept, because DISM may need it. Restart the PC and paste this again."; return }',
+        'if (Test-Path -LiteralPath "$mount.tiny11") { Remove-Item -LiteralPath "$mount.tiny11" -Force }',
+        'if (Test-Path -LiteralPath $source) { Remove-Item -LiteralPath $source -Recurse -Force }',
+        'if (Test-Path -LiteralPath $source) { Write-Warning "$source could not be deleted completely. Restart the PC and paste this again."; return }',
+        'if (Test-Path -LiteralPath "$source.tiny11") { Remove-Item -LiteralPath "$source.tiny11" -Force }',
+        '"Cleanup complete."',
+        '}',
     ];
 }
 
@@ -671,12 +683,30 @@ function backToBuild() {
 // the mount). Without this two-step, the cleanup script races a live DISM
 // session and silently fails to delete the locked mount dir.
 function cancelBuildAndCleanup() {
-    if (state.cleaning || state.pendingCleanupAfterCancel) return;
+    if (state.canceling || state.cleaning || state.pendingCleanupAfterCancel) return;
+    state.canceling = true;
+    state.cancelError = '';
     state.cleaning = true;
     state.pendingCleanupAfterCancel = true;
     state.cleanupStatus = { kind: 'progress', message: 'Cancelling build…' };
     renderStep();
     ps({ type: 'cancel-build', payload: {} });
+}
+
+function cancelBuild() {
+    state.canceling = true;
+    state.cancelError = '';
+    renderStep();
+    ps({ type: 'cancel-build', payload: {} });
+}
+
+function renderBuildWarnings() {
+    const warnings = state.buildWarnings;
+    if (warnings.length === 0) return null;
+    return el('div', { class: 'build-warnings' },
+        el('p', null, warnings.length === 1 ? 'The build gave a warning:' : `The build gave ${warnings.length} warnings:`),
+        el('ul', null, warnings.map(text => el('li', null, text)))
+    );
 }
 
 // Recipe-only block (no button, no status) used in the in-progress details
@@ -808,15 +838,16 @@ function renderProgressCard() {
         el('p', null, `Phase: ${p.phase || '—'}`),
         el('p', null, `Step: ${p.step || '—'}`),
         el('div', { class: 'row cancel-row' },
-            el('button', { onclick: () => ps({ type: 'cancel-build', payload: {} }) }, 'Cancel build'),
+            el('button', { disabled: state.canceling, onclick: cancelBuild }, 'Cancel build'),
             el('button', {
-                disabled: state.cleaning || !state.mountActive,
+                disabled: state.canceling || state.cleaning || !state.mountActive,
                 title: state.mountActive
                     ? 'Cancel the in-progress build and then automatically clean the scratch mount + source directories.'
                     : 'Cleanup is only available once install.wim is mounted.',
                 onclick: cancelBuildAndCleanup
             }, 'Cancel build & clean up'),
         ),
+        state.cancelError ? el('div', { class: 'error', role: 'alert' }, state.cancelError) : null,
         el('details', {
             class: 'build-details',
             open: state.buildDetailsOpen,
@@ -902,6 +933,7 @@ function renderCompleteCard() {
             el('button', { onclick: () => ps({ type: 'close', payload: {} }) }, 'Close')
         ),
         state.openFolderError ? el('div', { class: 'error', role: 'alert' }, state.openFolderError) : null,
+        renderBuildWarnings(),
         renderCompletionCleanupBlock()
     );
 }
@@ -918,6 +950,7 @@ function renderErrorCard() {
     if (e.logPath) {
         children.push(el('p', { class: 'log-hint' }, 'Full build log: ', el('code', null, e.logPath)));
     }
+    children.push(renderBuildWarnings());
     if (cleanupBlock) children.push(cleanupBlock);
     children.push(el('div', { class: 'row' },
         el('button', { onclick: backToBuild }, 'Back to build'),
@@ -1457,7 +1490,10 @@ onPs(msg => {
 // Extended onPs handler — Task 22 build-progress/complete/error + profile-saved + handler-error.
 onPs(msg => {
     const p = msg.payload || {};
-    if (msg.type === 'build-progress') {
+    if (msg.type === 'build-progress' && p.phase === 'warning') {
+        // Kept for the result card: the next progress marker would replace it within moments.
+        state.buildWarnings.push(p.step || '');
+    } else if (msg.type === 'build-progress') {
         // mount-state markers carry mountActive / mountDir / sourceDir. They
         // also flow through state.progress so any UI element that watches
         // progress still works, but the dedicated fields are what
@@ -1473,11 +1509,13 @@ onPs(msg => {
         renderStep();
     } else if (msg.type === 'build-complete') {
         state.building = false;
+        state.canceling = false;
         state.completed = p;
         state.lastBuiltIso = p.outputPath || '';
         renderStep();
     } else if (msg.type === 'build-error') {
         state.building = false;
+        state.canceling = false;
         if (state.pendingCleanupAfterCancel) {
             state.pendingCleanupAfterCancel = false;
             state.cleanupStatus = { kind: 'progress', message: 'Starting cleanup…' };
@@ -1497,6 +1535,7 @@ onPs(msg => {
         state.step = 'build';
         renderStep();
     } else if (msg.type === 'cleanup-progress') {
+        state.cleaning = true;  // also when the launcher started it, to close the window during a build
         state.cleanupStatus = { kind: 'progress', message: `(${p.percent || 0}%) ${p.step || ''}` };
         renderStep();
     } else if (msg.type === 'cleanup-complete') {
@@ -1521,7 +1560,7 @@ onPs(msg => {
         // a build runs says nothing about the build.
         const request = p.requestType;
         const message = p.message || 'unknown error';
-        if (state.cleaning && (request === 'start-cleanup' || request === 'cancel-build')) {
+        if (state.cleaning && request === 'start-cleanup') {
             // Without this the user is stuck on a "Starting cleanup…" spinner. The Retry cleanup button on the error
             // row gives them a way out.
             state.cleaning = false;
@@ -1535,6 +1574,14 @@ onPs(msg => {
             state.building = false;
             renderStep();
             window.alert('Build could not start: ' + message);
+        } else if (state.building && request === 'cancel-build') {
+            // The build still runs, so nothing may be cleaned up under it.
+            state.canceling = false;
+            state.cancelError = message;
+            state.pendingCleanupAfterCancel = false;
+            state.cleaning = false;
+            state.cleanupStatus = null;
+            renderStep();
         } else if (state.validating && request === 'validate-iso') {
             stopValidationSpinner();
             state.sourceError = message;
