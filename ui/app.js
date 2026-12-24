@@ -941,7 +941,7 @@ function renderBuildStep() {
     } else {
         card4 = renderIdleCtaCard();
         // Still offered here while the last build's image is mounted, for a user who went back or whose cleanup failed.
-        leftover = renderCleanupBlock();
+        if (!state.cleaning) leftover = renderCleanupBlock();
     }
 
     return el('section', { class: 'build step3-stack' },
