@@ -165,6 +165,8 @@ const state = {
     cleaning: false,
     cleanupStatus: null,
     pendingCleanupAfterCancel: false,
+    updateApplying: false,     // from the Install click until the app restarts or the update fails
+    updateError: '',
 };
 
 // Snapshot of selections taken when "Save profile..." is clicked, used after the
@@ -359,6 +361,7 @@ function restoreFocus(root, focus) {
 }
 
 function renderStep() {
+    renderUpdateBadge();
     renderWaiting = mouseDown;
     if (mouseDown) return;
 
@@ -538,7 +541,7 @@ function renderStep3SummaryCards() {
 }
 
 function renderIdleCtaCard() {
-    const buildDisabled = state.cleaning || (state.cleanupStatus && state.cleanupStatus.kind === 'error');
+    const buildDisabled = state.cleaning || (state.cleanupStatus && state.cleanupStatus.kind === 'error') || state.updateApplying;
     const buildMode = state.coreMode
         ? (state.fastBuild ? 'Core + Fast build' : 'Core')
         : (state.fastBuild ? 'Standard + Fast build' : 'Standard');
@@ -1550,8 +1553,8 @@ onPs(msg => {
 // Velopack update indicator — Task 25.
 // update-available -> stash {version, changelog}, un-hide pulsing dot.
 // Click -> showUpdateConfirmModal() (v1.0.8 B9: replaces confirm()) -> ps({type:'apply-update'}).
-// update-applying -> log + disable badge while Velopack downloads.
-// update-error    -> log + re-show badge so the user can retry.
+// The badge is disabled from the Install click until the app restarts or update-error arrives, and while a build or
+// cleanup runs: installing ends the app. The launcher refuses an update then as well.
 //
 // v1.0.13: re-check on window focus (was launch-only). The browser fires
 // `focus` on the window only when the WHOLE WINDOW gains focus (alt-tab back
@@ -1563,25 +1566,45 @@ onPs(msg => {
 const UPDATE_CHECK_MIN_INTERVAL_MS = 5 * 60 * 1000;
 let lastUpdateCheckMs = 0;
 let pendingUpdate = null;
+
+function canInstallUpdate() {
+    return !state.building && !state.cleaning && !state.updateApplying;
+}
+
+function renderUpdateBadge() {
+    const badge = document.getElementById('update-badge');
+    const status = document.getElementById('update-status');
+    if (!badge || !status || !pendingUpdate) return;
+    const text = state.updateApplying ? `Downloading update v${pendingUpdate.version}...`
+        : canInstallUpdate() ? `Update available: v${pendingUpdate.version} — click to install`
+        : `Update available: v${pendingUpdate.version} — it can be installed when the build or cleanup has finished`;
+    badge.classList.remove('hidden');
+    badge.disabled = !canInstallUpdate();
+    badge.title = text;
+    badge.dataset.tooltip = text;
+    badge.setAttribute('aria-label', text);
+
+    status.textContent = state.updateApplying ? `Downloading update v${pendingUpdate.version}. The app restarts when it is done.`
+        : state.updateError ? `Update not installed: ${state.updateError}`
+        : '';
+    status.hidden = !status.textContent;
+    status.classList.toggle('error', !!state.updateError);
+}
+
 onPs(msg => {
     const p = msg.payload || {};
-    const badge = document.getElementById('update-badge');
-    if (!badge) return;
     if (msg.type === 'update-available') {
         pendingUpdate = { version: p.version || '', changelog: p.changelog || '' };
-        badge.classList.remove('hidden');
-        badge.disabled = false;
-        badge.title = `Update available: v${pendingUpdate.version} — click to install`;
+        renderUpdateBadge();
     } else if (msg.type === 'update-applying') {
-        // v1: log only; future: transient toast. UpdateHandlers ApplyAndRestartAsync
-        // will tear down the process, so this state is brief.
-        console.info('Update applying — process will restart.');
-        badge.disabled = true;
-        badge.title = 'Update downloading...';
+        state.updateApplying = true;
+        renderStep();
     } else if (msg.type === 'update-error') {
         console.error('Update error:', p.message);
-        if (pendingUpdate) badge.classList.remove('hidden');
-        badge.disabled = false;
+        if (p.requestType !== 'apply-update') return;  // a failed check, for example without a network
+        state.updateApplying = false;
+        state.updateError = p.message || 'unknown error';
+        renderStep();
     }
 });
 
@@ -1608,6 +1631,10 @@ document.addEventListener('DOMContentLoaded', () => {
             // v1.0.8 audit WARNING ui B9: in-app modal replaces window.confirm
             // (which paused the WebView2 message pump for the modal's lifetime).
             showUpdateConfirmModal(pendingUpdate, () => {
+                if (!canInstallUpdate()) return;
+                state.updateApplying = true;
+                state.updateError = '';
+                renderStep();
                 ps({ type: 'apply-update', payload: {} });
             });
         });
@@ -1634,8 +1661,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // UPDATE_CHECK_MIN_INTERVAL_MS comment block above for the rationale +
     // throttle design + why this is strictly lighter than a setInterval timer.
     window.addEventListener('focus', () => {
-        // Skip while a previously-detected update is mid-download/apply
-        // (badge.disabled === true while update-applying). UpdateNotifier +
+        // Skip while a previously-detected update is mid-download/apply, or
+        // cannot be installed yet (badge.disabled). UpdateNotifier +
         // UpdateManager share a single Velopack instance; racing CheckAsync
         // against an in-flight ApplyAndRestartAsync could cause spurious
         // HTTP traffic or transient errors during the brief window before

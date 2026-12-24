@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Another build can start after one has failed, was cancelled or finished.** The result card stayed for good and the only way on was Close, so the app had to be restarted and everything entered again. The card now has "Back to build", Build ISO returns after a successful cleanup, and Back and Next work after a finished build. While the last build's image is still mounted, Step 3 keeps offering the cleanup.
 - **"Retry cleanup" can no longer delete the finished ISO.** The cleanup refuses to run when the ISO is inside a folder it would delete, but Retry left the ISO's path out, and the first click named the path in the Output field, which may have been edited since the build. Every cleanup now names the ISO that was built, for as long as it is there. A retry also keeps the "Build complete" card.
 - **The manual cleanup commands work for paths with `[`, `]`, `$` or a quote.** PowerShell read those characters as a pattern or a variable, so the commands deleted nothing and said nothing.
+- **An update can no longer end a running build.** "Install" was allowed during a build, and when the download finished the app restarted, leaving the build running with no progress and no Cancel. An update is now refused while a build or cleanup runs, and a build or cleanup while an update is being installed.
+- **Installing an update shows what it is doing.** The page now says that the update is downloading, ignores a second Install, and shows why an update was not installed. Before, nothing changed after Install, and an error went only to the console.
+- **A build started right after a cancelled one no longer loses its source.** The cancelled build's ISO was still being dismounted in the background; the next build now waits for that.
 
 ### Added
 

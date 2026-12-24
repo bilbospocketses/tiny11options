@@ -243,6 +243,15 @@ body {
     100% { box-shadow: 0 0 0 0   transparent; }
 }
 
+/* Progress or failure of an update install; an error adds .error. No display
+   here: it would override the hidden attribute. */
+.update-status {
+    margin: 0;
+    padding: 8px var(--gap-lg);
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
+}
+
 /* Main content area */
 #content {
     flex: 1;

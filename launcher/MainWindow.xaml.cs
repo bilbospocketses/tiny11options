@@ -194,6 +194,7 @@ public partial class MainWindow : Window
             new VelopackUpdateSource(GithubRepoForUpdates));
 
         var pwshRunner = new PwshRunner();
+        var gate = new Tiny11Options.Launcher.Gui.ActivityGate();
 
         bridge.Register(new BrowseHandlers(new WpfFilePicker(), _settings));
         bridge.Register(new ProfileHandlers(_settings, pwshRunner, _resourcesDir!));
@@ -213,9 +214,9 @@ public partial class MainWindow : Window
         bridge.Register(new PathValidationHandlers());
         // ThemeHandlers + apply-theme/get-theme types intentionally not
         // registered — JS owns theme via localStorage. Audit 2026-05-08.
-        bridge.Register(new BuildHandlers(bridge, _resourcesDir!));
-        bridge.Register(new CleanupHandlers(bridge, _resourcesDir!));
-        bridge.Register(new UpdateHandlers(notifier));
+        bridge.Register(new BuildHandlers(bridge, _resourcesDir!, gate));
+        bridge.Register(new CleanupHandlers(bridge, _resourcesDir!, gate));
+        bridge.Register(new UpdateHandlers(notifier, bridge, gate));
 
         return (bridge, notifier);
     }

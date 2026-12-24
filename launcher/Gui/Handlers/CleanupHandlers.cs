@@ -24,11 +24,13 @@ public class CleanupHandlers : IBridgeHandler
 {
     private readonly Bridge.Bridge _bridge;
     private readonly string _resourcesDir;
+    private readonly ActivityGate _gate;
 
-    public CleanupHandlers(Bridge.Bridge bridge, string resourcesDir)
+    public CleanupHandlers(Bridge.Bridge bridge, string resourcesDir, ActivityGate? gate = null)
     {
         _bridge = bridge;
         _resourcesDir = resourcesDir;
+        _gate = gate ?? new ActivityGate();
     }
 
     public IEnumerable<string> HandledTypes => new[] { "start-cleanup" };
@@ -62,7 +64,12 @@ public class CleanupHandlers : IBridgeHandler
             WorkingDirectory = _resourcesDir,
         };
 
-        var proc = Process.Start(psi);
+        if (!_gate.TryBeginJob()) return Error(ActivityGate.UpdateRunning);
+        // A second run (Retry cleanup) must not see the first one's marker, or a crash would never reach the page.
+        _terminalMarkerSeen = false;
+        Process? proc = null;
+        try { proc = Process.Start(psi); }
+        finally { if (proc is null) _gate.EndJob(); }
         if (proc is null) return Error("Failed to spawn pwsh for cleanup");
 
         // Stream stdout line-by-line; forward known marker types via Bridge.SendToJs.
@@ -84,7 +91,8 @@ public class CleanupHandlers : IBridgeHandler
         // terminal marker was forwarded, surface stderr as cleanup-error.
         _ = Task.Run(async () =>
         {
-            await proc.WaitForExitAsync();
+            try { await proc.WaitForExitAsync(); }
+            finally { _gate.EndJob(); }
             if (proc.ExitCode != 0 && !_terminalMarkerSeen)
             {
                 var err = await proc.StandardError.ReadToEndAsync();
