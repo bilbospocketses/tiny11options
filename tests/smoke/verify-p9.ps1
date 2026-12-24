@@ -227,8 +227,8 @@ $provNames      = Get-AppxProvisionedPackage -Online | Select-Object -ExpandProp
 Write-Host "[1/4] $($keptAppx.Count) kept appx must be PRESENT ..."
 if ($keptAppx.Count -eq 0) { Write-Host '      (none kept by this build)' -ForegroundColor DarkGray }
 foreach ($prefix in $keptAppx) {
-    $inInstalled   = $installedNames -match [regex]::Escape($prefix)
-    $inProvisioned = $provNames -match [regex]::Escape($prefix)
+    $inInstalled   = $installedNames -contains $prefix
+    $inProvisioned = $provNames -contains $prefix
     if ($inInstalled -and $inProvisioned) {
         Write-Host "      OK   $prefix (installed + provisioned)" -ForegroundColor Green
     } elseif ($inInstalled -or $inProvisioned) {
@@ -253,8 +253,8 @@ foreach ($k in $edgeRegKeys) { Assert-KeptOrRemoved -TestPath $k.Path -Signature
 # --- ARM 4: removed appx MUST be absent ---
 Write-Host ''
 Write-Host "[4/4] $($expectedAbsent.Count) removed catalog appx must be ABSENT ..."
-$stillInstalled   = @($expectedAbsent | Where-Object { $installedNames -match [regex]::Escape($_) })
-$stillProvisioned = @($expectedAbsent | Where-Object { $provNames -match [regex]::Escape($_) })
+$stillInstalled   = @($expectedAbsent | Where-Object { $installedNames -contains $_ })
+$stillProvisioned = @($expectedAbsent | Where-Object { $provNames -contains $_ })
 
 if ($stillInstalled.Count -eq 0) {
     Write-Host '      OK   0 of removed-set present in installed.' -ForegroundColor Green
