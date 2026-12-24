@@ -72,6 +72,10 @@ function Invoke-Tiny11BuildPipeline {
         if (-not (Test-Path "$sourceRoot\sources\install.wim") -and -not (Test-Path "$sourceRoot\sources\install.esd")) {
             throw "No install.wim or install.esd at $sourceRoot\sources"
         }
+        # Before the copy: an image that cannot be built ends the build here. The answer file
+        # below is written for this architecture.
+        $sourceImage = if (Test-Path "$sourceRoot\sources\install.wim") { "$sourceRoot\sources\install.wim" } else { "$sourceRoot\sources\install.esd" }
+        $architecture = Get-Tiny11WimArchitecture -ImagePath $sourceImage -Index $ImageIndex
         CheckCancel
 
         & $progress @{ phase='copy'; step='Copying ISO contents (robocopy /MT:8)'; percent=5 }
@@ -113,7 +117,6 @@ function Invoke-Tiny11BuildPipeline {
             & $progress @{ phase='autounattend-render'; step='Rendering autounattend.xml'; percent=18 }
             # Beside the catalog folder. When the file is missing, the module's own copy is used.
             $tplResult = Get-Tiny11AutounattendTemplate -LocalPath (Join-Path (Split-Path (Split-Path $Catalog.Path)) 'autounattend.template.xml')
-            $architecture = Get-Tiny11WimArchitecture -ImagePath "$tinyDir\sources\install.wim" -Index $wimIndex
             $bindings = Get-Tiny11AutounattendBindings -ResolvedSelections $ResolvedSelections -ImageIndex $shippedIndex -Architecture $architecture
             $renderedAutounattend = Render-Tiny11Autounattend -Template $tplResult.Content -Bindings $bindings
 

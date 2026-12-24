@@ -45,7 +45,7 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         $script:sim = @{
             markers = [System.Collections.Generic.List[object]]::new(); log = [System.Collections.Generic.List[string]]::new()
             mounted = $null; hives = $false; isoFiles = $null; error = $null
-            failApply = $false; failHiveLoad = $false; failSaveOf = $null; failDiscard = $false; failOscdimg = $false
+            failApply = $false; failHiveLoad = $false; failSaveOf = $null; failDiscard = $false; failOscdimg = $false; imageArchitecture = 'amd64'
         }
 
         Mock -ModuleName Tiny11.Worker Enter-Tiny11BuildLock { $script:sim.log.Add('lock'); 'the lock' }
@@ -57,6 +57,7 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         Mock -ModuleName Tiny11.Worker Resolve-Tiny11Oscdimg { $script:sim.log.Add('oscdimg-resolve'); if ($script:sim.failOscdimg) { throw 'no internet' }; 'oscdimg.exe' }
         Mock -ModuleName Tiny11.Worker Invoke-Tiny11Oscdimg {
             $script:sim.isoFiles = @(Get-ChildItem -LiteralPath $SourceDir -Recurse -File -Force | ForEach-Object Name)
+            $script:sim.answer = Get-Content -LiteralPath (Join-Path $SourceDir 'autounattend.xml') -Raw
             $script:sim.outDirThere = Test-Path -LiteralPath (Split-Path -Parent $OutputPath)
         }
         Mock -ModuleName Tiny11.Worker Invoke-Tiny11HostTool {
@@ -72,9 +73,7 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         Mock -ModuleName Tiny11.Worker Invoke-Tiny11Action { if ($script:sim.failApply) { throw 'an action failed' } }
         Mock -ModuleName Tiny11.Worker Install-Tiny11PostBootCleanup { }
         Mock -ModuleName Tiny11.Worker Assert-Tiny11WimIntegrity { }
-        Mock -ModuleName Tiny11.Worker Get-Tiny11WimArchitecture { 'arm64' }
-        Mock -ModuleName Tiny11.Worker Get-Tiny11AutounattendBindings { $script:sim.architecture = $Architecture; @{} }
-        Mock -ModuleName Tiny11.Worker Render-Tiny11Autounattend { '<x/>' }
+        Mock -ModuleName Tiny11.Worker Get-Tiny11WimArchitecture { $script:sim.log.Add("architecture $ImagePath $Index"); $script:sim.imageArchitecture }
         Mock -ModuleName Tiny11.Wim Start-Sleep { }
         Mock -ModuleName Tiny11.Wim Get-WindowsImage { if ($script:sim.mounted) { [pscustomobject]@{ Path = $script:mount } } }
         Mock -ModuleName Tiny11.Wim Dismount-WindowsImage {
@@ -189,9 +188,26 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         $script:sim.error | Should -BeNullOrEmpty
         $script:tiny | Should -Not -Exist
     }
-    It 'writes the answer file for the architecture of the image' {
+    It 'puts an answer file into the ISO that is written for the image: <Architecture>' -ForEach @(@{ Architecture = 'amd64' }, @{ Architecture = 'arm64' }) {
+        # Without the bundled file the pipeline uses the module's own template, the shipped one.
+        $script:sim.imageArchitecture = $Architecture
+        Invoke-Sim -With @{ Catalog = [pscustomobject]@{ Path = (Join-Path $TestDrive 'no-file/catalog/catalog.json'); Items = $script:catalog.Items } }
+        $script:sim.error | Should -BeNullOrEmpty
+        [xml]$answer = $script:sim.answer
+        $components = @($answer.GetElementsByTagName('component'))
+        $components.Count | Should -BeGreaterThan 0
+        $components | ForEach-Object { $_.processorArchitecture | Should -Be $Architecture }
+        @($answer.GetElementsByTagName('FirstLogonCommands')).Count | Should -Be 1
+    }
+    It 'stops before the copy when the image has another architecture' {
+        Mock -ModuleName Tiny11.Worker Get-Tiny11WimArchitecture { throw "The image has the architecture '0'" }
         Invoke-Sim
-        $script:sim.architecture | Should -Be 'arm64'
+        $script:sim.error | Should -Match "architecture '0'"
+        $script:sim.log | Should -Not -Contain 'robocopy.exe'
+    }
+    It 'reads the architecture of the chosen edition from the source' {
+        Invoke-Sim
+        ($script:sim.log | Where-Object { $_ -like 'architecture *' }) -replace '\\+', '/' | Should -Be 'architecture Q:/sources/install.wim 6'
     }
     It 'builds with the answer file of the module when the bundled one is missing' {
         $elsewhere = Join-Path $TestDrive 'no-template/catalog'

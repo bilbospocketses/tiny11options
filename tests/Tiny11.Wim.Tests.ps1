@@ -11,10 +11,12 @@ Describe 'Get-Tiny11WimArchitecture' {
         Get-Tiny11WimArchitecture -ImagePath 'X:\install.wim' -Index 6 | Should -BeExactly $Expected
         Should -Invoke -CommandName Get-WindowsImage -ModuleName 'Tiny11.Wim' -Times 1 -Exactly -ParameterFilter { $Index -eq 6 -and $ImagePath -eq 'X:\install.wim' }
     }
-    It 'warns about anything else and keeps to x64' {
-        Mock -CommandName Get-WindowsImage -ModuleName 'Tiny11.Wim' -MockWith { [pscustomobject]@{ Architecture = 0 } }
-        Get-Tiny11WimArchitecture -ImagePath 'X:\install.wim' -Index 1 -WarningVariable w -WarningAction SilentlyContinue | Should -Be 'amd64'
-        "$w" | Should -Match "architecture '0'"
+    It 'stops on anything else: <Reported>' -ForEach @(@{ Reported = 0 }, @{ Reported = 'x86' }, @{ Reported = $null }) {
+        # Setup skips every answer-file component of another architecture, so a guess would ship
+        # an ISO that installs without its settings.
+        $script:reported = $Reported
+        Mock -CommandName Get-WindowsImage -ModuleName 'Tiny11.Wim' -MockWith { [pscustomobject]@{ Architecture = $script:reported } }
+        { Get-Tiny11WimArchitecture -ImagePath 'X:\install.wim' -Index 1 } | Should -Throw -ExpectedMessage "*architecture '$Reported'*x64 and arm64*"
     }
 }
 

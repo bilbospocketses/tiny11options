@@ -153,8 +153,7 @@ function Get-Tiny11WimArchitecture {
     $value = "$((Get-WindowsImage -ImagePath $ImagePath -Index $Index -ErrorAction Stop).Architecture)"
     if ($value -in '9', 'x64', 'amd64') { return 'amd64' }
     if ($value -in '12', 'arm64') { return 'arm64' }
-    Write-Warning "DISM reports the architecture '$value' for '$ImagePath', which is neither x64 nor arm64. The answer file is written for x64."
-    'amd64'
+    throw "DISM reports the architecture '$value' for '$ImagePath' (index $Index). Only x64 and arm64 images of Windows 11 can be built."
 }
 
 function Dismount-Tiny11WimMount {
