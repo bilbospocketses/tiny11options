@@ -184,10 +184,15 @@ jobs:
           vpk @packArgs
 
       - name: Check the Trusted Signing signatures
+        # vpk signs copies, not dist/raw, so look at the programs inside the package it made.
         if: env.AZURE_TENANT_ID != ''
         shell: pwsh
         run: |
-          $files = @(Get-ChildItem dist/releases/*Setup.exe) + @(Get-Item dist/raw/tiny11options.exe)
+          $package = (Get-Item dist/releases/*-full.nupkg).FullName
+          $unpacked = Join-Path $env:RUNNER_TEMP 'package'
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($package, $unpacked)
+          $files = @(Get-ChildItem dist/releases/*Setup.exe) + @(Get-ChildItem $unpacked/lib/app/*.exe)
+          if ($files.Name -notcontains 'tiny11options.exe') { throw "tiny11options.exe is not in $package" }
           $bad = $files | Get-AuthenticodeSignature | Where-Object Status -ne 'Valid'
           if ($bad) { throw "Not signed: $(($bad | ForEach-Object { "$($_.Path) ($($_.Status))" }) -join ', ')" }
 

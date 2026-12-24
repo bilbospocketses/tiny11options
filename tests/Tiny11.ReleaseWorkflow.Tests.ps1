@@ -72,6 +72,12 @@ Describe "release.yml conditional-signing guard" {
         $script:content.IndexOf('files-folder: dist/releases') | Should -Be -1
     }
 
+    It "checks the signatures inside the package, not in dist/raw, which vpk leaves unsigned" {
+        $check = Get-Step 'Check the Trusted Signing signatures'
+        $check | Should -Match 'full\.nupkg'
+        $check | Should -Not -Match 'Get-Item dist/raw'
+    }
+
     It "runs in the GitHub environment the Azure credential is tied to (CI-08)" {
         # Azure cannot match a v* tag pattern in a federated credential. An environment has one fixed name.
         $script:content | Should -Match '(?m)^    environment: release\r?$'
