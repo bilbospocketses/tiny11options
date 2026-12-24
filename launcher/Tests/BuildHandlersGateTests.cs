@@ -67,7 +67,7 @@ public sealed class BuildHandlersGateTests : IDisposable
     }
 
     [Fact]
-    public async Task ABuildCancelledWhileItWaitsForTheLastDismount_NeverStarts()
+    public async Task ABuildCanceledWhileItWaitsForTheLastDismount_NeverStarts()
     {
         var dismount = new TaskCompletionSource();
         var handler = new BuildHandlers(_bridge, _resources, _gate);

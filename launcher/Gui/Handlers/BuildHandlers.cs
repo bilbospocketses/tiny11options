@@ -169,7 +169,7 @@ public class BuildHandlers : IBridgeHandler
         }
 
         await _pendingDismount;
-        // Cancelled during one of the waits above: the page has its answer, and nothing may start now.
+        // Canceled during one of the waits above: the page has its answer, and nothing may start now.
         if (_cancelRequested) return null;
         if (!_gate.TryBeginJob()) return Error(ActivityGate.UpdateRunning);
 

@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Tiny11Options.Launcher.Tests.Ui;
 
-/// What the page offers after a build has failed, was cancelled or finished.
+/// What the page offers after a build has failed, was canceled or finished.
 public class BuildResultUiTests : UiTest
 {
     public BuildResultUiTests(UiBrowser browser) : base(browser) { }
@@ -25,13 +25,13 @@ public class BuildResultUiTests : UiTest
     });
 
     [Fact]
-    public Task AfterACancelledBuild_BackToBuildOffersAnotherBuild() => RunAsync(async ui =>
+    public Task AfterACanceledBuild_BackToBuildOffersAnotherBuild() => RunAsync(async ui =>
     {
         await ui.StartBuildAsync();
         await ui.SendAsync("build-progress", new { phase = "copy", step = "Copying files", percent = 5 });
         await ui.Button("Cancel build").ClickAsync();
-        await ui.SendAsync("build-error", new { message = "Build cancelled by user." });
-        await Expect(ui.Heading("Build cancelled")).ToBeVisibleAsync();
+        await ui.SendAsync("build-error", new { message = "Build cancelled by user." });  // spelling: allow
+        await Expect(ui.Heading("Build cancelled")).ToBeVisibleAsync();  // spelling: allow
 
         await ui.Button("Back to build").ClickAsync();
         await ui.BuildIso.ClickAsync();

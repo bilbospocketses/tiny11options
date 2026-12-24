@@ -42,7 +42,7 @@ public class BuildFlowUiTests : UiTest
         await ui.SentOnceAsync("cancel-build");
         Assert.Empty(await ui.SentAsync("start-cleanup"));
 
-        await ui.SendAsync("build-error", new { message = "Build cancelled by user." });
+        await ui.SendAsync("build-error", new { message = "Build cancelled by user." });  // spelling: allow
         var cleanup = await ui.SentOnceAsync("start-cleanup");
         Assert.Equal(UiPage.MountDir, cleanup["mountDir"]!.ToString());
         Assert.Equal(UiPage.SourceDir, cleanup["sourceDir"]!.ToString());
