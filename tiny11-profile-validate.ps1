@@ -20,7 +20,7 @@ Import-Module (Join-Path $RepoRoot 'src\Tiny11.Catalog.psm1')    -Force
 Import-Module (Join-Path $RepoRoot 'src\Tiny11.Selections.psm1') -Force
 
 try {
-    if (-not (Test-Path $ProfilePath)) { throw "Profile not found: $ProfilePath" }
+    if (-not (Test-Path -LiteralPath $ProfilePath)) { throw "Profile not found: $ProfilePath" }
 
     $catalogPath = Join-Path $RepoRoot 'catalog\catalog.json'
     $catalog = Get-Tiny11Catalog -Path $catalogPath
