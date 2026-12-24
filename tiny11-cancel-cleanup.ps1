@@ -89,7 +89,7 @@ try {
     }
 
     # The hives below have the same names in every build, so a build that is running would lose
-    # its own. The wait is for the build that was just cancelled: its process may still be ending.
+    # its own. The wait is for the build that was just canceled: its process may still be ending.
     $lock = Enter-Tiny11BuildLock -WaitSeconds 15
 
     # Step 1 -- Unload any pipeline-loaded registry hives. The build pipeline
