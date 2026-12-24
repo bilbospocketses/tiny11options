@@ -1,11 +1,7 @@
 Set-StrictMode -Version Latest
+Import-Module "$PSScriptRoot/Tiny11.Hives.psm1" -Force -DisableNameChecking -Global
 
 $script:packageCache = @{}
-
-# Absolute path to the OS (inbox) dism.exe -- resolved here, not via PATH, per the
-# Local-Dependencies-Only rule (dism.exe is an OS-intrinsic servicing tool that can't be
-# vendored; pinning the System32 path also blocks a PATH-hijacked dism.exe).
-$script:Tiny11DismExe = Join-Path $env:SystemRoot 'System32\dism.exe'
 
 function Clear-Tiny11AppxPackageCache {
     [CmdletBinding()] param([string]$ScratchDir)
@@ -19,11 +15,14 @@ function Get-ProvisionedAppxPackagesFromImage {
     if ($script:packageCache.ContainsKey($ScratchDir)) {
         return $script:packageCache[$ScratchDir]
     }
+    # A failed listing must stop the build: as an empty list it would remove nothing, and the
+    # ISO would be reported as good.
+    $result = Invoke-Tiny11HostTool -Name 'dism.exe' -Arguments @('/English', "/image:$ScratchDir", '/Get-ProvisionedAppxPackages')
+    if ($result.ExitCode -ne 0) { throw "dism /Get-ProvisionedAppxPackages failed (exit $($result.ExitCode)): $($result.Output -join ' ')" }
     $list = [System.Collections.Generic.List[string]]::new()
-    & $script:Tiny11DismExe '/English' "/image:$ScratchDir" '/Get-ProvisionedAppxPackages' |
-        ForEach-Object {
-            if ($_ -match '^PackageName\s*:\s*(.+)$') { $list.Add($matches[1].Trim()) }
-        }
+    foreach ($line in $result.Output) {
+        if ($line -match '^PackageName\s*:\s*(.+)$') { $list.Add($matches[1].Trim()) }
+    }
     $script:packageCache[$ScratchDir] = $list
     $list
 }
@@ -31,8 +30,8 @@ function Get-ProvisionedAppxPackagesFromImage {
 function Invoke-DismRemoveAppx {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$ScratchDir, [Parameter(Mandatory)][string]$PackageName)
-    & $script:Tiny11DismExe '/English' "/image:$ScratchDir" '/Remove-ProvisionedAppxPackage' "/PackageName:$PackageName" | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "dism /Remove-ProvisionedAppxPackage failed for $PackageName (exit $LASTEXITCODE)" }
+    $result = Invoke-Tiny11HostTool -Name 'dism.exe' -Arguments @('/English', "/image:$ScratchDir", '/Remove-ProvisionedAppxPackage', "/PackageName:$PackageName")
+    if ($result.ExitCode -ne 0) { throw "dism /Remove-ProvisionedAppxPackage failed for $PackageName (exit $($result.ExitCode)): $($result.Output -join ' ')" }
     if ($script:packageCache.ContainsKey($ScratchDir)) {
         $null = $script:packageCache[$ScratchDir].Remove($PackageName)
     }

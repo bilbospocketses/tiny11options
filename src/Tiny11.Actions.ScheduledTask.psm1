@@ -1,4 +1,27 @@
 Set-StrictMode -Version Latest
+Import-Module "$PSScriptRoot/Tiny11.Hives.psm1" -Force -DisableNameChecking -Global
+
+function Remove-Tiny11OfflineTaskRegistration {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$RelPath)
+    # Task Scheduler reads its tasks from TaskCache in the SOFTWARE hive; the XML files under
+    # System32\Tasks are only a copy, so deleting them leaves the tasks registered. TaskCache
+    # holds one Tree key per folder and task, and each task's Tree key names (value Id) its
+    # entry under Tasks and under the trigger lists. Needs the offline SOFTWARE hive loaded.
+    # A refused delete is a warning: the post-boot cleanup task unregisters the same tasks.
+    $cache = "$(Get-Tiny11HiveMountKey -Hive 'SOFTWARE')\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache"
+    $tree  = "$cache\Tree\$RelPath"
+    if ((Invoke-Tiny11RegExe 'query' $tree).ExitCode -ne 0) { return }
+
+    $ids = @((Invoke-Tiny11RegExe 'query' $tree '/s' '/v' 'Id').Output |
+        ForEach-Object { if ("$_" -match '\{[0-9A-Fa-f-]{36}\}') { $Matches[0] } } | Select-Object -Unique)
+    $keys = @(foreach ($id in $ids) { foreach ($list in 'Boot', 'Logon', 'Maintenance', 'Plain', 'Tasks') { "$cache\$list\$id" } }) + $tree
+    foreach ($key in $keys) {
+        if ((Invoke-Tiny11RegExe 'query' $key).ExitCode -ne 0) { continue }
+        $deleted = Invoke-Tiny11RegExe 'delete' $key '/f'
+        if ($deleted.ExitCode -ne 0) { Write-Warning "Scheduled task '$RelPath' is still registered in the image: reg.exe could not delete $key (exit $($deleted.ExitCode))." }
+    }
+}
 
 function Invoke-ScheduledTaskAction {
     [CmdletBinding()]
@@ -10,9 +33,11 @@ function Invoke-ScheduledTaskAction {
     $relPath = $Action.path -replace '/','\'
     $full = Join-Path $tasksRoot $relPath
 
-    if (-not (Test-Path $full)) { return }
-    if ($Action.recurse) { Remove-Item -Path $full -Recurse -Force -ErrorAction SilentlyContinue }
-    else                 { Remove-Item -Path $full -Force -ErrorAction SilentlyContinue }
+    Remove-Tiny11OfflineTaskRegistration -RelPath $relPath
+
+    if (-not (Test-Path -LiteralPath $full)) { return }
+    if ($Action.recurse) { Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue }
+    else                 { Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue }
 }
 
 function Get-Tiny11ScheduledTaskOnlineCommand {
@@ -51,4 +76,4 @@ function Get-Tiny11ScheduledTaskOnlineCommand {
     }
 }
 
-Export-ModuleMember -Function Invoke-ScheduledTaskAction, Get-Tiny11ScheduledTaskOnlineCommand
+Export-ModuleMember -Function Invoke-ScheduledTaskAction, Remove-Tiny11OfflineTaskRegistration, Get-Tiny11ScheduledTaskOnlineCommand

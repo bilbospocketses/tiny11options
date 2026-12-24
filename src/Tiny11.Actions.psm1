@@ -53,7 +53,8 @@ function Invoke-Tiny11ApplyActions {
         [Parameter(Mandatory)][string]$ScratchDir,
         [Parameter(Mandatory)][scriptblock]$ProgressCallback
     )
-    $items = Get-Tiny11ApplyItems -Catalog $Catalog -ResolvedSelections $ResolvedSelections
+    # @(): with nothing selected the filter returns $null, which has no Count.
+    $items = @(Get-Tiny11ApplyItems -Catalog $Catalog -ResolvedSelections $ResolvedSelections)
     $total = $items.Count; $i = 0
     foreach ($item in $items) {
         $i++

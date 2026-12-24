@@ -22,8 +22,8 @@ function Invoke-RegistryAction {
             Invoke-RegCommand 'add' $fullKey '/v' $Action.name '/t' $Action.valueType '/d' $regValue '/f' | Out-Null
         }
         'remove' {
-            try { Invoke-RegCommand 'delete' $fullKey '/f' | Out-Null }
-            catch { if ($_.Exception.Message -notmatch 'unable to find') { throw } }
+            # An absent key is a no-op. Ask first: the error text of `reg delete` is localized.
+            if ((Invoke-Tiny11RegExe 'query' $fullKey).ExitCode -eq 0) { Invoke-RegCommand 'delete' $fullKey '/f' | Out-Null }
         }
         default { throw "Invalid registry op: $($Action.op)" }
     }

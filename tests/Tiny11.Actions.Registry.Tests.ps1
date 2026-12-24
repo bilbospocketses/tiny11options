@@ -3,7 +3,11 @@ Import-Tiny11Module -Name 'Tiny11.Hives'
 Import-Tiny11Module -Name 'Tiny11.Actions.Registry'
 
 Describe "Invoke-RegistryAction" {
-    BeforeEach { Mock -CommandName 'Invoke-RegCommand' -MockWith { 0 } -ModuleName 'Tiny11.Actions.Registry' }
+    BeforeEach {
+        Mock -CommandName 'Invoke-RegCommand' -MockWith { 0 } -ModuleName 'Tiny11.Actions.Registry'
+        # op=remove asks `reg query` first; here every key exists.
+        Mock -CommandName 'Invoke-Tiny11RegExe' -MockWith { [pscustomobject]@{ ExitCode = 0; Output = @() } } -ModuleName 'Tiny11.Actions.Registry'
+    }
     It "issues 'reg add' for op=set with all fields" {
         $action = @{
             type='registry'; op='set'; hive='SOFTWARE'
