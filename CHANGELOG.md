@@ -22,7 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The cleanup task writes to the control set Windows is using**, not always to `ControlSet001`. It also corrects a value stored with the wrong type, and no longer rewrites an expandable string on every run.
 - **A `SetupComplete.cmd` that the source image already has is kept.** It was overwritten, or deleted with `-NoPostBootCleanup`. It now runs first, as `SetupComplete.orig.cmd`.
 - **The Core update-blocking log covers days, not hours.** `tiny11-wu-enforce.log` got at least 23 lines a minute. A run that finds nothing to correct now writes one.
-- **Four catalog items are named after what they remove.** "Disable OneDrive folder backup" turns OneDrive off completely; "Xbox Game Bar (Microsoft.549981C3F5F10)" is Cortana; "Groove Music" is the Windows 11 Media Player; and the "consumer" Teams item is also the client for work or school. Item IDs and actions are unchanged, so saved profiles work as before.
+- **"Cross Device" is removed.** The catalog looked for `Microsoft.Windows.CrossDevice`; the package is `MicrosoftWindows.CrossDevice`, so the item did nothing, in the build and after it.
+- **The answer file of a Standard build is written for the image's architecture**, instead of always for x64. Windows Setup skips the parts written for another one, so on arm64 none of them took effect.
+- **The setting that stops the Teams chat app from being installed is where Windows Setup reads it.** It sat outside every section of `autounattend.xml`, so Setup ignored it.
+- **Five catalog items are named after what they remove.** "Disable OneDrive folder backup" turns OneDrive off completely; "Xbox Game Bar (Microsoft.549981C3F5F10)" is Cortana; "Groove Music" is the Windows 11 Media Player; "MS Paint (legacy provisioning)" is Paint 3D; and the "consumer" Teams item is also the client for work or school. Item IDs and actions are unchanged, so saved profiles work as before.
 - **The documentation matches the program again.** Among others: the headless examples run as written, scripted runs need an elevated terminal and `-ExecutionPolicy Bypass`, how to read the exit code, the free space needed, and the cleanup log's real reach.
 
 ### Added
