@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **The UI has behavior tests.** `launcher/Tests/Ui` opens the shipped `ui/` folder in a headless browser with a mocked launcher bridge and uses it with real clicks and keys, as part of the xUnit project. Until now the UI tests only searched the text of `app.js`. The tests use the Edge that Windows already has (`Microsoft.Playwright`, no browser download); `TINY11_UI_BROWSER` names another Chromium executable.
 - **American-spelling gate in CI.** `build-and-test` now runs the pinned gate from `bilbospocketses/american-spelling` (v1.0.2) before the build, so a pull request that adds British spelling in its lines or commit messages fails the required check. Exceptions take the inline `spelling: allow` marker or the gate's central allow list; none are kept in this repo.
 
 ### Changed
