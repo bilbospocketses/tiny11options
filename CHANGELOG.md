@@ -27,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An update can no longer end a running build.** "Install" was allowed during a build, and when the download finished the app restarted, leaving the build running with no progress and no Cancel. An update is now refused while a build or cleanup runs, and a build or cleanup while an update is being installed.
 - **Installing an update shows what it is doing.** The page now says that the update is downloading, ignores a second Install, and shows why an update was not installed. Before, nothing changed after Install, and an error went only to the console.
 - **A build started right after a cancelled one no longer loses its source.** The cancelled build's ISO was still being dismounted in the background; the next build now waits for that.
+- **The prefilled output ISO and scratch folder can be renamed before the first build.** They lie in `Documents\tiny11_outputs`, which only the first build creates, so any change was rejected with "Output directory does not exist". A path in that folder is now accepted while the folder is missing, and the build creates it.
 
 ### Added
 

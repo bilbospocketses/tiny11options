@@ -29,7 +29,9 @@ internal static class AutoScratchPath
     public static string Generate()
     {
         var suffix = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
-        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        return Path.Combine(docs, DefaultParentFolderName, $"tiny11-{suffix}");
+        return Path.Combine(DefaultParent(), $"tiny11-{suffix}");
     }
+
+    public static string DefaultParent()
+        => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), DefaultParentFolderName);
 }
