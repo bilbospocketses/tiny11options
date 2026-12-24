@@ -100,18 +100,6 @@ body {
     font-size: 13px;
 }
 
-.breadcrumb span {
-    color: var(--fg-muted);
-    padding: 4px 0;
-    border-bottom: 2px solid transparent;
-}
-
-.breadcrumb span.active {
-    color: var(--accent);
-    border-bottom-color: var(--accent);
-    font-weight: 600;
-}
-
 .theme-toggle {
     padding: 4px 8px;
     font-size: 16px;
@@ -708,27 +696,6 @@ section.build button.primary {
     font-size: 13px;
 }
 
-.error.hidden {
-    display: none;
-}
-
-/* Core mode — warning panel (Step 1, visible when coreMode is on) */
-.core-warning {
-    background: var(--warn-bg);
-    color: var(--warn-fg);
-    border-radius: var(--radius);
-    padding: 10px 14px;
-    margin: var(--gap) 0 var(--gap) 24px;
-    font-size: 13px;
-    line-height: 1.5;
-}
-
-/* Breadcrumb pip dim — Customize step is skipped in Core mode */
-.breadcrumb span[data-disabled="true"] {
-    opacity: 0.4;
-    pointer-events: none;
-}
-
 /* Inline cleanup status row — rendered at the top of Step 3 (renderBuild)
    while a cleanup is in flight, just succeeded, or just failed. Drives the
    spinner-then-checkmark UX the user sees after clicking "Cancel build &
@@ -1165,7 +1132,7 @@ section.build button.primary {
 }
 
 /* v1.0.9: collapse Step 1 two-column to single column on narrow windows.
-   Defense in depth -- WebView2 default is 1100x750 per MainWindow.xaml,
+   Defense in depth -- the window is 1200x900 per MainWindow.xaml,
    so users normally won't hit this. */
 @media (max-width: 800px) {
     .form.step1-grid {

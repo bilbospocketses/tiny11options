@@ -14,7 +14,7 @@
 # two-button Cancel row + chained pendingCleanupAfterCancel flow in
 # renderProgress / build-error handler.
 #
-# These tests exist because we don't have a JS test framework wired up, and
+# These tests match text only; launcher/Tests/Ui runs the page. They exist because
 # the wrapper-script field-stripping incident (`28f4eec` / `2ecef90`) and the
 # mid-build cleanup-vanishes-on-success incident (2026-05-11) both
 # demonstrated that silent gaps between layers cost real time.
@@ -54,10 +54,6 @@ Describe 'ui/app.js -- cleanup wiring' {
 
         It 'navigates to Step 3 (building=false, buildError=null, step=build)' {
             $script:content | Should -Match "function startCleanupFlow[\s\S]{0,600}state\.building\s*=\s*false[\s\S]{0,200}state\.buildError\s*=\s*null[\s\S]{0,200}state\.step\s*=\s*'build'"
-        }
-
-        It 'keeps state.completed (a cleanup retry must not drop the "Build complete" card)' {
-            $script:content | Should -Not -Match 'function startCleanupFlow[\s\S]{0,800}state\.completed\s*=\s*null[\s\S]{0,800}function backToBuild'
         }
 
         It "posts start-cleanup with state.mountDir + state.sourceDir" {
