@@ -55,21 +55,6 @@ function Invoke-Tiny11HostTool {
     [pscustomobject]@{ ExitCode = $exit; Output = @($out | ForEach-Object { "$_" }) }
 }
 
-function Set-Tiny11Utf8Output {
-    [CmdletBinding()] param()
-    # For the scripts whose stdout the launcher reads as UTF-8. By default they write in the
-    # console code page, which damages a path with an accented letter in it (a user name, for
-    # example), and the launcher later sends the damaged path back to be cleaned up.
-    $utf8 = New-Object System.Text.UTF8Encoding $false
-    try { [Console]::OutputEncoding = $utf8 }
-    catch {
-        # No console at all: write UTF-8 to the stream itself.
-        $writer = New-Object System.IO.StreamWriter ([Console]::OpenStandardOutput()), $utf8
-        $writer.AutoFlush = $true
-        [Console]::SetOut($writer)
-    }
-}
-
 $script:Tiny11TakeownYes = $null
 
 function Get-Tiny11TakeownYes {
@@ -235,4 +220,4 @@ function Clear-Tiny11StaleHives {
     }
 }
 
-Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Set-Tiny11Utf8Output, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives
+Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives

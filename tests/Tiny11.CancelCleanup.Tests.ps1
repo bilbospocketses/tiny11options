@@ -24,6 +24,7 @@ Describe 'tiny11-cancel-cleanup.ps1 -- behavior' {
                 & $script:scriptPath -MountDir $sim.mount -SourceDir $sim.source -OutputIso $OutputIso | Out-Null
                 $script:exitCode = $LASTEXITCODE
             } finally { [Console]::SetOut($console) }
+            $script:raw = $text.ToString()
             $script:markers = @($text.ToString() -split '\r?\n' | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
             $script:last = $script:markers[-1]
         }
@@ -41,7 +42,6 @@ Describe 'tiny11-cancel-cleanup.ps1 -- behavior' {
 
         $sim.calls = [System.Collections.Generic.List[string]]::new()
         $sim.mounted = $true; $sim.unmountWorks = $true; $sim.sweepsNeeded = 99
-        Mock Set-Tiny11Utf8Output { }
         Mock Start-Sleep { }
         Mock Enter-Tiny11BuildLock { $sim.calls.Add('lock'); 'the lock' }
         Mock Exit-Tiny11BuildLock { $sim.calls.Add('unlock') }
@@ -65,6 +65,16 @@ Describe 'tiny11-cancel-cleanup.ps1 -- behavior' {
             "dism.exe /Unmount-Image /MountDir:$($sim.mount) /Discard", 'dism.exe /Cleanup-Mountpoints'
             'unlock')
         $sim.wimThereAtLastDism | Should -BeTrue
+    }
+    It 'cleans up below a user name with an accent, and writes every marker in plain ASCII' {
+        $user = Join-Path $TestDrive "Jos$([char]0xE9) $([guid]::NewGuid())"
+        $sim.mount, $sim.source = (Join-Path $user 'mount'), (Join-Path $user 'source')
+        Initialize-Tiny11WorkDir -Path $sim.source, $sim.mount
+        Invoke-Cleanup
+        $script:last.type | Should -Be 'cleanup-complete'
+        $sim.source | Should -Not -Exist
+        $script:raw | Should -Not -Match '[^\x20-\x7E\r\n]'
+        @($script:markers | Where-Object { $_.payload.PSObject.Properties['step'] -and $_.payload.step -eq "Removing $($sim.source)" }).Count | Should -Be 1
     }
     It 'touches nothing when "<Which>" has no marker' -ForEach @(@{ Which = 'mount' }, @{ Which = 'source' }) {
         $dir = if ($Which -eq 'mount') { $sim.mount } else { $sim.source }

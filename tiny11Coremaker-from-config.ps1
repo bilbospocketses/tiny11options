@@ -38,7 +38,10 @@ $ErrorActionPreference = 'Stop'
 # BuildHandlers forwarder routes Core markers identically to standard markers.
 function Write-Marker($Type, [hashtable]$Payload) {
     $obj = @{ type = $Type; payload = $Payload }
-    [Console]::WriteLine(($obj | ConvertTo-Json -Compress -Depth 10))
+    # ASCII only, every other character as \uXXXX: the script and the launcher can be on
+    # different code pages, and a path with an accent in it would arrive damaged.
+    $json = $obj | ConvertTo-Json -Compress -Depth 10
+    [Console]::WriteLine([regex]::Replace($json, '[^\x20-\x7E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value }))
 }
 
 # Declared outside the try block so the catch can reference it even if the
@@ -57,7 +60,6 @@ try {
     Import-Module (Join-Path $ModulesDir 'Tiny11.Catalog.psm1')    -Force
     Import-Module (Join-Path $ModulesDir 'Tiny11.Selections.psm1') -Force
     Import-Module (Join-Path $ModulesDir 'Tiny11.Wim.psm1')        -Force -DisableNameChecking
-    Set-Tiny11Utf8Output
 
     # Before the log is opened: a second build in the same scratch folder would empty the log
     # of the first.

@@ -29,13 +29,13 @@ Describe 'Wrapper <Name> -- behavior' -ForEach @(
                 & $script:wrapper @p | Out-Null
                 $script:exitCode = $LASTEXITCODE
             } finally { [Console]::SetOut($console) }
+            $script:raw = $text.ToString()
             $script:markers = @($text.ToString() -split '\r?\n' | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
         }
     }
     BeforeEach {
         # Read without a scope prefix: inside the called script, $script: is that script's scope.
         $sim = @{ scratch = Join-Path $TestDrive ([guid]::NewGuid().ToString()); calls = [System.Collections.Generic.List[string]]::new(); fail = $false }
-        Mock Set-Tiny11Utf8Output { $sim.calls.Add('utf8') }
         Mock Enter-Tiny11BuildLock { $sim.calls.Add('lock'); 'the lock' }
         Mock Exit-Tiny11BuildLock { $sim.calls.Add('unlock') }
         Mock Mount-Tiny11Source { [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $true; IsoPath = 'C:\w.iso' } }
@@ -63,9 +63,18 @@ Describe 'Wrapper <Name> -- behavior' -ForEach @(
         $script:markers[-2].payload.phase | Should -Be 'warning'
         $script:markers[-1].type, $script:markers[-1].payload.message | Should -Be @('build-error', 'the build failed')
     }
-    It 'writes UTF-8 before the first marker' {
-        Invoke-Wrapper
-        $sim.calls[0] | Should -Be 'utf8'
+    It 'writes every marker in plain ASCII, so no code page can damage a path (<What>)' -ForEach @(
+        @{ What = 'accents'; Name1 = "Jos$([char]0xE9)" }
+        @{ What = 'Cyrillic'; Name1 = "$([char]0x418)$([char]0x432)$([char]0x430)$([char]0x43D)" }
+        @{ What = 'outside the first 65536 characters'; Name1 = [char]::ConvertFromUtf32(0x1F600) }
+    ) {
+        $sim.path = "C:\Users\$Name1\a b.iso"
+        Mock $Pipeline { & $ProgressCallback @{ phase = 'mount-state'; step = 'x'; percent = 1; mountActive = $true; mountDir = $sim.path }; Write-Warning $sim.path }
+        Invoke-Wrapper -With @{ OutputIso = $sim.path }
+        $script:raw | Should -Not -Match '[^\x20-\x7E\r\n]'
+        ($script:markers | Where-Object { $_.payload.PSObject.Properties['mountDir'] }).payload.mountDir | Should -BeExactly $sim.path
+        ($script:markers | Where-Object { $_.payload.PSObject.Properties['phase'] -and $_.payload.phase -eq 'warning' }).payload.step | Should -BeExactly "Warning: $($sim.path)"
+        $script:markers[-1].payload.outputPath | Should -BeExactly $sim.path
     }
     It 'leaves the ISO as it found it after the edition check (user had mounted it: <Before>)' -ForEach @(@{ Before = $false }, @{ Before = $true }) {
         $sim.mountedByUs = -not $Before
@@ -96,7 +105,6 @@ Describe 'tiny11Coremaker-from-config.ps1 before it opens its log' {
     BeforeEach {
         $sim = @{ scratch = Join-Path $TestDrive ([guid]::NewGuid().ToString()); calls = [System.Collections.Generic.List[string]]::new() }
         New-Item -ItemType Directory -Path $sim.scratch | Out-Null
-        Mock Set-Tiny11Utf8Output { }
         Mock Mount-Tiny11Source { $sim.calls.Add('mount') }
         Mock Invoke-Tiny11CoreBuildPipeline { $sim.calls.Add('pipeline') }
         Mock Exit-Tiny11BuildLock { $sim.calls.Add('unlock') }

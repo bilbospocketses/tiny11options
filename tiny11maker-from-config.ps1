@@ -34,7 +34,10 @@ $ErrorActionPreference = 'Stop'
 # parsing in C#, but the JSON shape is identical: {type, payload}.)
 function Write-Marker($Type, [hashtable]$Payload) {
     $obj = @{ type = $Type; payload = $Payload }
-    [Console]::WriteLine(($obj | ConvertTo-Json -Compress -Depth 10))
+    # ASCII only, every other character as \uXXXX: the script and the launcher can be on
+    # different code pages, and a path with an accent in it would arrive damaged.
+    $json = $obj | ConvertTo-Json -Compress -Depth 10
+    [Console]::WriteLine([regex]::Replace($json, '[^\x20-\x7E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value }))
 }
 
 $lastPercent = 0
@@ -51,7 +54,6 @@ try {
     Import-Module (Join-Path $ModulesDir 'Tiny11.Selections.psm1') -Force
     Import-Module (Join-Path $ModulesDir 'Tiny11.Iso.psm1')        -Force
     Import-Module (Join-Path $ModulesDir 'Tiny11.Worker.psm1')     -Force
-    Set-Tiny11Utf8Output
 
     # PORTED: tiny11maker.ps1:126 -- Get-Tiny11Catalog expects the catalog.json
     # FILE PATH, not the directory. Round 1 audit (A4) rewrote this to point at
