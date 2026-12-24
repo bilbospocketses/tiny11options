@@ -30,7 +30,7 @@ a parameter so CI can read it and so `-PesterVersion` can trial a newer engine.
 
 .EXAMPLE
 pwsh -NoProfile -File tests/Run-Tests.ps1                    # whole suite
-pwsh -NoProfile -File tests/Run-Tests.ps1 -ExcludeTag Online # skip the Online-tagged tests
+pwsh -NoProfile -File tests/Run-Tests.ps1 -ExcludeTag Synthetic # without administrator rights
 pwsh -NoProfile -File tests/Run-Tests.ps1 -PesterVersion 6.2.0
 #>
 [CmdletBinding()]
