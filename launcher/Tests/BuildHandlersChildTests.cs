@@ -1,0 +1,205 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Threading.Tasks;
+using Tiny11Options.Launcher.Gui;
+using Tiny11Options.Launcher.Gui.Bridge;
+using Tiny11Options.Launcher.Gui.Handlers;
+using Xunit;
+
+namespace Tiny11Options.Launcher.Tests;
+
+/// What the page and the log get from a build or cleanup process, with a scripted child.
+public sealed class BuildHandlersChildTests : IDisposable
+{
+    private readonly string _dir = Directory.CreateTempSubdirectory("tiny11-child-test-").FullName;
+    private readonly FakeStarter _starter = new();
+    private readonly ActivityGate _gate = new();
+    private readonly List<JsonNode> _sent = new();
+    private readonly BuildHandlers _build;
+    private readonly CleanupHandlers _cleanup;
+
+    public BuildHandlersChildTests()
+    {
+        var bridge = new Bridge(Array.Empty<IBridgeHandler>());
+        bridge.MessageToJs += json => _sent.Add(JsonNode.Parse(json)!);
+        _build = new BuildHandlers(bridge, _dir, _gate, _starter);
+        _cleanup = new CleanupHandlers(bridge, _dir, _gate, _starter);
+    }
+
+    public void Dispose() => Directory.Delete(_dir, recursive: true);
+
+    private string[] SentTypes => _sent.Select(m => m["type"]!.ToString()).ToArray();
+    private string LastMessage => _sent[^1]["payload"]!["message"]!.ToString();
+    private string LogText => File.ReadAllText(Path.Combine(_dir, "tiny11build.log"));
+
+    private Task<BridgeMessage?> StartBuildAsync(bool core = false) => _build.HandleAsync("start-build", new JsonObject
+    {
+        ["source"] = @"D:\win.iso", ["outputIso"] = @"D:\out.iso", ["scratchDir"] = _dir, ["edition"] = 1,
+        ["coreMode"] = core, ["logBuildOutput"] = true,
+    });
+
+    private Task<BridgeMessage?> StartCleanupAsync() => _cleanup.HandleAsync("start-cleanup", new JsonObject
+    {
+        ["mountDir"] = @"D:\s\mount", ["sourceDir"] = @"D:\s\source",
+    });
+
+    [Fact]
+    public async Task ABuildEndsWithTheLauncher_AndACleanupDoesNot()
+    {
+        await StartBuildAsync();
+        Assert.True(_starter.Child.EndsWithLauncher);
+        _starter.Child.Exit(0);
+        await StartCleanupAsync();
+        Assert.False(_starter.Child.EndsWithLauncher);
+    }
+
+    [Theory]
+    [InlineData(0, "", "Build process exited with code 0 and no output")]
+    [InlineData(1, "Import-Module : not found\r\n", "Import-Module : not found")]
+    public async Task ABuildThatEndsWithoutAFinalMarker_IsAnError_WhateverItsExitCode(int code, string stderr, string message)
+    {
+        await StartBuildAsync();
+        _starter.Child.Exit(code, stderr);
+        Assert.Equal(new[] { "build-error" }, SentTypes);
+        Assert.Equal(message, LastMessage);
+        Assert.False(_build.IsBuilding);
+    }
+
+    [Fact]
+    public async Task AFinalMarker_IsTheOnlyResult()
+    {
+        await StartBuildAsync();
+        _starter.Child.Stdout("""{"type":"build-complete","payload":{"outputPath":"D:\\out.iso"}}""");
+        _starter.Child.Exit(1, "noise");
+        Assert.Equal(new[] { "build-complete" }, SentTypes);
+    }
+
+    [Fact]
+    public async Task EveryOtherLine_GoesToTheLog_AndNotToThePage()
+    {
+        await StartBuildAsync();
+        _starter.Child.Stdout("WARNING: Failed to unload hive SOFTWARE");
+        _starter.Child.Stdout("""{"unrelated":1}""");
+        _starter.Child.Stdout("42");
+        _starter.Child.Stdout("""{"type":"build-progress","payload":{"phase":"copy","step":"Copying","percent":5}}""");
+        _starter.Child.Stderr("Access is denied.");
+        _starter.Child.Stdout("""{"type":"build-complete","payload":{"outputPath":"D:\\out.iso"}}""");
+        _starter.Child.Exit(0);
+
+        Assert.Equal(new[] { "build-progress", "build-complete" }, SentTypes);
+        Assert.Contains("WARNING: Failed to unload hive SOFTWARE", LogText);
+        Assert.Contains("""{"unrelated":1}""", LogText);
+        Assert.Contains("[copy] 5% Copying", LogText);
+        Assert.Contains("[stderr] Access is denied.", LogText);
+        Assert.Contains("build completed successfully", LogText);
+    }
+
+    [Fact]
+    public async Task TheBuildConfig_IsDeletedWhenTheBuildEnds()
+    {
+        await StartBuildAsync();
+        Assert.Single(Directory.GetFiles(_dir, "build-config-*.json"));
+        _starter.Child.Exit(1);
+        Assert.Empty(Directory.GetFiles(_dir, "build-config-*.json"));
+    }
+
+    [Fact]
+    public async Task ACancel_AnswersAfterTheBuildHasEnded()
+    {
+        await StartBuildAsync();
+        var wasRunningAtStop = false;
+        _starter.Child.OnStop = () => wasRunningAtStop = _build.IsBuilding;
+
+        var reply = await _build.HandleAsync("cancel-build", null);
+        Assert.True(wasRunningAtStop);
+        Assert.False(_build.IsBuilding);
+        Assert.Equal("build-error", reply!.Type);
+        Assert.Contains("cancelled by user", reply.Payload!["message"]!.ToString());  // spelling: allow
+        Assert.Empty(_sent);
+        Assert.Equal("build-started", (await StartBuildAsync())!.Type);
+    }
+
+    [Fact]
+    public async Task ABuildThatCannotBeStopped_IsNotReportedAsCanceled_AndCanStillFinish()
+    {
+        await StartBuildAsync();
+        _starter.Child.CanBeStopped = false;
+        var reply = await _build.HandleAsync("cancel-build", null);
+        Assert.Equal("handler-error", reply!.Type);
+        Assert.Equal("cancel-build", reply.Payload!["requestType"]!.ToString());
+        Assert.True(_build.IsBuilding);
+
+        _starter.Child.Stdout("""{"type":"build-error","payload":{"message":"disk full"}}""");
+        Assert.Equal("disk full", LastMessage);
+    }
+
+    [Fact]
+    public async Task TheWorkFolders_AreKnownForACleanup_UntilTheNextBuild()
+    {
+        await StartBuildAsync();
+        Assert.Null(_build.LastMount);
+        _starter.Child.Stdout("""{"type":"build-progress","payload":{"phase":"mount-state","mountActive":true,"mountDir":"D:\\s\\mount","sourceDir":"D:\\s\\source"}}""");
+        _starter.Child.Stdout("""{"type":"build-progress","payload":{"phase":"mount-state","mountActive":false}}""");
+        Assert.Equal((@"D:\s\mount", @"D:\s\source"), _build.LastMount);
+        _starter.Child.Exit(1);
+        await StartBuildAsync();
+        Assert.Null(_build.LastMount);
+    }
+
+    [Theory]
+    [InlineData("C:\\Users\\Jos\u00e9\\s")]
+    [InlineData("C:\\Users\\J\u00fcrgen\\s")]
+    [InlineData("C:\\Users\\\u5c71\u7530\\s")]
+    [InlineData("C:\\Users\\\ud83d\ude00\\s")]
+    public async Task APathInAnAsciiMarker_ArrivesUnchanged(string path)
+    {
+        // The scripts write every character outside ASCII as \uXXXX, and so does this serializer.
+        var line = $$$"""{"type":"build-progress","payload":{"phase":"mount-state","mountActive":true,"mountDir":{{{JsonSerializer.Serialize(path)}}},"sourceDir":"x"}}""";
+        Assert.All(line, c => Assert.InRange(c, ' ', '~'));
+
+        await StartBuildAsync();
+        _starter.Child.Stdout(line);
+        Assert.Equal(path, _sent[^1]["payload"]!["mountDir"]!.ToString());
+        Assert.Equal(path, _build.LastMount!.Value.MountDir);
+    }
+
+    [Fact]
+    public async Task ASecondCleanup_IsRefusedWhileOneRuns_AndStartsAfresh()
+    {
+        await StartCleanupAsync();
+        Assert.Equal("handler-error", (await StartCleanupAsync())!.Type);
+        Assert.Single(_starter.Children);
+
+        _starter.Child.Stdout("""{"type":"cleanup-error","payload":{"message":"REBOOT REQUIRED"}}""");
+        _starter.Child.Exit(1);
+        Assert.False(await _cleanup.Running);
+
+        // The retry dies before its first marker: that has to be reported too.
+        await StartCleanupAsync();
+        _starter.Child.Exit(3);
+        Assert.Equal(new[] { "cleanup-error", "cleanup-error" }, SentTypes);
+        Assert.Equal("Cleanup process exited with code 3 and no output", LastMessage);
+    }
+
+    [Fact]
+    public async Task ASuccessfulCleanup_SaysSo()
+    {
+        await StartCleanupAsync();
+        _starter.Child.Stdout("""{"type":"cleanup-complete","payload":{"message":"done"}}""");
+        _starter.Child.Exit(0);
+        Assert.True(await _cleanup.Running);
+    }
+
+    [Fact]
+    public void TheDismountCommand_DoesNotContainThePath()
+    {
+        const string iso = "C:\\Win11\u2019;Remove-Item C:\\x;\u2018.iso";
+        var psi = BuildHandlers.DismountStartInfo(iso);
+        Assert.DoesNotContain("Win11", psi.Arguments);
+        Assert.Equal(iso, psi.Environment["TINY11_ISO"]);
+    }
+}

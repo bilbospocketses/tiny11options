@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A profile that names an unknown item is rejected.** A mistyped or renamed item ID was ignored, so an item the profile meant to keep was removed. Loading such a profile, in the app or with `-Config`, now fails with a message that names every unknown ID.
 - **ISO and profile files with `[` or `]` in the name are found**, for example `Win11[x64].iso`. They were reported as missing.
 - **Paths with accented or other non-English letters reach the app intact.** The ISO and profile checks wrote their reply in the console's code page and the app read it in another, so `C:\Users\José` arrived damaged. The replies are pure ASCII now, with every other character escaped.
+- **A build no longer hangs when a tool writes a lot of error text, and its real result is not lost.** The app read the build's error output only after the build had ended, so a full pipe stopped both. The last message could also be lost when the window was slow to take it: a finished build then stayed on "Building...", or a generic error replaced the real one. A build that ends without saying how is now always reported as an error.
+- **`tiny11build.log` holds everything the build printed**, warnings and error output included. Only progress messages went in before.
+- **"Cancel build" answers when the build has really stopped**, and says so if it cannot be stopped. The cleanup used to start while the build could still be running.
+- **"Retry cleanup" can no longer spin forever** when the second attempt fails before its first message, and a second cleanup is refused while one runs.
+- **A folder name that ends in a backslash no longer swallows the options after it**, as in `D:\my scratch\`.
+- **The app starts `powershell.exe` and `explorer.exe` by their full path.** With the bare name, a file of that name beside the app or in the current folder would have run as administrator.
+- **A file name can no longer inject a command into the ISO dismount.** A typographic quote in the ISO's name ended the quoted path in a command that runs as administrator.
 
 ### Added
 
