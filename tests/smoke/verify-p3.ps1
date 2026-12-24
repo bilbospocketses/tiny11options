@@ -19,6 +19,18 @@ function Cmd($label, $scriptBlock) {
     Add-Content -LiteralPath $out -Value ''
 }
 
+# Writes PASS or FAIL for "this scheduled task must not exist". Only a not-found answer is a pass.
+function Assert-NoTask($path, $name) {
+    try {
+        $found = @(Get-ScheduledTask -TaskPath $path -TaskName $name -ErrorAction Stop)
+        $line = "FAIL: $path$name exists (state: $($found[0].State))"
+    } catch {
+        $line = if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { "PASS: no task $path$name" }
+                else { "FAIL: could not ask for $path$name ($($_.Exception.Message))" }
+    }
+    Add-Content -LiteralPath $out -Value $line
+}
+
 Section 'Test 1: catalog entries applied at build time' 'Expected: first 3 = 0x0, AutoDownload = 0x2'
 Cmd 'RotatingLockScreenEnabled' { reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' /v RotatingLockScreenEnabled }
 Cmd 'RotatingLockScreenOverlayEnabled' { reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' /v RotatingLockScreenOverlayEnabled }
@@ -31,11 +43,11 @@ Cmd 'Get-AppxProvisionedPackage BingNews' { Get-AppxProvisionedPackage -Online |
 Section 'Test 3: Edge removed at build (filesystem action path)' 'Expected: False'
 Cmd 'Test-Path msedge.exe' { Test-Path 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe' }
 
-Section 'Test 4: SubscribedContent-FAKE99 plant survives (negative cleanup test)' 'Expected: STILL 0x1 (no cleanup task to zero it; opposite of A11-I3-S2)'
-Cmd 'Plant fabricated value' { reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' /v 'SubscribedContent-FAKE99Enabled' /t REG_DWORD /d 1 /f }
-Add-Content -LiteralPath $out -Value '> Wait 30 seconds (no task should fire in this window) ...'
-Start-Sleep -Seconds 30
-Cmd 'Re-query after 30s wait' { reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' /v 'SubscribedContent-FAKE99Enabled' }
+Section 'Test 4: no Post-Boot Cleanup task on a -NoPostBootCleanup build' 'Expected: PASS'
+Assert-NoTask '\tiny11options\' 'Post-Boot Cleanup'
+
+Section 'Test 5: telemetry tasks on a build without the cleanup task' 'For the record, no pass or fail: a current Windows image does not hold these tasks yet, Windows adds them after installation, and only the cleanup task would unregister them'
+Cmd 'CEIP and QueueReporting tasks' { Get-ScheduledTask -TaskPath '\Microsoft\Windows\Customer Experience Improvement Program\', '\Microsoft\Windows\Windows Error Reporting\' -ErrorAction SilentlyContinue | Format-Table -AutoSize TaskPath, TaskName, State }
 
 Write-Host ''
 Write-Host "Done. Output written to $out"

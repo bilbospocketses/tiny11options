@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+#Requires -Version 7.0
 # Regenerates tests/golden/tiny11-cleanup-helpers.txt from the current
 # $script:helpersBlock in src/Tiny11.PostBoot.psm1. Run after any change to
 # the helpers here-string. .gitattributes will LF-normalize the file on commit.

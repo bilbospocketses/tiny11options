@@ -6,12 +6,12 @@ Produces a single self-contained `.exe` that hosts both:
 - **GUI mode** (no args) -- WPF + WebView2 wizard with 3-step flow (Source, Customize, Build)
 - **Headless mode** (CLI args) -- spawns `powershell.exe` running `tiny11maker.ps1` against the provided source / edition / output paths
 
-Target framework: `net10.0-windows` (LTS through Nov 2028). Vendored WebView2 SDK at `dependencies/webview2/1.0.2535.41/`. WPF enabled, WinForms disabled. Per-monitor V2 DPI awareness.
+Target framework: `net10.0-windows` (LTS through Nov 2028). The WebView2 SDK is the `Microsoft.Web.WebView2` NuGet package, at the version in the project file. WPF enabled, WinForms disabled. Per-monitor V2 DPI awareness.
 
 ## Local build
 
 ```powershell
-dotnet build launcher/Tiny11Options.Launcher.csproj
+dotnet build launcher/tiny11options.Launcher.csproj
 dotnet test launcher/Tests/tiny11options.Launcher.Tests.csproj
 ```
 
@@ -20,7 +20,7 @@ The xUnit test project lives at `launcher/Tests/`. Pester tests for the PowerShe
 ## Local single-file publish
 
 ```powershell
-dotnet publish launcher/Tiny11Options.Launcher.csproj `
+dotnet publish launcher/tiny11options.Launcher.csproj `
     -c Release -r win-x64 `
     -p:PublishSingleFile=true -p:SelfContained=true -p:IncludeAllContentForSelfExtract=true `
     -o dist/raw/
@@ -30,32 +30,32 @@ Output: `dist/raw/tiny11options.exe` (~135 MB self-contained -- includes .NET ru
 
 First-launch behavior: the binary extracts embedded resources to `%LOCALAPPDATA%\tiny11options\resources-cache\<version>\` and `%LOCALAPPDATA%\tiny11options\ui-cache\<version>\`. Subsequent launches reuse the cache.
 
-Local builds are **unsigned**. Release builds are signed via Microsoft Trusted Signing in CI (see Trusted Signing section below).
+Local builds are **unsigned**, and so are the releases so far. Release builds will be signed via Microsoft Trusted Signing once its Azure account is ready (see Trusted Signing section below).
 
 ## Headless mode quick reference
 
 ```powershell
-dist/raw/tiny11options.exe `
+dist/raw/tiny11options.exe -NonInteractive `
     -Source "D:\Win11_25H2.iso" `
     -Edition "Windows 11 Pro" `
-    -OutputIso "C:\out\tiny11.iso" `
+    -OutputPath "C:\out\tiny11.iso" `
     -ScratchDir "C:\Temp\scratch"
 ```
 
-All arguments pass through to `tiny11maker.ps1` -- run it directly for the full parameter list and defaults. Headless mode attaches to the parent console so pwsh output streams inline; if launching from a non-console parent (e.g. a script that captures output programmatically), output routing depends on how `Process.Start` is configured.
+Run it from an elevated terminal. Relative paths are read from the folder you run it in, `-NonInteractive` is added when it is missing, and all other arguments pass through to `tiny11maker.ps1`; `Get-Help .\tiny11maker.ps1 -Detailed` lists them. Headless mode attaches to the parent console so pwsh output streams inline; if launching from a non-console parent (e.g. a script that captures output programmatically), output routing depends on how `Process.Start` is configured.
 
 ## Trusted Signing -- one-time setup
 
-The release workflow signs `tiny11options.exe` and Velopack artifacts via Microsoft Trusted Signing (rebranded by Microsoft in 2025 as **Artifact Signing**; same service, different blade name in Azure Portal).
+Once this is set up, the release workflow signs `tiny11options.exe`, `Update.exe` and `Setup.exe` via Microsoft Trusted Signing (rebranded by Microsoft in 2025 as **Artifact Signing**; same service, different blade name in Azure Portal).
 
-**For the verbose, click-by-click walkthrough**, see [`docs/release-signing-setup.md`](../docs/release-signing-setup.md). That document covers: collecting your existing Artifact Signing values, creating the App Registration with OIDC federation, assigning the signing role, adding the 5 GitHub repo secrets, and running a smoke-test tag to validate the wiring before pushing v1.0.0.
+**For the verbose, click-by-click walkthrough**, see [`docs/release-signing-setup.md`](../docs/release-signing-setup.md). That document covers: collecting your existing Artifact Signing values, creating the App Registration with OIDC federation, assigning the signing role, adding the 5 GitHub repo secrets, and running a test release to validate the wiring before the first signed one.
 
 **Quick reference for what gets configured:**
 
 | Where | What |
 |---|---|
 | Azure Portal -> Microsoft Entra ID -> App registrations | Create app `tiny11options-github-signer` |
-| App registration -> Certificates & secrets -> Federated credentials | Add credential for repo `bilbospocketses/tiny11options`, entity type **Tag**, pattern `v*` |
+| App registration -> Certificates & secrets -> Federated credentials | Add credential for repo `bilbospocketses/tiny11options`, entity type **Environment**, name `release` (Azure accepts no tag pattern) |
 | Artifact Signing -> Certificate profile -> Access control (IAM) | Assign role **Artifact Signing Certificate Profile Signer** to the App Registration |
 | github.com -> Settings -> Secrets and variables -> Actions | Add 5 secrets (table below) |
 
@@ -69,20 +69,21 @@ The release workflow signs `tiny11options.exe` and Velopack artifacts via Micros
 | `TRUSTED_SIGNING_ACCOUNT` | Artifact Signing Account name |
 | `TRUSTED_SIGNING_CERT_PROFILE` | Certificate Profile name within that account |
 
-After setup, push a `v*` tag to trigger a release. **Strongly recommended:** smoke-test with a throwaway tag like `v0.99.0-smoketest` first per `docs/release-signing-setup.md` Part 5 -- gives you a chance to catch any secret mistypes without affecting v1.0.0.
+**Strongly recommended after setup:** push a test tag first, for example `v1.0.31-smoketest`. It runs the whole pipeline and ends in a draft prerelease that no installed copy sees. See `docs/release-signing-setup.md` Part 5.
 
 ## Release pipeline
 
 CI workflow lives at `.github/workflows/release.yml`. Triggers on `v*` tag push.
 Steps:
 
-1. Checkout + setup-dotnet 10.x
-2. Restore + xUnit test + Pester test
+1. Check that the tag is `v` plus the `<Version>` in the project file (a suffix such as `-smoketest` is allowed), that `app.manifest` agrees, and that the commit is on `main`
+2. Restore + xUnit test + Pester test; a skipped test fails the run
 3. `dotnet publish` self-contained single-file -> `dist/raw/`
-4. Sign `.exe` + `.dll` via `azure/trusted-signing-action@v0.5.1`
-5. `vpk pack` (pinned to vpk 0.0.1298) -> `dist/releases/`
-6. Sign Velopack artifacts (`.exe` + `.nupkg`) again
-7. `gh release create` with release notes pulled from `CHANGELOG.md` matching the tag version
+4. Install `vpk` at the version of the `Velopack` package in the project file
+5. Sign in to Azure (only when the signing secrets exist)
+6. `vpk pack` -> `dist/releases/`; it signs while it packs when step 5 ran
+7. Check that each release file exists exactly once, then attest them
+8. `gh release create` with release notes pulled from `CHANGELOG.md` matching the tag version; a tag with a suffix becomes a draft prerelease
 
 ## Update channel
 

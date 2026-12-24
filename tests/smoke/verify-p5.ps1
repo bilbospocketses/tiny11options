@@ -19,13 +19,25 @@ function Cmd($label, $scriptBlock) {
     Add-Content -LiteralPath $out -Value ''
 }
 
+# Writes PASS or FAIL for "this scheduled task must not exist". Only a not-found answer is a pass.
+function Assert-NoTask($path, $name) {
+    try {
+        $found = @(Get-ScheduledTask -TaskPath $path -TaskName $name -ErrorAction Stop)
+        $line = "FAIL: $path$name exists (state: $($found[0].State))"
+    } catch {
+        $line = if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { "PASS: no task $path$name" }
+                else { "FAIL: could not ask for $path$name ($($_.Exception.Message))" }
+    }
+    Add-Content -LiteralPath $out -Value $line
+}
+
 Section 'Test 1: Core + -NoPostBootCleanup installs ONLY the Keep WU Disabled task' 'Expected: ONE row only, TaskName=Keep WU Disabled, State=Ready (no Post-Boot Cleanup task)'
 Cmd 'Get-ScheduledTask tiny11options' { Get-ScheduledTask -TaskPath '\tiny11options\' | Format-Table -AutoSize TaskName, State }
 
 Section 'Test 2: Windows Update service still disabled (Core mode unconditionally disables WU)' 'Expected: Status=Stopped, StartType=Disabled (cleanup-toggle does NOT affect WU disable)'
 Cmd 'Get-Service wuauserv' { Get-Service wuauserv | Format-List Name, Status, StartType }
 
-Section 'Test 3: SetupComplete.cmd self-deleted after first-boot Keep WU Disabled task registration' 'Expected: False (self-delete via `del /F /Q "%~f0"` in PostBoot.psm1:488 fires after task registration; presence of Keep WU Disabled task per Test 1 proves SetupComplete.cmd ran successfully before deleting itself; Core writes only ONE schtasks /create line in this mode for Keep WU Disabled, no Post-Boot Cleanup line)'
+Section 'Test 3: SetupComplete.cmd self-deleted after first-boot Keep WU Disabled task registration' 'Expected: False (self-delete via `del /F /Q "%~f0"` at the end of New-Tiny11CorePostBootCleanupScript, src/Tiny11.Core.psm1, fires after task registration; presence of Keep WU Disabled task per Test 1 proves SetupComplete.cmd ran successfully before deleting itself; Core writes only ONE schtasks /create line in this mode for Keep WU Disabled, no Post-Boot Cleanup line)'
 Cmd 'Test-Path SetupComplete.cmd (should be False)' { Test-Path 'C:\Windows\Setup\Scripts\SetupComplete.cmd' }
 
 Section 'Test 4: cleanup script artifacts ABSENT (no Post-Boot Cleanup task means no script either)' 'Expected: both False'
@@ -41,11 +53,11 @@ Cmd 'WindowsStore AutoDownload' { reg query 'HKLM\Software\Policies\Microsoft\Wi
 Section 'Test 6: Edge filesystem removal permanent (filesystem path survives without cleanup task; same as P3 Test 3)' 'Expected: False'
 Cmd 'Test-Path msedge.exe' { Test-Path 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe' }
 
-Section 'Test 7: SubscribedContent-FAKE99 plant SURVIVES (negative cleanup test; opposite of P4 Test 7)' 'Expected: STILL 0x1 after 30s (no Post-Boot Cleanup task to zero it)'
-Cmd 'Plant fabricated value' { reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' /v 'SubscribedContent-FAKE99Enabled' /t REG_DWORD /d 1 /f }
-Add-Content -LiteralPath $out -Value '> Wait 30 seconds (no task should fire) ...'
-Start-Sleep -Seconds 30
-Cmd 'Re-query (should STILL be 0x1)' { reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager' /v 'SubscribedContent-FAKE99Enabled' }
+Section 'Test 7: no Post-Boot Cleanup task on a -NoPostBootCleanup build' 'Expected: PASS'
+Assert-NoTask '\tiny11options\' 'Post-Boot Cleanup'
+
+Section 'Test 8: telemetry tasks on a build without the cleanup task' 'For the record, no pass or fail: a current Windows image does not hold these tasks yet, Windows adds them after installation, and only the cleanup task would unregister them'
+Cmd 'CEIP and QueueReporting tasks' { Get-ScheduledTask -TaskPath '\Microsoft\Windows\Customer Experience Improvement Program\', '\Microsoft\Windows\Windows Error Reporting\' -ErrorAction SilentlyContinue | Format-Table -AutoSize TaskPath, TaskName, State }
 
 Write-Host ''
 Write-Host "Done. Output written to $out"

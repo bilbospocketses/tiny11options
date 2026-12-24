@@ -25,7 +25,7 @@ Cmd 'Get-ScheduledTask tiny11options' { Get-ScheduledTask -TaskPath '\tiny11opti
 Section 'Test 2: Windows Update service disabled' 'Expected: Status=Stopped, StartType=Disabled'
 Cmd 'Get-Service wuauserv' { Get-Service wuauserv | Format-List Name, Status, StartType }
 
-Section 'Test 3: SetupComplete.cmd self-deleted after first-boot task registration' 'Expected: False (self-delete via `del /F /Q "%~f0"` in PostBoot.psm1:488 fires after task registration; presence of both tasks per Test 1 proves SetupComplete.cmd ran successfully before deleting itself)'
+Section 'Test 3: SetupComplete.cmd self-deleted after first-boot task registration' 'Expected: False (self-delete via `del /F /Q "%~f0"` at the end of New-Tiny11CorePostBootCleanupScript, src/Tiny11.Core.psm1, fires after task registration; presence of both tasks per Test 1 proves SetupComplete.cmd ran successfully before deleting itself)'
 Cmd 'Test-Path SetupComplete.cmd (should be False)' { Test-Path 'C:\Windows\Setup\Scripts\SetupComplete.cmd' }
 
 Section 'Test 4: 4 catalog entries present (offline registry writes)' 'Expected: first 3 = 0x0, AutoDownload = 0x2'

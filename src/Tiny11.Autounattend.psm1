@@ -4,15 +4,21 @@ $EmbeddedTemplate = @'
 <?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend">
     <settings pass="oobeSystem">
-        <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Shell-Setup" processorArchitecture="{{PROCESSOR_ARCHITECTURE}}" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+        <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Shell-Setup" processorArchitecture="{{ARCH}}" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+            <ConfigureChatAutoInstall>{{CONFIGURE_CHAT_AUTO_INSTALL}}</ConfigureChatAutoInstall>
             <OOBE>
                 <HideOnlineAccountScreens>{{HIDE_ONLINE_ACCOUNT_SCREENS}}</HideOnlineAccountScreens>
             </OOBE>
-            <ConfigureChatAutoInstall>{{CONFIGURE_CHAT_AUTO_INSTALL}}</ConfigureChatAutoInstall>
+            <FirstLogonCommands>
+                <SynchronousCommand wcm:action="add">
+                    <Order>1</Order>
+                    <CommandLine>cmd.exe /d /c findstr /l /c:"[tiny11options]" "%SystemRoot%\Setup\Scripts\SetupComplete.cmd" &gt;nul 2&gt;&amp;1 &amp;&amp; call "%SystemRoot%\Setup\Scripts\SetupComplete.cmd"</CommandLine>
+                </SynchronousCommand>
+            </FirstLogonCommands>
         </component>
     </settings>
     <settings pass="windowsPE">
-        <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Setup" processorArchitecture="{{PROCESSOR_ARCHITECTURE}}" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+        <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Setup" processorArchitecture="{{ARCH}}" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
             <DynamicUpdate>
                 <WillShowUI>OnError</WillShowUI>
             </DynamicUpdate>
@@ -58,7 +64,7 @@ function Get-Tiny11AutounattendBindings {
     param(
         [Parameter(Mandatory)][hashtable]$ResolvedSelections,
         [Parameter(Mandatory)][int]$ImageIndex,
-        # Setup skips every component whose architecture is not its own.
+        # The architecture of the image being built. Setup skips every component written for another one.
         [ValidateSet('amd64', 'arm64')][string]$Architecture = 'amd64'
     )
     function State($id) { if ($ResolvedSelections.ContainsKey($id)) { $ResolvedSelections[$id].EffectiveState } else { 'apply' } }
@@ -70,7 +76,7 @@ function Get-Tiny11AutounattendBindings {
         CONFIGURE_CHAT_AUTO_INSTALL = $chatAuto
         COMPACT_INSTALL             = $compact
         IMAGE_INDEX                 = "$ImageIndex"
-        PROCESSOR_ARCHITECTURE      = $Architecture
+        ARCH                        = $Architecture
     }
 }
 

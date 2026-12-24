@@ -16,7 +16,10 @@ process = the pin always holds. -NonInteractive is load-bearing: a mocked comman
 incomplete parameter set prompts for the missing mandatory value during binding, which
 blocks forever in an interactive host but fails immediately here.
 
-Exit code: 0 when every test passed and at least one ran, 1 otherwise, set with
+Exit code: 0 when every test passed and at least one ran, 1 otherwise. A skipped or
+inconclusive test, or one that did not run, checked nothing, so it counts as a failure; only a
+-Tag/-ExcludeTag filter may leave tests out. On a machine without administrator rights, run with
+-ExcludeTag Synthetic: those tests mount a WIM. The exit code is set with
 [System.Environment]::Exit. v1.0.10: a script-level `exit` does NOT propagate through
 `pwsh -NoProfile -File` (the form CI uses); v1.0.9 shipped with 14 hidden Pester failures
 because of exactly that. Environment.Exit terminates the process with the given code
@@ -27,7 +30,7 @@ a parameter so CI can read it and so `-PesterVersion` can trial a newer engine.
 
 .EXAMPLE
 pwsh -NoProfile -File tests/Run-Tests.ps1                    # whole suite
-pwsh -NoProfile -File tests/Run-Tests.ps1 -ExcludeTag Online # skip the Online-tagged tests
+pwsh -NoProfile -File tests/Run-Tests.ps1 -ExcludeTag Synthetic # without administrator rights
 pwsh -NoProfile -File tests/Run-Tests.ps1 -PesterVersion 6.2.0
 #>
 [CmdletBinding()]
@@ -68,7 +71,10 @@ if ($null -eq $result) {
     [System.Environment]::Exit(1)
 }
 Write-Output ("Pester {0}: {1} passed, {2} failed, {3} skipped, {4} total" -f $loaded, $result.PassedCount, $result.FailedCount, $result.SkippedCount, $result.TotalCount)
+$notPassed = @($result.Tests | Where-Object { $_.Result -ne 'Passed' })
+if ($Tag -or $ExcludeTag) { $notPassed = @($notPassed | Where-Object { $_.Result -eq 'Failed' }) }
+$notPassed | ForEach-Object { Write-Output "NOT PASSED ($($_.Result)): $($_.ExpandedPath)" }
 # PassedCount, not TotalCount: with a filter that matches nothing Pester still reports every
 # discovered test in TotalCount and calls the run 'Passed', so a typo'd -Tag would exit 0.
-$code = if ($result.Result -ne 'Passed' -or $result.FailedCount -gt 0 -or $result.PassedCount -eq 0) { 1 } else { 0 }
+$code = if ($result.Result -ne 'Passed' -or $notPassed.Count -gt 0 -or $result.PassedCount -eq 0) { 1 } else { 0 }
 [System.Environment]::Exit($code)

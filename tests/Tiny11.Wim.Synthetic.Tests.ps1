@@ -1,8 +1,8 @@
 # Synthetic-WIM harness for the WIM-commit mechanics (integrity gate + -Save retry).
 # Tag 'Synthetic' (implies RequiresAdmin + Slow): New-WindowsImage / Mount-WindowsImage
 # require elevation, and capture+mount+save take real seconds. The BeforeDiscovery guard
-# skips the whole file on a non-elevated host so local non-admin runs stay green; CI
-# (admin runner) executes it for real.
+# skips the whole file on a non-elevated host, and Run-Tests.ps1 counts a skipped test as a
+# failure: run it there with -ExcludeTag Synthetic. CI (admin runner) executes it for real.
 #
 # Scope note: a synthetic WIM is content-agnostic -- it validates the WIM CONTAINER
 # mechanics (mount/save/readability/retry), NOT the real apply handlers (registry/
@@ -48,21 +48,16 @@ Describe 'Tiny11.Wim synthetic-WIM harness' -Tag 'Synthetic' -Skip:(-not $script
         { Assert-Tiny11WimIntegrity -ImagePath $script:wim -Index 1 } | Should -Not -Throw
     }
 
-    It 'best-effort: a corrupted WIM is detected by the integrity gate' {
-        # Copy + corrupt the middle bytes, then assert the gate throws. Best-effort:
-        # if Get-WindowsImage does not flag this corruption (the readability gate is
-        # weaker than a full per-resource hash scan -- see spec section 5.1), mark
-        # Inconclusive rather than fail CI.
+    It 'a corrupted WIM is detected by the integrity gate' {
+        # Copy, then damage everything after the 208-byte header: the file data, the lookup table
+        # and the XML that lists the images. Damage to the middle of the file only, as this test
+        # once did, can fall in file data, which the readability gate does not read (see spec
+        # section 5.1); the test then checked nothing and ended inconclusive.
         $corrupt = Join-Path $script:work 'corrupt.wim'
         Copy-Item $script:wim $corrupt -Force
         $bytes = [System.IO.File]::ReadAllBytes($corrupt)
-        for ($i = [int]($bytes.Length * 0.4); $i -lt [int]($bytes.Length * 0.6); $i++) { $bytes[$i] = $bytes[$i] -bxor 0xFF }
+        for ($i = 208; $i -lt $bytes.Length; $i++) { $bytes[$i] = $bytes[$i] -bxor 0xFF }
         [System.IO.File]::WriteAllBytes($corrupt, $bytes)
-        try {
-            Assert-Tiny11WimIntegrity -ImagePath $corrupt -Index 1
-            Set-ItResult -Inconclusive -Because 'Get-WindowsImage did not flag the injected corruption; the readability gate is weaker than a full-resource scan (spec section 5.1). The dism /Export-Image /CheckIntegrity pass on the normal build path is the deep verify.'
-        } catch {
-            $_.Exception.Message | Should -BeLike '*failed its post-save integrity check*'
-        }
+        { Assert-Tiny11WimIntegrity -ImagePath $corrupt -Index 1 } | Should -Throw '*failed its post-save integrity check*'
     }
 }

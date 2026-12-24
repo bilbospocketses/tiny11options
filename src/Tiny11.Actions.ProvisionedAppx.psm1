@@ -64,7 +64,7 @@ function Get-Tiny11ProvisionedAppxOnlineCommand {
     ,([pscustomobject]@{
         Kind        = 'Remove-AppxByPackagePrefix'
         Args        = [ordered]@{ Prefix = $Action.packagePrefix }
-        Description = "Remove provisioned + installed appx matching '$($Action.packagePrefix)*'"
+        Description = "Remove provisioned + installed appx '$($Action.packagePrefix)'"
     })
 }
 
