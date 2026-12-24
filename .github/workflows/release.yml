@@ -4,24 +4,21 @@ name: release
 # Builds + tests + Velopack-packs + optionally signs + creates a GitHub Release
 # with the per-version CHANGELOG.md entries as the body.
 #
-# Trusted Signing is OPTIONAL and gated on secret presence. When the 5 signing
-# secrets documented in launcher/README.md ("Trusted Signing -- one-time setup"
-# section) are present, both the launcher exe and the Velopack artifacts are
-# signed before release. When the secrets are absent (e.g. v1.0.0 -- signing
-# infrastructure deferred to v1.0.2), the sign steps are skipped via an `if:`
-# guard and the release ships unsigned. SmartScreen will warn on first install
-# in the unsigned case; click-through is the documented v1.0.0 UX.
+# The tag must be v<Version> of launcher/tiny11options.Launcher.csproj, on a commit of main. A tag
+# with a suffix (v1.0.32-smoketest) runs everything and ends in a DRAFT PRERELEASE, which no client
+# sees: use one to test the pipeline.
 #
-# vpk (Velopack CLI) is pinned to a specific stable version below so a vpk
-# breaking change between releases can't silently break delta-update plumbing.
+# Trusted Signing is OPTIONAL and gated on secret presence. When the 5 signing secrets documented in
+# launcher/README.md ("Trusted Signing -- one-time setup" section) are present, vpk signs the
+# launcher, Update.exe and Setup.exe while it packs. When they are absent, the sign-in step is
+# skipped via an `if:` guard and the release ships unsigned; SmartScreen warns on first install.
+#
+# vpk (Velopack CLI) is installed at the version of the Velopack library the launcher references.
 
 on:
   push:
     tags:
       - 'v*'
-
-env:
-  VPK_VERSION: 1.2.0
 
 jobs:
   build-sign-release:
@@ -32,6 +29,9 @@ jobs:
     # the redirect notice; pinning here pre-empts it. .NET 10 SDK / WebView2 /
     # vpk all confirmed working on this image as of v1.0.7.
     runs-on: windows-2025-vs2026
+    # The Azure federated credential for signing is tied to this environment's name. Azure cannot
+    # match a tag pattern such as v*. No protection rule is needed; see docs/release-signing-setup.md.
+    environment: release
     permissions:
       id-token: write       # OIDC for Azure Trusted Signing + Sigstore attestation
       contents: write       # gh release create
@@ -53,6 +53,12 @@ jobs:
       # Both deprecation notices were logged on every v1.0.2 -> v1.0.6 release
       # run; this pair-bump retires both.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # the tag check compares the commit with origin/main
+
+      - name: Check that the tag matches the code
+        shell: pwsh
+        run: ./.github/scripts/assert-release-tag.ps1 -Tag $env:GITHUB_REF_NAME
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -72,7 +78,11 @@ jobs:
         run: dotnet restore tiny11options.sln
 
       - name: Test (xUnit)
-        run: dotnet test launcher/Tests/tiny11options.Launcher.Tests.csproj -c Release --no-restore --logger "trx"
+        run: dotnet test launcher/Tests/tiny11options.Launcher.Tests.csproj -c Release --no-restore --logger "trx;LogFileName=test-results.trx"
+
+      - name: Check that no xUnit test was skipped
+        shell: pwsh
+        run: ./.github/scripts/assert-trx-all-passed.ps1 -Path launcher/Tests/TestResults/test-results.trx
 
       - name: Test (Pester)
         shell: pwsh
@@ -94,81 +104,102 @@ jobs:
             -p:PublishSingleFile=true -p:SelfContained=true -p:IncludeAllContentForSelfExtract=true `
             -o dist/raw/
 
-      - name: Sign tiny11options.exe via Trusted Signing
-        # Skipped when signing secrets aren't configured. v1.0.0 -> v1.0.7 all
-        # ship unsigned; signing is scheduled for v1.0.8 (split off from this
-        # cycle so the Node24/runner June-2026 hard deadlines could land
-        # standalone). Presence-check on AZURE_TENANT_ID is sufficient because
-        # all 5 signing secrets are wired together.
-        if: env.AZURE_TENANT_ID != ''
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
-        with:
-          azure-tenant-id: ${{ env.AZURE_TENANT_ID }}
-          azure-client-id: ${{ env.AZURE_CLIENT_ID }}
-          endpoint: ${{ env.TRUSTED_SIGNING_ENDPOINT }}
-          trusted-signing-account-name: ${{ env.TRUSTED_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ env.TRUSTED_SIGNING_CERT_PROFILE }}
-          files-folder: dist/raw
-          files-folder-filter: exe,dll
-          file-digest: SHA256
-
-      - name: Install vpk (Velopack CLI, pinned)
+      - name: Install vpk (Velopack CLI)
         shell: pwsh
-        run: dotnet tool install -g vpk --version ${{ env.VPK_VERSION }}
+        run: |
+          $version = ./.github/scripts/get-velopack-version.ps1
+          Write-Host "vpk $version, the version of the launcher's Velopack library"
+          dotnet tool install -g vpk --version $version
 
       - name: Extract release notes from CHANGELOG.md
         id: notes
         shell: pwsh
         run: |
           # Pull lines under "## [<version>] - <date>" up to the next "## [" line.
-          $version = "${{ github.ref_name }}".TrimStart('v')
+          # A tag with a suffix is a test release and has no section of its own.
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
           $changelog = Get-Content CHANGELOG.md -Raw
           # Match: "## [version]" header, capture everything until the next "## [" or EOF.
           $pattern = "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.+?)(?=^## \[|\z)"
           $match = [regex]::Match($changelog, $pattern)
-          if (-not $match.Success) {
+          if ($match.Success) {
+            $notes = $match.Groups[1].Value.Trim()
+          } elseif ($version -match '-') {
+            $notes = "Test build $version. Do not install."
+          } else {
             Write-Error "No CHANGELOG.md section found for version $version. Expected a '## [$version] - YYYY-MM-DD' header."
             exit 1
           }
-          $notes = $match.Groups[1].Value.Trim()
           # Write to a temp file the next step can reference.
           $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           Set-Content -Path $notesPath -Value $notes -Encoding utf8
           "notes-path=$notesPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Release notes extracted to $notesPath ($(($notes -split "`n").Count) lines)"
 
-      - name: Velopack pack
+      - name: Sign in to Azure for Trusted Signing
+        # Skipped while the signing secrets aren't configured. Checking AZURE_TENANT_ID is enough:
+        # all 5 secrets are added together. vpk signs with the Azure CLI's sign-in, which lasts
+        # longer than the pack; GitHub's own token expires within minutes.
+        if: env.AZURE_TENANT_ID != ''
         shell: pwsh
         run: |
-          $version = "${{ github.ref_name }}".TrimStart('v')
-          vpk pack `
-            --packId tiny11options `
-            --packVersion $version `
-            --packDir dist/raw `
-            --mainExe tiny11options.exe `
-            --releaseNotes "${{ steps.notes.outputs.notes-path }}" `
-            --outputDir dist/releases
+          $tokenFile = Join-Path $env:RUNNER_TEMP 'oidc-token'
+          $uri = "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange"
+          $answer = Invoke-RestMethod -Uri $uri -Headers @{ Authorization = "bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" }
+          Write-Host "::add-mask::$($answer.value)"
+          Set-Content -LiteralPath $tokenFile -Value $answer.value -NoNewline
+          try {
+            # "@<file>" makes the Azure CLI read the token from the file, so it is on no command line.
+            az login --service-principal --username $env:AZURE_CLIENT_ID --tenant $env:AZURE_TENANT_ID `
+              --federated-token "@$tokenFile" --allow-no-subscriptions --output none
+            if ($LASTEXITCODE -ne 0) { throw "az login failed (exit $LASTEXITCODE)" }
+          } finally {
+            Remove-Item -LiteralPath $tokenFile -Force
+          }
+          $metadata = Join-Path $env:RUNNER_TEMP 'signing-metadata.json'
+          [ordered]@{
+            Endpoint               = $env:TRUSTED_SIGNING_ENDPOINT
+            CodeSigningAccountName = $env:TRUSTED_SIGNING_ACCOUNT
+            CertificateProfileName = $env:TRUSTED_SIGNING_CERT_PROFILE
+            # GitHub's runners are Azure machines: without this, their own identity can be tried first.
+            ExcludeCredentials     = @('ManagedIdentityCredential')
+          } | ConvertTo-Json | Set-Content -LiteralPath $metadata -Encoding utf8
+          "SIGNING_METADATA=$metadata" | Out-File -FilePath $env:GITHUB_ENV -Append
 
-      - name: Sign Velopack artifacts via Trusted Signing
-        # Skipped when signing secrets aren't configured (see note on the
-        # earlier Sign step above).
+      - name: Velopack pack
+        # vpk signs before it writes the sizes and hashes in releases.win.json. Nothing may change a
+        # package after this step: the client compares it with that file and refuses the update.
+        shell: pwsh
+        run: |
+          $packArgs = @(
+            'pack'
+            '--packId', 'tiny11options'
+            '--packVersion', $env:GITHUB_REF_NAME.TrimStart('v')
+            '--packDir', 'dist/raw'
+            '--mainExe', 'tiny11options.exe'
+            '--releaseNotes', '${{ steps.notes.outputs.notes-path }}'
+            '--outputDir', 'dist/releases'
+          )
+          if ($env:SIGNING_METADATA) { $packArgs += '--azureTrustedSignFile', $env:SIGNING_METADATA }
+          vpk @packArgs
+
+      - name: Check the Trusted Signing signatures
         if: env.AZURE_TENANT_ID != ''
-        uses: azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0
-        with:
-          azure-tenant-id: ${{ env.AZURE_TENANT_ID }}
-          azure-client-id: ${{ env.AZURE_CLIENT_ID }}
-          endpoint: ${{ env.TRUSTED_SIGNING_ENDPOINT }}
-          trusted-signing-account-name: ${{ env.TRUSTED_SIGNING_ACCOUNT }}
-          certificate-profile-name: ${{ env.TRUSTED_SIGNING_CERT_PROFILE }}
-          files-folder: dist/releases
-          files-folder-filter: exe,nupkg
-          file-digest: SHA256
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem dist/releases/*Setup.exe) + @(Get-Item dist/raw/tiny11options.exe)
+          $bad = $files | Get-AuthenticodeSignature | Where-Object Status -ne 'Valid'
+          if ($bad) { throw "Not signed: $(($bad | ForEach-Object { "$($_.Path) ($($_.Status))" }) -join ', ')" }
+
+      - name: Check the release assets
+        shell: pwsh
+        run: ./.github/scripts/assert-release-assets.ps1 -Path dist/releases
 
       - name: Attest release artifacts (Sigstore build provenance)
         # Generates Sigstore-backed build-provenance attestations for the 4
         # release assets. Public verifiability via:
         #   gh attestation verify <asset> --repo bilbospocketses/tiny11options
-        # Runs AFTER signing so the signed bytes are what get attested.
+        # Runs after the pack, which also signs, so the signed bytes are what get attested.
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
@@ -195,7 +226,11 @@ jobs:
           # missing the entry until v1.0.4), so v1.0.2 clients never saw any
           # auto-update offer despite v1.0.3 being live. Adding releases.*.json
           # to the upload glob is the load-bearing fix; the rest is unchanged.
-          gh release create "${{ github.ref_name }}" `
-            (Get-ChildItem dist/releases/*.nupkg, dist/releases/*Setup.exe, dist/releases/RELEASES, dist/releases/releases.*.json | ForEach-Object FullName) `
-            --notes-file "${{ steps.notes.outputs.notes-path }}" `
-            --target main
+          #
+          # A tag with a suffix is a test: a draft is visible to maintainers only, and the updater
+          # skips prereleases even if someone publishes it by mistake.
+          $releaseArgs = @('release', 'create', $env:GITHUB_REF_NAME)
+          $releaseArgs += Get-ChildItem dist/releases/*.nupkg, dist/releases/*Setup.exe, dist/releases/RELEASES, dist/releases/releases.*.json | ForEach-Object FullName
+          $releaseArgs += '--notes-file', '${{ steps.notes.outputs.notes-path }}', '--verify-tag'
+          if ($env:GITHUB_REF_NAME -match '-') { $releaseArgs += '--draft', '--prerelease' }
+          gh @releaseArgs
