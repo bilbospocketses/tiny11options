@@ -111,8 +111,7 @@ const state = {
     // v1.0.9: tracks whether outputPath is still the auto-derived value
     // (<scratchDir>\tiny11.iso or tiny11core.iso) vs a user-customized one.
     // autofillOutputPath + syncOutputFilenameToMode only write to outputPath
-    // when this is true. User input or Browse-result flips it false; profile
-    // load also flips false (profile values are explicit user choices).
+    // when this is true. User input or Browse-result flips it false.
     outputPathIsAuto: true,
     unmountSource: true,
     fastBuild: true,
@@ -916,9 +915,10 @@ function renderBuildStep() {
     );
 }
 
-function buildSelectionsIfEmpty() {
-    if (Object.keys(state.selections).length > 0) return;
-    state.catalog.items.forEach(it => state.selections[it.id] = it.default);
+// state.selections names every catalog item from boot on: the build applies the default of an item it does not find there,
+// so the page must never show or send an incomplete list.
+function resetSelections() {
+    state.selections = Object.fromEntries(state.catalog.items.map(it => [it.id, it.default]));
 }
 
 function reconcile() {
@@ -986,7 +986,6 @@ function countsByCategory(resolved) {
 }
 
 function renderCustomizeStep() {
-    buildSelectionsIfEmpty();
     const resolved = reconcile();
     if (state.drilledCategory) return renderDrillin(state.drilledCategory, resolved);
 
@@ -1036,7 +1035,7 @@ function renderCustomizeStep() {
                 ps({ type: 'browse-save-file', payload: { context: 'profile-save', title: 'Save profile as...', filter: 'JSON|*.json', defaultName: 'profile.json' } });
             } }, 'Save profile...'),
             el('button', { onclick: () => ps({ type: 'browse-file', payload: { context: 'profile-load', title: 'Load profile...', filter: 'JSON|*.json|All files|*.*' } }) }, 'Load profile...'),
-            el('button', { onclick: () => { state.selections = {}; renderStep(); } }, 'Reset to defaults')
+            el('button', { onclick: () => { resetSelections(); renderStep(); } }, 'Reset to defaults')
         ),
         el('div', { class: 'card-grid' }, cards)
     );
@@ -1107,7 +1106,7 @@ function renderSearchResults(term, resolved) {
                     ps({ type: 'browse-save-file', payload: { context: 'profile-save', title: 'Save profile as...', filter: 'JSON|*.json', defaultName: 'profile.json' } });
                 } }, 'Save profile...'),
                 el('button', { onclick: () => ps({ type: 'browse-file', payload: { context: 'profile-load', title: 'Load profile...', filter: 'JSON|*.json|All files|*.*' } }) }, 'Load profile...'),
-                el('button', { onclick: () => { state.selections = {}; renderStep(); } }, 'Reset to defaults')
+                el('button', { onclick: () => { resetSelections(); renderStep(); } }, 'Reset to defaults')
             )
         ),
         matchingItems.length === 0
@@ -1445,16 +1444,13 @@ onPs(msg => {
             ps({ type: 'load-profile', payload: { path: p.path } });
         }
     } else if (msg.type === 'profile-loaded') {
-        state.selections = {};
+        resetSelections();
         for (const [k, v] of Object.entries(p.selections || {})) state.selections[k] = v;
         // v1.0.8 audit WARNING ui B5: reset drill + search so the loaded
         // profile shows the category overview, not a stale drilled-in/search
         // view from before the load.
         state.search = '';
         state.drilledCategory = null;
-        // v1.0.9: profile values for paths are explicit user choices —
-        // future mode/scratch changes must NOT overwrite them.
-        state.outputPathIsAuto = false;
         renderStep();
     }
 });
@@ -1594,6 +1590,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // outputPath via the existing helper so the required-field gate is satisfied
     // out of the box.
     autofillOutputPath();
+    resetSelections();
 
     // Wire update-badge click. Defensive: if the badge element is missing
     // (HTML refactor), skip badge wiring but still continue with renderStep

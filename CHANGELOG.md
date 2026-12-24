@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The first click after editing a path counts.** Leaving the field redrew the page between pressing and releasing the mouse, which lost the click. Keyboard focus also stays on the control you used instead of jumping to the top of the page.
 - **A second ISO no longer keeps the first one's edition.** After browsing to another ISO, the old edition stayed selected and Next stayed enabled, also when the new ISO was rejected, so a build could pair the new ISO with the wrong edition number. Choosing a source now clears the editions, and Next waits until that source has been checked without an error.
 - **Clearing the Source field says "Source is required."** instead of showing a check that never ends. An error for an ISO you have already replaced is no longer shown against the new one, and restoring the default scratch path no longer leaves Next disabled while an earlier path is still being checked.
+- **Step 3 no longer says "0 items" when every item will be removed.** Going from Step 1 straight to "3. Build", or choosing "Reset to defaults", showed that nothing would be removed, but the build then applied the catalog defaults, which remove everything. The page now holds and sends the defaults from the start.
+- **Loading a profile no longer freezes the output path.** A profile holds only the item choices, so the automatic output path keeps following Core mode and the scratch directory.
 
 ### Added
 
