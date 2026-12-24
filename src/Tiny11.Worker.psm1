@@ -75,7 +75,8 @@ function Invoke-Tiny11BuildPipeline {
         CheckCancel
 
         & $progress @{ phase='copy'; step='Copying ISO contents (robocopy /MT:8)'; percent=5 }
-        $copy = Invoke-Tiny11HostTool -Name 'robocopy.exe' -Arguments @($sourceRoot.TrimEnd('\'), $tinyDir, '/MIR', '/MT:8', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/NS', '/NC')
+        # /R /W: by default robocopy retries an unreadable file a million times, 30 seconds apart.
+        $copy = Invoke-Tiny11HostTool -Name 'robocopy.exe' -Arguments @($sourceRoot.TrimEnd('\'), $tinyDir, '/MIR', '/MT:8', '/R:2', '/W:5', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/NS', '/NC')
         if ($copy.ExitCode -ge 8) { throw "robocopy failed (exit $($copy.ExitCode)) copying $sourceRoot to ${tinyDir}: $(($copy.Output | Where-Object { $_.Trim() }) -join ' ')" }
         CheckCancel
 
@@ -110,9 +111,10 @@ function Invoke-Tiny11BuildPipeline {
         $installPipelineSucceeded = $false
         try {
             & $progress @{ phase='autounattend-render'; step='Rendering autounattend.xml'; percent=18 }
-            $tplLocal = Join-Path (Split-Path $Catalog.Path) '..\autounattend.template.xml' | Resolve-Path | Select-Object -ExpandProperty Path
-            $tplResult = Get-Tiny11AutounattendTemplate -LocalPath $tplLocal
-            $bindings = Get-Tiny11AutounattendBindings -ResolvedSelections $ResolvedSelections -ImageIndex $shippedIndex
+            # Beside the catalog folder. When the file is missing, the module's own copy is used.
+            $tplResult = Get-Tiny11AutounattendTemplate -LocalPath (Join-Path (Split-Path (Split-Path $Catalog.Path)) 'autounattend.template.xml')
+            $architecture = Get-Tiny11WimArchitecture -ImagePath "$tinyDir\sources\install.wim" -Index $wimIndex
+            $bindings = Get-Tiny11AutounattendBindings -ResolvedSelections $ResolvedSelections -ImageIndex $shippedIndex -Architecture $architecture
             $renderedAutounattend = Render-Tiny11Autounattend -Template $tplResult.Content -Bindings $bindings
 
             & $progress @{ phase='autounattend-sysprep'; step='Injecting autounattend.xml into install.wim Sysprep'; percent=19 }
@@ -125,7 +127,7 @@ function Invoke-Tiny11BuildPipeline {
             & $progress @{ phase='hives'; step='Loading offline registry hives'; percent=20 }
             try {
                 Mount-Tiny11AllHives -ScratchDir $scratchImg
-                Invoke-Tiny11ApplyActions -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $scratchImg -ProgressCallback $ProgressCallback
+                Invoke-Tiny11ApplyActions -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $scratchImg -ProgressCallback $ProgressCallback -PercentFrom 20 -PercentTo 70
                 CheckCancel
             } finally {
                 & $progress @{ phase='hives-unload'; step='Unloading hives'; percent=70 }
@@ -226,9 +228,10 @@ function Invoke-Tiny11BuildPipeline {
     } finally {
         # Nothing in here may throw: it would replace the error that ended the build, and skip
         # the steps after it.
-        if ($mountResult -and $mountResult.MountedByUs -and $UnmountSource) {
+        # The user's own choice, so it also covers an ISO they had mounted before the build.
+        if ($UnmountSource -and $mountResult -and $mountResult.IsoPath) {
             & $progress @{ phase='unmount-source'; step='Unmounting source ISO'; percent=99 }
-            try { Dismount-Tiny11Source -IsoPath $mountResult.IsoPath -MountedByUs:$mountResult.MountedByUs -ForceUnmount:$UnmountSource }
+            try { Dismount-Tiny11Source -IsoPath $mountResult.IsoPath -MountedByUs:$mountResult.MountedByUs -ForceUnmount:$true }
             catch { Write-Warning "The source ISO could not be unmounted: $($_.Exception.Message)" }
         }
         $kept = @()
@@ -319,8 +322,11 @@ function Invoke-Tiny11Oscdimg {
     if (-not $OscdimgPath -or -not (Test-Path -LiteralPath $OscdimgPath)) {
         throw 'oscdimg.exe could not be resolved (ADK not installed and download failed). Cannot create ISO.'
     }
+    # An arm64 source can come without the BIOS boot file; arm64 PCs start by UEFI only.
+    $uefi = "pEF,e,b$SourceDir\efi\microsoft\boot\efisys.bin"
+    $bootData = if (Test-Path -LiteralPath "$SourceDir\boot\etfsboot.com") { "-bootdata:2#p0,e,b$SourceDir\boot\etfsboot.com#$uefi" } else { "-bootdata:1#$uefi" }
     $ErrorActionPreference = 'Continue'     # its text goes to stderr; see Invoke-Tiny11HostTool
-    $output = & $OscdimgPath '-m' '-o' '-u2' '-udfver102' "-bootdata:2#p0,e,b$SourceDir\boot\etfsboot.com#pEF,e,b$SourceDir\efi\microsoft\boot\efisys.bin" $SourceDir $OutputPath 2>&1
+    $output = & $OscdimgPath '-m' '-o' '-u2' '-udfver102' $bootData $SourceDir $OutputPath 2>&1
     if ($LASTEXITCODE -ne 0) { throw "oscdimg failed (exit $LASTEXITCODE). ISO not created at $OutputPath. $((@($output) | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 5) -join ' ')" }
     if (-not (Test-Path -LiteralPath $OutputPath)) { throw "oscdimg reported success but there is no ISO at $OutputPath." }
 }

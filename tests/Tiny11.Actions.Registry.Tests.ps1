@@ -43,7 +43,9 @@ Describe "Invoke-RegistryAction" {
         # embedded " characters when invoking reg.exe via the splat operator.
         # Without pre-escaping, '{"pinnedList": [{}]}' lands as '{pinnedList: [{}]}'
         # in the registry. Verified empirically against the offline SOFTWARE hive
-        # of a fresh build before this fix.
+        # of a fresh build before this fix. This suite runs on pwsh 7, so the old
+        # behavior is switched on here; the next test has the new one.
+        Mock -CommandName 'Test-Tiny11LegacyQuoting' -MockWith { $true } -ModuleName 'Tiny11.Hives'
         $action = @{
             type='registry'; op='set'; hive='SOFTWARE'
             key='Microsoft\PolicyManager\current\device\Start'
@@ -56,6 +58,23 @@ Describe "Invoke-RegistryAction" {
             $dIndex = [Array]::IndexOf($RegArgs, '/d')
             $dIndex -ge 0 -and $RegArgs[$dIndex + 1] -eq '{\"pinnedList\": [{}]}'
         }
+    }
+    It "leaves the quotes to PowerShell when it escapes them itself (pwsh 7.3 and later)" {
+        # Escaped twice, the image would get {\"pinnedList\": [{}]}, which is not valid JSON.
+        Mock -CommandName 'Test-Tiny11LegacyQuoting' -MockWith { $false } -ModuleName 'Tiny11.Hives'
+        Invoke-RegistryAction -Action @{ type='registry'; op='set'; hive='SOFTWARE'; key='K'; name='N'; valueType='REG_SZ'; value='{"pinnedList": [{}]}' } -ScratchDir 'C:\s'
+        Should -Invoke -CommandName 'Invoke-RegCommand' -ModuleName 'Tiny11.Actions.Registry' -Times 1 -Exactly -ParameterFilter {
+            $RegArgs[[Array]::IndexOf($RegArgs, '/d') + 1] -eq '{"pinnedList": [{}]}'
+        }
+    }
+    It "a quoted value reaches a native program unchanged from the PowerShell that runs this" {
+        # The real thing, end to end: this PowerShell, its real rule, and a real child process.
+        $pwsh = (Get-Process -Id $PID).Path
+        $child = Join-Path $TestDrive 'echo-arg.ps1'
+        Set-Content -LiteralPath $child -Value 'param($v) [Console]::Out.Write($v)'
+        $value = '{"pinnedList": [{}]}'
+        $data = InModuleScope 'Tiny11.Hives' -Parameters @{ v = $value } { param($v) ConvertTo-Tiny11RegData -Value $v }
+        & $pwsh -NoProfile -File $child $data | Should -BeExactly $value
     }
     It "leaves quote-free values unchanged (no spurious escaping)" {
         $action = @{

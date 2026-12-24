@@ -154,6 +154,22 @@ function Invoke-Tiny11WimDismountSave {
     throw "Dismount-WindowsImage -Save failed for '$MountPath' after $Attempts attempt(s): $($lastError.Exception.Message)"
 }
 
+function Get-Tiny11WimArchitecture {
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory)][string]$ImagePath,
+        [Parameter(Mandatory)][int]$Index
+    )
+    # 'amd64' or 'arm64', the names answer files and WinSxS use. DISM reports a number (9 or
+    # 12) or a name, by version.
+    $value = "$((Get-WindowsImage -ImagePath $ImagePath -Index $Index -ErrorAction Stop).Architecture)"
+    if ($value -in '9', 'x64', 'amd64') { return 'amd64' }
+    if ($value -in '12', 'arm64') { return 'arm64' }
+    Write-Warning "DISM reports the architecture '$value' for '$ImagePath', which is neither x64 nor arm64. The answer file is written for x64."
+    'amd64'
+}
+
 function Dismount-Tiny11WimMount {
     [CmdletBinding()]
     param(
@@ -208,4 +224,4 @@ function Convert-Tiny11InstallEsd {
     return 1
 }
 
-Export-ModuleMember -Function Get-Tiny11WorkDirMarker, Assert-Tiny11WorkDir, Test-Tiny11ImageMounted, Remove-Tiny11WorkDir, Initialize-Tiny11WorkDir, Dismount-Tiny11WimMount, Assert-Tiny11WimIntegrity, Invoke-Tiny11WimDismountSave, Convert-Tiny11InstallEsd
+Export-ModuleMember -Function Get-Tiny11WorkDirMarker, Assert-Tiny11WorkDir, Test-Tiny11ImageMounted, Remove-Tiny11WorkDir, Initialize-Tiny11WorkDir, Get-Tiny11WimArchitecture, Dismount-Tiny11WimMount, Assert-Tiny11WimIntegrity, Invoke-Tiny11WimDismountSave, Convert-Tiny11InstallEsd

@@ -4,17 +4,15 @@ $EmbeddedTemplate = @'
 <?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend">
     <settings pass="oobeSystem">
-        <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+        <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Shell-Setup" processorArchitecture="{{PROCESSOR_ARCHITECTURE}}" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
             <OOBE>
                 <HideOnlineAccountScreens>{{HIDE_ONLINE_ACCOUNT_SCREENS}}</HideOnlineAccountScreens>
             </OOBE>
+            <ConfigureChatAutoInstall>{{CONFIGURE_CHAT_AUTO_INSTALL}}</ConfigureChatAutoInstall>
         </component>
     </settings>
-    <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-        <ConfigureChatAutoInstall>{{CONFIGURE_CHAT_AUTO_INSTALL}}</ConfigureChatAutoInstall>
-    </component>
     <settings pass="windowsPE">
-        <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+        <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Setup" processorArchitecture="{{PROCESSOR_ARCHITECTURE}}" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
             <DynamicUpdate>
                 <WillShowUI>OnError</WillShowUI>
             </DynamicUpdate>
@@ -59,7 +57,9 @@ function Get-Tiny11AutounattendBindings {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][hashtable]$ResolvedSelections,
-        [Parameter(Mandatory)][int]$ImageIndex
+        [Parameter(Mandatory)][int]$ImageIndex,
+        # Setup skips every component whose architecture is not its own.
+        [ValidateSet('amd64', 'arm64')][string]$Architecture = 'amd64'
     )
     function State($id) { if ($ResolvedSelections.ContainsKey($id)) { $ResolvedSelections[$id].EffectiveState } else { 'apply' } }
     $hideOnline = if ((State 'tweak-bypass-nro') -eq 'apply') { 'true' } else { 'false' }
@@ -70,6 +70,7 @@ function Get-Tiny11AutounattendBindings {
         CONFIGURE_CHAT_AUTO_INSTALL = $chatAuto
         COMPACT_INSTALL             = $compact
         IMAGE_INDEX                 = "$ImageIndex"
+        PROCESSOR_ARCHITECTURE      = $Architecture
     }
 }
 
@@ -83,7 +84,7 @@ function Get-Tiny11AutounattendTemplate {
     # fetch -- the template ships with the app and any update rides a normal
     # release. (Dependency policy: bundled + embedded only, no runtime fetch;
     # see project_tiny11options_dependency_policy.md.)
-    if (Test-Path $LocalPath) {
+    if (Test-Path -LiteralPath $LocalPath) {
         $localContent = [System.IO.File]::ReadAllText($LocalPath)
         $localContent = $localContent -replace '(\r?\n)+$', ''
         return [pscustomobject]@{ Source='Local'; Content=$localContent }

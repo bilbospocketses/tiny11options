@@ -72,8 +72,8 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         Mock -ModuleName Tiny11.Worker Invoke-Tiny11Action { if ($script:sim.failApply) { throw 'an action failed' } }
         Mock -ModuleName Tiny11.Worker Install-Tiny11PostBootCleanup { }
         Mock -ModuleName Tiny11.Worker Assert-Tiny11WimIntegrity { }
-        Mock -ModuleName Tiny11.Worker Get-Tiny11AutounattendTemplate { [pscustomobject]@{ Content = '<x/>' } }
-        Mock -ModuleName Tiny11.Worker Get-Tiny11AutounattendBindings { @{} }
+        Mock -ModuleName Tiny11.Worker Get-Tiny11WimArchitecture { 'arm64' }
+        Mock -ModuleName Tiny11.Worker Get-Tiny11AutounattendBindings { $script:sim.architecture = $Architecture; @{} }
         Mock -ModuleName Tiny11.Worker Render-Tiny11Autounattend { '<x/>' }
         Mock -ModuleName Tiny11.Wim Start-Sleep { }
         Mock -ModuleName Tiny11.Wim Get-WindowsImage { if ($script:sim.mounted) { [pscustomobject]@{ Path = $script:mount } } }
@@ -188,6 +188,31 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         Invoke-Sim
         $script:sim.error | Should -BeNullOrEmpty
         $script:tiny | Should -Not -Exist
+    }
+    It 'writes the answer file for the architecture of the image' {
+        Invoke-Sim
+        $script:sim.architecture | Should -Be 'arm64'
+    }
+    It 'builds with the answer file of the module when the bundled one is missing' {
+        $elsewhere = Join-Path $TestDrive 'no-template/catalog'
+        New-Item -ItemType Directory -Force -Path $elsewhere | Out-Null
+        Invoke-Sim -With @{ Catalog = [pscustomobject]@{ Path = (Join-Path $elsewhere 'catalog.json'); Items = $script:catalog.Items } }
+        $script:sim.error | Should -BeNullOrEmpty
+    }
+    It 'gives robocopy a small number of retries, so an unreadable file ends the build' {
+        Invoke-Sim
+        Should -Invoke -ModuleName Tiny11.Worker Invoke-Tiny11HostTool -Times 1 -Exactly -ParameterFilter { $Name -eq 'robocopy.exe' -and $Arguments -contains '/R:2' -and $Arguments -contains '/W:5' }
+    }
+    It 'unmounts an ISO the user had mounted before only when asked to (UnmountSource <Unmount>)' -ForEach @(@{ Unmount = $true }, @{ Unmount = $false }) {
+        Mock -ModuleName Tiny11.Worker Mount-Tiny11Source { [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $false; IsoPath = 'C:\w.iso' } }
+        Invoke-Sim -With @{ UnmountSource = $Unmount }
+        ($script:sim.log -contains 'dismount-source') | Should -Be $Unmount
+    }
+    It 'never moves its progress backwards' {
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11ApplyActions { foreach ($p in $PercentFrom, $PercentTo) { & $ProgressCallback @{ phase = 'apply'; step = 'x'; percent = $p } } }
+        Invoke-Sim -With @{ UnmountSource = $false }
+        $percents = @($script:sim.markers | ForEach-Object { $_.percent })
+        $percents | Should -Be @($percents | Sort-Object)
     }
     It 'stops with robocopy''s own words when the copy fails' {
         Mock -ModuleName Tiny11.Worker Invoke-Tiny11HostTool { [pscustomobject]@{ ExitCode = 16; Output = @('ERROR 112 There is not enough space on the disk.') } }

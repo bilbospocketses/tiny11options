@@ -604,10 +604,7 @@ function Set-CoreRegistryTweak {
     param([Parameter(Mandatory)] $Tweak)
     $fullKey = "HKLM\$($Tweak.Hive)\$($Tweak.Path)"
     if ($Tweak.Op -eq 'add') {
-        # Pre-escape " for reg.exe -- PS 5.1 legacy native-command quoting strips
-        # inner quotes otherwise. Same fix as Tiny11.Actions.Registry.psm1.
-        $regValue = ([string]$Tweak.Value) -replace '"', '\"'
-        Invoke-RegCommand 'add' $fullKey '/v' $Tweak.Name '/t' $Tweak.Type '/d' $regValue '/f' | Out-Null
+        Invoke-RegCommand 'add' $fullKey '/v' $Tweak.Name '/t' $Tweak.Type '/d' (ConvertTo-Tiny11RegData -Value $Tweak.Value) '/f' | Out-Null
         return
     }
     # A delete of something absent is a no-op. Ask first: reg.exe's error text is localized.
@@ -1329,8 +1326,9 @@ function Invoke-Tiny11CoreBuildPipeline {
         & $ProgressCallback @{ phase='preflight'; step='Copying Windows image to scratch'; percent=5 }
         Copy-Item -Path "$($sourceMount.DriveLetter):\*" -Destination $sourceDir -Recurse -Force
     } finally {
-        if ($UnmountSource -and $sourceMount.MountedByUs) {
-            try { Dismount-Tiny11Source -IsoPath $sourceMount.IsoPath -MountedByUs:$sourceMount.MountedByUs -ForceUnmount:$UnmountSource }
+        # The user's own choice, so it also covers an ISO they had mounted before the build.
+        if ($UnmountSource -and $sourceMount.IsoPath) {
+            try { Dismount-Tiny11Source -IsoPath $sourceMount.IsoPath -MountedByUs:$sourceMount.MountedByUs -ForceUnmount:$true }
             catch { Write-CoreWarning "The source ISO could not be unmounted: $($_.Exception.Message)" }
         }
     }
@@ -1517,7 +1515,8 @@ function Invoke-Tiny11CoreBuildPipeline {
                     -Catalog $Catalog `
                     -ResolvedSelections $ResolvedSelections `
                     -ScratchDir $mountDir `
-                    -ProgressCallback $ProgressCallback
+                    -ProgressCallback $ProgressCallback `
+                    -PercentFrom 80 -PercentTo 81
             }
 
             # The registry half of phase 17, here because it needs the SOFTWARE hive.

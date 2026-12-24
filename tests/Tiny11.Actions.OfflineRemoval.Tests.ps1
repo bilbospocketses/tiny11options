@@ -163,4 +163,22 @@ Describe 'Invoke-Tiny11ApplyActions with few items' {
         $script:steps.Count | Should -Be $Applied
         if ($Applied) { $script:steps[0] | Should -Match '^1 of 1 ' }
     }
+    It 'reports its progress inside the range the pipeline gives it' {
+        Mock -CommandName 'Invoke-Tiny11Action' -MockWith { } -ModuleName 'Tiny11.Actions'
+        $catalog = [pscustomobject]@{ Items = @('a', 'b' | ForEach-Object { [pscustomobject]@{ id = $_; actions = @() } }) }
+        $resolved = @{ a = [pscustomobject]@{ EffectiveState = 'apply' }; b = [pscustomobject]@{ EffectiveState = 'apply' } }
+        $script:percents = @()
+        Invoke-Tiny11ApplyActions -Catalog $catalog -ResolvedSelections $resolved -ScratchDir 'C:\s' -PercentFrom 20 -PercentTo 70 -ProgressCallback { param($p) $script:percents += $p.percent }
+        $script:percents | Should -Be @(45, 70)
+    }
+}
+
+Describe 'Provisioned-appx listing across several actions' {
+    It 'asks DISM once for one image, and leaves a removed package out of the list' {
+        Clear-Tiny11AppxPackageCache
+        Mock -CommandName 'Invoke-Tiny11HostTool' -ModuleName 'Tiny11.Actions.ProvisionedAppx' -MockWith { [pscustomobject]@{ ExitCode = 0; Output = @('PackageName : A.One_1', 'PackageName : B.Two_1') } }
+        foreach ($prefix in 'A.One', 'B.Two', 'A.One') { Invoke-ProvisionedAppxAction -Action @{ type='provisioned-appx'; packagePrefix=$prefix } -ScratchDir 'C:\s' }
+        Should -Invoke -CommandName 'Invoke-Tiny11HostTool' -ModuleName 'Tiny11.Actions.ProvisionedAppx' -Times 1 -Exactly -ParameterFilter { $Arguments -contains '/Get-ProvisionedAppxPackages' }
+        Should -Invoke -CommandName 'Invoke-Tiny11HostTool' -ModuleName 'Tiny11.Actions.ProvisionedAppx' -Times 2 -Exactly -ParameterFilter { $Arguments -contains '/Remove-ProvisionedAppxPackage' }
+    }
 }

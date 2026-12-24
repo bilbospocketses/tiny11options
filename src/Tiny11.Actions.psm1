@@ -51,7 +51,10 @@ function Invoke-Tiny11ApplyActions {
         [Parameter(Mandatory)] $Catalog,
         [Parameter(Mandatory)][hashtable]$ResolvedSelections,
         [Parameter(Mandatory)][string]$ScratchDir,
-        [Parameter(Mandatory)][scriptblock]$ProgressCallback
+        [Parameter(Mandatory)][scriptblock]$ProgressCallback,
+        # The part of the whole build this phase covers, so the bar does not fill up and jump back.
+        [int]$PercentFrom = 0,
+        [int]$PercentTo = 100
     )
     # @(): with nothing selected the filter returns $null, which has no Count.
     $items = @(Get-Tiny11ApplyItems -Catalog $Catalog -ResolvedSelections $ResolvedSelections)
@@ -59,7 +62,7 @@ function Invoke-Tiny11ApplyActions {
     foreach ($item in $items) {
         $i++
         $displayName = if ($item -is [hashtable]) { $item['displayName'] } elseif ($item.PSObject.Properties['displayName']) { $item.displayName } else { $item.id }
-        & $ProgressCallback @{ phase='apply'; step="$i of $total : $displayName"; percent=([int](($i / [math]::Max(1,$total)) * 100)); itemId=$item.id }
+        & $ProgressCallback @{ phase='apply'; step="$i of $total : $displayName"; percent=($PercentFrom + [int](($PercentTo - $PercentFrom) * $i / $total)); itemId=$item.id }
         foreach ($action in $item.actions) { Invoke-Tiny11Action -Action $action -ScratchDir $ScratchDir }
     }
 }

@@ -120,6 +120,24 @@ function Exit-Tiny11BuildLock {
     $Lock.Dispose()
 }
 
+function Test-Tiny11LegacyQuoting {
+    [CmdletBinding()] param()
+    # Does this PowerShell pass a double quote inside a native argument on without escaping it?
+    # Windows PowerShell 5.1 and pwsh before 7.3 do; later versions escape it themselves,
+    # unless they are set to the old behavior.
+    if ($PSVersionTable.PSVersion -lt [version]'7.3') { return $true }
+    (Get-Variable -Name PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue) -eq 'Legacy'
+}
+
+function ConvertTo-Tiny11RegData {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyString()][AllowNull()]$Value)
+    # A value for `reg add /d` that arrives as it is. Without the escape, 5.1 would store
+    # {"pinnedList": [{}]} as {pinnedList: [{}]}; with it, pwsh 7.3+ would store \" for ".
+    $text = [string]$Value
+    if (Test-Tiny11LegacyQuoting) { $text -replace '"', '\"' } else { $text }
+}
+
 function Invoke-RegCommand {
     param([Parameter(ValueFromRemainingArguments)][string[]]$RegArgs)
     $ErrorActionPreference = 'Continue'   # see Invoke-Tiny11HostTool
@@ -217,4 +235,4 @@ function Clear-Tiny11StaleHives {
     }
 }
 
-Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Set-Tiny11Utf8Output, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives
+Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Set-Tiny11Utf8Output, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives

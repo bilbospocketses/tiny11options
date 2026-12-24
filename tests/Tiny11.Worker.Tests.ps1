@@ -163,6 +163,20 @@ Describe 'Invoke-Tiny11Oscdimg' {
     It 'throws with the exit code when oscdimg fails' {
         { Invoke-Tiny11Oscdimg -OscdimgPath $script:bad -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage '*oscdimg failed (exit 5)*'
     }
+    It 'makes the ISO start by BIOS and UEFI, or by UEFI alone when the source has no BIOS boot file (<Bios>)' -ForEach @(@{ Bios = $true }, @{ Bios = $false }) {
+        $source = Join-Path $TestDrive "source-$Bios"
+        New-Item -ItemType Directory -Force -Path (Join-Path $source 'boot') | Out-Null
+        if ($Bios) { Set-Content -LiteralPath (Join-Path $source 'boot/etfsboot.com') -Value 'x' }
+        $record = Join-Path $TestDrive 'record.ps1'
+        Set-Content -LiteralPath $record -Value 'Set-Content -LiteralPath $args[-1] -Value ($args -join "`n"); exit 0'
+        Invoke-Tiny11Oscdimg -OscdimgPath $record -SourceDir $source -OutputPath $script:out
+        $boot = Get-Content -LiteralPath $script:out | Where-Object { $_ -like '-bootdata:*' }
+        $boot | Should -BeLike $(if ($Bios) { '-bootdata:2#p0,e,b*etfsboot.com#pEF,e,b*efisys.bin' } else { '-bootdata:1#pEF,e,b*efisys.bin' })
+    }
+    It 'puts the last lines of oscdimg into the error' {
+        Set-Content -LiteralPath $script:bad -Value '"ERROR: There is not enough space on the disk."; exit 5'
+        { Invoke-Tiny11Oscdimg -OscdimgPath $script:bad -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage '*exit 5*not enough space*'
+    }
     It 'throws when oscdimg exits 0 without an ISO' {
         { Invoke-Tiny11Oscdimg -OscdimgPath $script:silent -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage '*there is no ISO*'
     }
