@@ -49,7 +49,25 @@ public class PathValidationHandlers : IBridgeHandler
         return Task.FromResult<BridgeMessage?>(response);
     }
 
-    internal static (bool Valid, string Message) ValidateScratchPath(string path)
+    // The prefilled paths lie in a folder that only the first build creates. A path in it is fine while it is missing;
+    // any other missing folder is more likely a typing error.
+    private static bool IsDefaultOutputs(string folder, string? defaultOutputs)
+        => string.Equals(Path.GetFullPath(folder), Path.GetFullPath(defaultOutputs ?? AutoScratchPath.DefaultParent()), StringComparison.OrdinalIgnoreCase);
+
+    // Neither pipeline creates the folder of the output ISO, only that of the scratch directory.
+    internal static void CreateDefaultOutputsFolder(string outputIso, string? defaultOutputs = null)
+    {
+        var parent = Path.GetDirectoryName(outputIso);
+        if (!string.IsNullOrEmpty(parent) && IsDefaultOutputs(parent, defaultOutputs)) Directory.CreateDirectory(parent);
+    }
+
+    private static string? NearestExisting(string? folder)
+    {
+        while (!string.IsNullOrEmpty(folder) && !Directory.Exists(folder)) folder = Path.GetDirectoryName(folder);
+        return folder;
+    }
+
+    internal static (bool Valid, string Message) ValidateScratchPath(string path, string? defaultOutputs = null)
     {
         path = (path ?? "").Trim();
         if (string.IsNullOrEmpty(path)) return (false, "Scratch directory is required.");
@@ -62,7 +80,8 @@ public class PathValidationHandlers : IBridgeHandler
             var parent = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
             {
-                return (false, $"Parent directory does not exist: {parent}");
+                if (!IsDefaultOutputs(parent, defaultOutputs)) return (false, $"Parent directory does not exist: {parent}");
+                parent = NearestExisting(parent);
             }
             // If the path itself exists, it must be a directory (not a file).
             if (File.Exists(path))
@@ -91,7 +110,7 @@ public class PathValidationHandlers : IBridgeHandler
         }
     }
 
-    internal static (bool Valid, string Message) ValidateOutputPath(string path)
+    internal static (bool Valid, string Message) ValidateOutputPath(string path, string? defaultOutputs = null)
     {
         path = (path ?? "").Trim();
         if (string.IsNullOrEmpty(path)) return (false, "Output ISO path is required.");
@@ -107,7 +126,8 @@ public class PathValidationHandlers : IBridgeHandler
             }
             else if (!Directory.Exists(parent))
             {
-                return (false, $"Output directory does not exist: {parent}");
+                if (!IsDefaultOutputs(parent, defaultOutputs)) return (false, $"Output directory does not exist: {parent}");
+                parent = NearestExisting(parent);
             }
             // Path itself must NOT be an existing directory (we'd be writing to a file).
             if (Directory.Exists(path))

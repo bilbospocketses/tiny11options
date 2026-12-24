@@ -100,18 +100,6 @@ body {
     font-size: 13px;
 }
 
-.breadcrumb span {
-    color: var(--fg-muted);
-    padding: 4px 0;
-    border-bottom: 2px solid transparent;
-}
-
-.breadcrumb span.active {
-    color: var(--accent);
-    border-bottom-color: var(--accent);
-    font-weight: 600;
-}
-
 .theme-toggle {
     padding: 4px 8px;
     font-size: 16px;
@@ -241,6 +229,15 @@ body {
     0%   { box-shadow: 0 0 0 0   var(--badge-pulse-color); }
     50%  { box-shadow: 0 0 0 10px transparent; }
     100% { box-shadow: 0 0 0 0   transparent; }
+}
+
+/* Progress or failure of an update install; an error adds .error. No display
+   here: it would override the hidden attribute. */
+.update-status {
+    margin: 0;
+    padding: 8px var(--gap-lg);
+    border-bottom: 1px solid var(--border);
+    font-size: 13px;
 }
 
 /* Main content area */
@@ -460,6 +457,13 @@ section.customize .row {
     color: var(--fg-muted);
 }
 
+/* Result of the last profile save or load; an error uses .error instead. */
+.profile-status {
+    margin: var(--gap) 0;
+    color: var(--fg-muted);
+    font-size: 13px;
+}
+
 /* Drill-in (Step 2) */
 section.drill h2 {
     margin: var(--gap) 0;
@@ -498,11 +502,17 @@ section.drill h2 {
 }
 
 .item-list li {
+    border-bottom: 1px solid var(--border);
+}
+
+.item-row {
     display: grid;
     grid-template-columns: auto 1fr;
     column-gap: var(--gap);
     padding: var(--gap) 0;
-    border-bottom: 1px solid var(--border);
+    margin: 0;
+    font-size: inherit;
+    font-weight: inherit;
 }
 
 .item-list li.locked {
@@ -510,8 +520,11 @@ section.drill h2 {
 }
 
 .item-list li.clickable {
-    cursor: pointer;
     transition: background 80ms;
+}
+
+.item-list li.clickable .item-row {
+    cursor: pointer;
 }
 
 .item-list li.clickable:hover {
@@ -681,27 +694,6 @@ section.build button.primary {
     padding: 8px 12px;
     margin: var(--gap) 0;
     font-size: 13px;
-}
-
-.error.hidden {
-    display: none;
-}
-
-/* Core mode — warning panel (Step 1, visible when coreMode is on) */
-.core-warning {
-    background: var(--warn-bg);
-    color: var(--warn-fg);
-    border-radius: var(--radius);
-    padding: 10px 14px;
-    margin: var(--gap) 0 var(--gap) 24px;
-    font-size: 13px;
-    line-height: 1.5;
-}
-
-/* Breadcrumb pip dim — Customize step is skipped in Core mode */
-.breadcrumb span[data-disabled="true"] {
-    opacity: 0.4;
-    pointer-events: none;
 }
 
 /* Inline cleanup status row — rendered at the top of Step 3 (renderBuild)
@@ -893,19 +885,29 @@ section.build button.primary {
 }
 
 /* v1.0.8 audit WARNING ui B9: in-app confirm modal. Replaces window.confirm
-   which blocked the WebView2 message pump for the modal's lifetime. Hidden
-   by default via the `hidden` HTML attribute; shown by removing it. */
+   which blocked the WebView2 message pump for the modal's lifetime. A
+   <dialog> that fills the window, so it is its own backdrop. */
 .modal-overlay {
     position: fixed;
     inset: 0;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
     background: rgba(0, 0, 0, 0.5);
     display: flex;
     align-items: center;
     justify-content: center;
     z-index: 1000;
 }
-.modal-overlay[hidden] {
+.modal-overlay:not([open]) {
     display: none;
+}
+.modal-overlay::backdrop {
+    background: transparent;
 }
 .modal-content {
     background: var(--bg-card);
@@ -1130,7 +1132,7 @@ section.build button.primary {
 }
 
 /* v1.0.9: collapse Step 1 two-column to single column on narrow windows.
-   Defense in depth -- WebView2 default is 1100x750 per MainWindow.xaml,
+   Defense in depth -- the window is 1200x900 per MainWindow.xaml,
    so users normally won't hit this. */
 @media (max-width: 800px) {
     .form.step1-grid {

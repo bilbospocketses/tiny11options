@@ -56,5 +56,5 @@ public class WindowHandlers : IBridgeHandler
     }
 
     private static BridgeMessage Error(string msg)
-        => new() { Type = "handler-error", Payload = new JsonObject { ["message"] = msg } };
+        => BridgeMessage.HandlerError("open-folder", msg);
 }

@@ -84,4 +84,49 @@ Describe "tiny11-profile-validate.ps1" {
             Remove-Item $profile -Force -ErrorAction SilentlyContinue
         }
     }
+
+    It "emits ok=false naming every item ID the catalog does not have" {
+        # Before, 'remove-egde' was ignored, so remove-edge kept its default and Edge was removed.
+        $profile = New-TempProfile '{"version": 1, "selections": {"remove-egde": "skip", "remove-clipchamp": "skip", "no-such-item": "apply"}}'
+        try {
+            $r = Invoke-ProfileValidator $profile
+            $r.ExitCode | Should -Be 1
+            $obj = $r.Json | ConvertFrom-Json
+            $obj.ok | Should -BeFalse
+            $obj.message | Should -Match 'no-such-item, remove-egde$'
+            $obj.PSObject.Properties.Name | Should -Not -Contain 'selections'
+        } finally {
+            Remove-Item $profile -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It "loads a profile whose file name holds brackets" {
+        $path = Join-Path $env:TEMP "tiny11-profile[x64]-$([guid]::NewGuid().ToString('N')).json"
+        [System.IO.File]::WriteAllText($path, '{"version": 1, "selections": {"remove-edge": "skip"}}')
+        try {
+            $r = Invoke-ProfileValidator $path
+            $obj = $r.Json | ConvertFrom-Json
+            $obj.ok | Should -BeTrue
+            $obj.selections.'remove-edge' | Should -Be 'skip'
+        } finally {
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# The launcher's other validation script. Only its own file check is under test, so the file need not be a real ISO.
+Describe "tiny11-iso-validate.ps1" {
+    It "finds an ISO whose file name holds brackets" {
+        $path = Join-Path $env:TEMP "Win11[x64]-$([guid]::NewGuid().ToString('N')).iso"
+        [System.IO.File]::WriteAllText($path, 'not an ISO')
+        try {
+            $script = Join-Path $PSScriptRoot '..\tiny11-iso-validate.ps1'
+            $stdout = & powershell.exe -ExecutionPolicy Bypass -NoProfile -File $script -IsoPath $path 2>&1
+            $obj = $stdout | Where-Object { $_ -and $_.ToString().Trim() } | Select-Object -Last 1 | ConvertFrom-Json
+            $obj.ok | Should -BeFalse
+            $obj.message | Should -Not -Match 'ISO not found'
+        } finally {
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+    }
 }

@@ -13,11 +13,13 @@ public class BuildHandlers : IBridgeHandler
 {
     private readonly Bridge.Bridge _bridge;
     private readonly string _resourcesDir;
+    private readonly ActivityGate _gate;
 
-    public BuildHandlers(Bridge.Bridge bridge, string resourcesDir)
+    public BuildHandlers(Bridge.Bridge bridge, string resourcesDir, ActivityGate? gate = null)
     {
         _bridge = bridge;
         _resourcesDir = resourcesDir;
+        _gate = gate ?? new ActivityGate();
     }
 
     public IEnumerable<string> HandledTypes => new[] { "start-build", "cancel-build" };
@@ -29,6 +31,8 @@ public class BuildHandlers : IBridgeHandler
     // blocks entirely, so without this catch-all the user is left with a phantom
     // virtual drive until they reboot or manually dismount.
     private string _activeSource = "";
+    // The dismount a cancel started. The next build waits for it, or it would dismount that build's source.
+    private Task _pendingDismount = Task.CompletedTask;
 
     // A13 (v1.0.3): optional per-build log writer. Opened in start-build when
     // the Step 1 "Log build output" checkbox is on (logBuildOutput=true in the
@@ -82,7 +86,7 @@ public class BuildHandlers : IBridgeHandler
             // Idempotent: silently no-ops if the ISO isn't currently attached.
             // Fire-and-forget so the UI thread isn't blocked by the 10s timeout.
             // See DismountSourceIsoIfApplicable XML comment for the accepted-race note.
-            _ = DismountSourceIsoIfApplicable();
+            _pendingDismount = DismountSourceIsoIfApplicable();
             return new Bridge.BridgeMessage
             {
                 Type = "build-error",
@@ -90,7 +94,9 @@ public class BuildHandlers : IBridgeHandler
             };
         }
 
-        if (_activeBuild is { HasExited: false })
+        // Cleared when the last build's exit has been dealt with, which is later than the exit itself. A build started
+        // in between would reset the flags below and receive the old one's "exited with code -1".
+        if (_activeBuild is not null)
             return Error("a build is already in progress");
 
         // PORTED: tiny11maker.ps1:271-278 (legacy `build` worker payload reads).
@@ -112,6 +118,7 @@ public class BuildHandlers : IBridgeHandler
             return Error("Output ISO path is required. Set the Output ISO field on the Build step before clicking Build ISO.");
         if (string.IsNullOrWhiteSpace(src))
             return Error("Source path is required. Choose an ISO or DVD on Step 1 before building.");
+        PathValidationHandlers.CreateDefaultOutputsFolder(outputIso);
 
         // Reset per-run flags BEFORE spawning the build process so a prior cancelled
         // run's flag state doesn't bleed into this one. Without the reset,
@@ -160,6 +167,11 @@ public class BuildHandlers : IBridgeHandler
             await File.WriteAllTextAsync(configPath, payload?.ToJsonString() ?? "{}");
             psArgs = BuildStandardArgs(_resourcesDir, configPath, src, outputIso, scratchDir, imageIndex, editionName, unmountSource, fastBuild, installPostBootCleanup);
         }
+
+        await _pendingDismount;
+        // Canceled during one of the waits above: the page has its answer, and nothing may start now.
+        if (_cancelRequested) return null;
+        if (!_gate.TryBeginJob()) return Error(ActivityGate.UpdateRunning);
 
         // A13: open the build log writer BEFORE Process.Start. A failure to open
         // the log file is non-fatal -- we surface a single warning marker on the
@@ -227,11 +239,13 @@ public class BuildHandlers : IBridgeHandler
             // route; without this catch, the writer would stay open until the
             // next start-build, blocking the file on the next attempt.
             CloseActiveLog(null);
+            _gate.EndJob();
             throw;
         }
         if (_activeBuild is null)
         {
             CloseActiveLog(null);
+            _gate.EndJob();
             return Error("Failed to spawn pwsh for build");
         }
 
@@ -337,6 +351,7 @@ public class BuildHandlers : IBridgeHandler
                 {
                     CloseActiveLog(cachedExitCode);
                 }
+                _gate.EndJob();
             }
         });
 
@@ -530,7 +545,7 @@ public class BuildHandlers : IBridgeHandler
     }
 
     private static Bridge.BridgeMessage Error(string msg)
-        => new() { Type = "handler-error", Payload = new JsonObject { ["message"] = msg } };
+        => Bridge.BridgeMessage.HandlerError("start-build", msg);
 
     // Catch-all dismount for the source ISO when a build was killed or crashed
     // before its own try/finally Dismount-Tiny11Source could run. Only acts on
@@ -548,13 +563,8 @@ public class BuildHandlers : IBridgeHandler
     // to await (background-thread callers like the stderr-fallback) or
     // fire-and-forget (UI-thread cancel handler).
     //
-    // Known race accepted per reviewer guidance ("users can accept best-effort
-    // dismount and don't need synchronous confirmation"): if the user cancels
-    // a build and then IMMEDIATELY starts a new build with the same source
-    // path, the cancel's still-pending dismount Task could fire after the new
-    // build's mount and break it. Practically this requires sub-second user
-    // re-action against a typical 1-3s dismount. If it ever surfaces, gate
-    // start-build on awaiting any prior dismount Task before re-mounting.
+    // start-build awaits the cancel's dismount (_pendingDismount), so a build
+    // started right after a cancel cannot have its own source dismounted.
     //
     // NOTE on Local-Dependencies-Only policy: this shells out to powershell.exe
     // via system PATH, which is explicitly covered by the dependency policy

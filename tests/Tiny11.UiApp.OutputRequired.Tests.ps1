@@ -25,12 +25,6 @@
 # even though the same assertion now lives in Tiny11.UiApp.Cleanup.Tests.ps1
 # under renderIdleCtaCard -- it acts as a behavior-level regression guard for
 # this file's scope (output-related gating) without coupling to function name.
-#
-# The three .output-required-warning style.css rule tests pass because the
-# v1.0.9 redesign removed the markup but did NOT prune the corresponding CSS
-# rules. They are dead CSS. Flagged as a v1.0.11 follow-up; these three tests
-# will start failing once the dead CSS is pruned and should be removed in the
-# same change.
 
 Describe 'ui/app.js -- Output ISO required-field gate (v1.0.9+ Step 1 surface)' {
     BeforeAll {

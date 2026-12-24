@@ -24,11 +24,13 @@ public class CleanupHandlers : IBridgeHandler
 {
     private readonly Bridge.Bridge _bridge;
     private readonly string _resourcesDir;
+    private readonly ActivityGate _gate;
 
-    public CleanupHandlers(Bridge.Bridge bridge, string resourcesDir)
+    public CleanupHandlers(Bridge.Bridge bridge, string resourcesDir, ActivityGate? gate = null)
     {
         _bridge = bridge;
         _resourcesDir = resourcesDir;
+        _gate = gate ?? new ActivityGate();
     }
 
     public IEnumerable<string> HandledTypes => new[] { "start-cleanup" };
@@ -37,10 +39,9 @@ public class CleanupHandlers : IBridgeHandler
     {
         var mountDir = payload?["mountDir"]?.ToString() ?? "";
         var sourceDir = payload?["sourceDir"]?.ToString() ?? "";
-        // Optional: build-complete cleanup carries the output ISO path so the
-        // PS script can refuse to wipe a target that contains the deliverable.
-        // Cancel/error cleanup omits it (no completed ISO to protect).
-        var outputIso = payload?["outputIso"]?.ToString() ?? "";
+        // The ISO of the last finished build, empty when there is none. The PS
+        // script refuses to wipe a target that contains it.
+        var outputIso = IsoToProtect(payload?["outputIso"]?.ToString() ?? "");
 
         if (string.IsNullOrWhiteSpace(mountDir) || string.IsNullOrWhiteSpace(sourceDir))
         {
@@ -63,7 +64,12 @@ public class CleanupHandlers : IBridgeHandler
             WorkingDirectory = _resourcesDir,
         };
 
-        var proc = Process.Start(psi);
+        if (!_gate.TryBeginJob()) return Error(ActivityGate.UpdateRunning);
+        // A second run (Retry cleanup) must not see the first one's marker, or a crash would never reach the page.
+        _terminalMarkerSeen = false;
+        Process? proc = null;
+        try { proc = Process.Start(psi); }
+        finally { if (proc is null) _gate.EndJob(); }
         if (proc is null) return Error("Failed to spawn pwsh for cleanup");
 
         // Stream stdout line-by-line; forward known marker types via Bridge.SendToJs.
@@ -85,7 +91,8 @@ public class CleanupHandlers : IBridgeHandler
         // terminal marker was forwarded, surface stderr as cleanup-error.
         _ = Task.Run(async () =>
         {
-            await proc.WaitForExitAsync();
+            try { await proc.WaitForExitAsync(); }
+            finally { _gate.EndJob(); }
             if (proc.ExitCode != 0 && !_terminalMarkerSeen)
             {
                 var err = await proc.StandardError.ReadToEndAsync();
@@ -138,6 +145,10 @@ public class CleanupHandlers : IBridgeHandler
         catch { /* malformed line -- ignore */ }
     }
 
+    // The script judges the path alone, and tells the user to move the ISO out and try again. Once it has been moved
+    // there is nothing left to protect, and naming the old path would make every retry fail.
+    internal static string IsoToProtect(string outputIso) => File.Exists(outputIso) ? outputIso : "";
+
     // Extracted for testability: builds the powershell.exe -Arguments string.
     // Callers that need to unit-test the routing can invoke this directly via
     // reflection without spawning a real process.
@@ -156,5 +167,5 @@ public class CleanupHandlers : IBridgeHandler
     }
 
     private static Bridge.BridgeMessage Error(string msg)
-        => new() { Type = "handler-error", Payload = new JsonObject { ["message"] = msg } };
+        => Bridge.BridgeMessage.HandlerError("start-cleanup", msg);
 }

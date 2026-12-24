@@ -447,4 +447,12 @@ public class BuildHandlersTests
 
         Assert.Contains("-NoPostBootCleanup", result);
     }
+
+    [Fact]
+    public async Task ARefusedStartBuild_NamesTheRequest()
+    {
+        var bh = new BuildHandlers(new Bridge(Array.Empty<IBridgeHandler>()), Path.GetTempPath());
+        var reply = await bh.HandleAsync("start-build", new JsonObject());
+        Assert.Equal("start-build", reply!.Payload!["requestType"]!.ToString());
+    }
 }

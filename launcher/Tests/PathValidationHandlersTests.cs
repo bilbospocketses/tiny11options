@@ -169,4 +169,43 @@ public class PathValidationHandlersTests
         var leftovers = Directory.GetFiles(tempDir, ".tiny11-write-probe-*.tmp");
         Assert.Empty(leftovers);
     }
+
+    // -----------------------------------------------------------------------
+    // The default tiny11_outputs folder, which does not exist before the first build
+    // -----------------------------------------------------------------------
+
+    private static string MissingOutputsFolder()
+        => Path.Combine(Path.GetTempPath(), "tiny11-test-outputs-" + Guid.NewGuid().ToString("N"));
+
+    [Fact]
+    public void APathInTheMissingDefaultFolder_IsValid()
+    {
+        var outputs = MissingOutputsFolder();
+        Assert.Equal((true, ""), PathValidationHandlers.ValidateOutputPath(Path.Combine(outputs, "win11-lite.iso"), outputs));
+        Assert.Equal((true, ""), PathValidationHandlers.ValidateScratchPath(Path.Combine(outputs, "my-scratch"), outputs));
+        Assert.False(Directory.Exists(outputs), "Validation must not create the folder.");
+    }
+
+    [Fact]
+    public void APathInAnyOtherMissingFolder_IsStillInvalid()
+    {
+        var outputs = MissingOutputsFolder();
+        Assert.False(PathValidationHandlers.ValidateOutputPath(Path.Combine(outputs, "sub", "x.iso"), outputs).Valid);
+        Assert.False(PathValidationHandlers.ValidateScratchPath(Path.Combine(outputs, "sub", "x"), outputs).Valid);
+        Assert.False(PathValidationHandlers.ValidateOutputPath(Path.Combine(outputs, "x.iso")).Valid);
+    }
+
+    [Fact]
+    public void CreateDefaultOutputsFolder_CreatesOnlyThatFolder()
+    {
+        var outputs = MissingOutputsFolder();
+        try
+        {
+            PathValidationHandlers.CreateDefaultOutputsFolder(Path.Combine(outputs, "sub", "x.iso"), outputs);
+            Assert.False(Directory.Exists(outputs));
+            PathValidationHandlers.CreateDefaultOutputsFolder(Path.Combine(outputs, "x.iso"), outputs);
+            Assert.True(Directory.Exists(outputs));
+        }
+        finally { if (Directory.Exists(outputs)) Directory.Delete(outputs); }
+    }
 }

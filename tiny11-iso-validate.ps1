@@ -8,7 +8,7 @@ $RepoRoot = Split-Path -Parent $PSCommandPath
 Import-Module (Join-Path $RepoRoot 'src\Tiny11.Iso.psm1') -Force
 
 try {
-    if (-not (Test-Path $IsoPath)) { throw "ISO not found: $IsoPath" }
+    if (-not (Test-Path -LiteralPath $IsoPath)) { throw "ISO not found: $IsoPath" }
 
     $mountResult = Mount-Tiny11Source -InputPath $IsoPath
     try {
