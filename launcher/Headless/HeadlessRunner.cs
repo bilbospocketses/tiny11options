@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using Tiny11Options.Launcher.Gui;
 using Tiny11Options.Launcher.Subprocess;
 using Tiny11Options.Launcher.Interop;
 
@@ -62,7 +63,9 @@ internal static class HeadlessRunner
             }
 
             var ps1Path = Path.Combine(tempDir, "tiny11maker.ps1");
-            var argLine = BuildPwshArgLine(ps1Path, parsed.Remaining);
+            // The script runs in, and next to, tempDir, which is deleted below. See HeadlessPaths.
+            var scriptArgs = HeadlessPaths.Resolve(parsed.Remaining, Environment.CurrentDirectory, AutoScratchPath.Generate());
+            var argLine = BuildPwshArgLine(ps1Path, scriptArgs);
 
             // A13: open the log writer BEFORE Process.Start so we can fail-fast
             // with exit 13 if the path is unwritable, rather than starting a
