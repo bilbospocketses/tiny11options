@@ -498,11 +498,17 @@ section.drill h2 {
 }
 
 .item-list li {
+    border-bottom: 1px solid var(--border);
+}
+
+.item-row {
     display: grid;
     grid-template-columns: auto 1fr;
     column-gap: var(--gap);
     padding: var(--gap) 0;
-    border-bottom: 1px solid var(--border);
+    margin: 0;
+    font-size: inherit;
+    font-weight: inherit;
 }
 
 .item-list li.locked {
@@ -510,8 +516,11 @@ section.drill h2 {
 }
 
 .item-list li.clickable {
-    cursor: pointer;
     transition: background 80ms;
+}
+
+.item-list li.clickable .item-row {
+    cursor: pointer;
 }
 
 .item-list li.clickable:hover {
@@ -893,19 +902,29 @@ section.build button.primary {
 }
 
 /* v1.0.8 audit WARNING ui B9: in-app confirm modal. Replaces window.confirm
-   which blocked the WebView2 message pump for the modal's lifetime. Hidden
-   by default via the `hidden` HTML attribute; shown by removing it. */
+   which blocked the WebView2 message pump for the modal's lifetime. A
+   <dialog> that fills the window, so it is its own backdrop. */
 .modal-overlay {
     position: fixed;
     inset: 0;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
     background: rgba(0, 0, 0, 0.5);
     display: flex;
     align-items: center;
     justify-content: center;
     z-index: 1000;
 }
-.modal-overlay[hidden] {
+.modal-overlay:not([open]) {
     display: none;
+}
+.modal-overlay::backdrop {
+    background: transparent;
 }
 .modal-content {
     background: var(--bg-card);

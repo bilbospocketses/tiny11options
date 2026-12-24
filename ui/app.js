@@ -21,15 +21,11 @@ function showUpdateConfirmModal(pending, onInstall) {
     const trail = pending.changelog && pending.changelog.length > 400 ? '\n...' : '';
     notesEl.textContent = notes + trail;
 
-    const hide = () => {
-        modal.hidden = true;
-        cancelBtn.onclick = null;
-        installBtn.onclick = null;
-    };
-    cancelBtn.onclick = hide;
-    installBtn.onclick = () => { hide(); onInstall(); };
+    cancelBtn.onclick = () => modal.close();
+    installBtn.onclick = () => { modal.close(); onInstall(); };
 
-    modal.hidden = false;
+    // A modal <dialog> closes on Escape and keeps the page behind it out of reach of the keyboard.
+    modal.showModal();
     installBtn.focus();
 }
 
@@ -953,6 +949,7 @@ function bulkSelectButton(items, resolved) {
     const label = allChecked ? 'Uncheck all' : 'Check all';
     const target = allChecked ? 'skip' : 'apply';
     return el('button', {
+        id: 'bulk-select',
         disabled: unlocked.length === 0,
         onclick: () => {
             unlocked.forEach(it => state.selections[it.id] = target);
@@ -961,16 +958,29 @@ function bulkSelectButton(items, resolved) {
     }, label);
 }
 
-// Handler for clicking anywhere on a non-locked item row. Toggles the row's checkbox
-// unless the click landed on the checkbox itself (in which case the native handler
-// already fired) or on a link/button.
-function rowClickHandler(ev) {
-    const tag = ev.target.tagName;
-    if (tag === 'INPUT' || tag === 'A' || tag === 'BUTTON') return;
-    const cb = ev.currentTarget.querySelector('input[type="checkbox"]');
-    if (!cb || cb.disabled) return;
-    cb.checked = !cb.checked;
-    cb.dispatchEvent(new Event('change'));
+// One catalog item. The label makes the whole row a click target, and the checkbox keeps its own keyboard handling.
+function renderItemRow(it, r, badge) {
+    return el('li', { class: r.locked ? 'locked' : 'clickable' },
+        el('label', { class: 'item-row' },
+            el('input', {
+                id: `item-${it.id}`,
+                type: 'checkbox',
+                checked: r.effective === 'apply',
+                disabled: r.locked,
+                // Without these, the name read out would be all the text in the row.
+                'aria-labelledby': `item-name-${it.id}`,
+                'aria-describedby': `item-desc-${it.id}`,
+                onchange: ev => {
+                    state.selections[it.id] = ev.target.checked ? 'apply' : 'skip';
+                    renderStep();
+                }
+            }),
+            el('span', { id: `item-name-${it.id}`, class: 'item-name' }, it.displayName),
+            badge,
+            el('span', { id: `item-desc-${it.id}`, class: 'item-desc' }, it.description),
+            r.locked ? el('span', { class: 'lock' }, `🔒 Locked — kept because: ${r.lockedBy.join(', ')}`) : null
+        )
+    );
 }
 
 function countsByCategory(resolved) {
@@ -1023,7 +1033,7 @@ function renderCustomizeStep() {
         el('div', { class: 'row' },
             el('input', {
                 id: 'search', type: 'text', value: state.search || '',
-                placeholder: 'Search across all items...',
+                placeholder: 'Search across all items...', 'aria-label': 'Search across all items',
                 oninput: ev => { state.search = ev.target.value; renderStep(); },
                 onkeydown: ev => { if (ev.key === 'Escape') { state.search = ''; renderStep(); } }
             }),
@@ -1048,43 +1058,8 @@ function renderSearchResults(term, resolved) {
     const totalApplied = matchingItems.filter(it => resolved[it.id].effective === 'apply').length;
 
     const itemElements = matchingItems.map(it => {
-        const r = resolved[it.id];
         const cat = state.catalog.categories.find(c => c.id === it.category);
-        const liChildren = [
-            el('input', {
-                type: 'checkbox',
-                checked: r.effective === 'apply',
-                disabled: r.locked,
-                data: { id: it.id },
-                onchange: ev => {
-                    state.selections[it.id] = ev.target.checked ? 'apply' : 'skip';
-                    renderStep();
-                }
-            }),
-            el('span', { class: 'item-name' }, it.displayName),
-            el('span', { class: 'cat-badge' }, cat ? cat.displayName : it.category),
-            el('p', { class: 'item-desc' }, it.description)
-        ];
-        if (r.locked) {
-            liChildren.push(el('p', { class: 'lock' }, `🔒 Locked — kept because: ${r.lockedBy.join(', ')}`));
-        }
-        // v1.0.8 audit WARNING ui B1: keyboard accessibility for clickable rows.
-        // Locked rows remain mouse-only (no interaction anyway -- checkbox is
-        // disabled). Clickable rows get tabindex/role/onkeydown to mirror the
-        // existing onclick behavior under Enter/Space activation.
-        const liOpts = r.locked ? { class: 'locked' } : {
-            class: 'clickable',
-            tabindex: '0',
-            role: 'button',
-            onclick: rowClickHandler,
-            onkeydown: (ev) => {
-                if (ev.key === 'Enter' || ev.key === ' ') {
-                    ev.preventDefault();
-                    rowClickHandler();
-                }
-            }
-        };
-        return el('li', liOpts, ...liChildren);
+        return renderItemRow(it, resolved[it.id], el('span', { class: 'cat-badge' }, cat ? cat.displayName : it.category));
     });
 
     return el('section', { class: 'customize' },
@@ -1092,7 +1067,7 @@ function renderSearchResults(term, resolved) {
             el('div', { class: 'row' },
                 el('input', {
                     id: 'search', type: 'text', value: state.search || '',
-                    placeholder: 'Search across all items...',
+                    placeholder: 'Search across all items...', 'aria-label': 'Search across all items',
                     oninput: ev => { state.search = ev.target.value; renderStep(); },
                     onkeydown: ev => { if (ev.key === 'Escape') { state.search = ''; renderStep(); } }
                 }),
@@ -1119,43 +1094,7 @@ function renderDrillin(catId, resolved) {
     const cat = state.catalog.categories.find(c => c.id === catId);
     const items = state.catalog.items.filter(i => i.category === catId);
 
-    const itemElements = items.map(it => {
-        const r = resolved[it.id];
-        const liChildren = [
-            el('input', {
-                type: 'checkbox',
-                checked: r.effective === 'apply',
-                disabled: r.locked,
-                data: { id: it.id },
-                onchange: ev => {
-                    state.selections[it.id] = ev.target.checked ? 'apply' : 'skip';
-                    renderStep();
-                }
-            }),
-            el('span', { class: 'item-name' }, it.displayName),
-            el('p', { class: 'item-desc' }, it.description)
-        ];
-        if (r.locked) {
-            liChildren.push(el('p', { class: 'lock' }, `🔒 Locked — kept because: ${r.lockedBy.join(', ')}`));
-        }
-        // v1.0.8 audit WARNING ui B1: keyboard accessibility for clickable rows.
-        // Locked rows remain mouse-only (no interaction anyway -- checkbox is
-        // disabled). Clickable rows get tabindex/role/onkeydown to mirror the
-        // existing onclick behavior under Enter/Space activation.
-        const liOpts = r.locked ? { class: 'locked' } : {
-            class: 'clickable',
-            tabindex: '0',
-            role: 'button',
-            onclick: rowClickHandler,
-            onkeydown: (ev) => {
-                if (ev.key === 'Enter' || ev.key === ' ') {
-                    ev.preventDefault();
-                    rowClickHandler();
-                }
-            }
-        };
-        return el('li', liOpts, ...liChildren);
-    });
+    const itemElements = items.map(it => renderItemRow(it, resolved[it.id]));
 
     return el('section', { class: 'drill' },
         el('div', { class: 'sticky-header' },

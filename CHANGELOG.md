@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Clearing the Source field says "Source is required."** instead of showing a check that never ends. An error for an ISO you have already replaced is no longer shown against the new one, and restoring the default scratch path no longer leaves Next disabled while an earlier path is still being checked.
 - **Step 3 no longer says "0 items" when every item will be removed.** Going from Step 1 straight to "3. Build", or choosing "Reset to defaults", showed that nothing would be removed, but the build then applied the catalog defaults, which remove everything. The page now holds and sends the defaults from the start.
 - **Loading a profile no longer freezes the output path.** A profile holds only the item choices, so the automatic output path keeps following Core mode and the scratch directory.
+- **Step 2 works from the keyboard, and with a screen reader.** Space on an item did nothing except raise a script error, so an item could be changed only with the mouse. The checkboxes now also have names, the update dialog closes on Escape, and Tab no longer leaves that dialog for the page behind it.
 
 ### Added
 
