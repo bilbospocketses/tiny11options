@@ -1,3 +1,46 @@
+# Real child processes: both scripts must end here before they ask for administrator rights,
+# start another process or touch a file, so the tests are safe on any machine.
+Describe 'Scripts that only point to the right program' {
+    BeforeAll {
+        $script:repo = Split-Path -Parent $PSScriptRoot
+        function Invoke-Child {
+            param([string]$Script, [string[]]$Arguments = @())
+            $out = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File (Join-Path $script:repo $Script) @Arguments 2>&1
+            [pscustomobject]@{ ExitCode = $LASTEXITCODE; Text = ($out -join "`n") }
+        }
+    }
+    It 'tiny11maker.ps1 without <Missing> names the app, shows a build with options and fails' -ForEach @(
+        @{ Missing = '-Source';   Arguments = @() }
+        @{ Missing = '-Source';   Arguments = @('-NonInteractive', '-Edition', 'Windows 11 Pro') }
+        @{ Missing = '-Edition';  Arguments = @('-Source', 'C:\w.iso', '-Config', 'p.json') }
+    ) {
+        $r = Invoke-Child -Script 'tiny11maker.ps1' -Arguments $Arguments
+        $r.ExitCode | Should -Be 1
+        $r.Text | Should -Match 'tiny11options\.exe'
+        $r.Text | Should -Match "Missing: .*$Missing"
+        $r.Text | Should -Match 'tiny11maker\.ps1 -Source .* -Edition .* -OutputPath '
+        $r.Text | Should -Not -Match 'Restarting'
+    }
+    It 'tiny11maker.ps1 has no window left' {
+        $source = Get-Content -LiteralPath (Join-Path $script:repo 'tiny11maker.ps1') -Raw
+        $source | Should -Not -Match 'PresentationFramework|System\.Windows\.Forms|Tiny11\.WebView2|Tiny11\.Bridge|Show-Tiny11Wizard'
+    }
+    It 'tiny11Coremaker.ps1 says that it does not work, names both replacements and fails' {
+        $r = Invoke-Child -Script 'tiny11Coremaker.ps1'
+        $r.ExitCode | Should -Be 1
+        $r.Text | Should -Match 'does not work'
+        $r.Text | Should -Match 'tiny11options\.exe'
+        $r.Text | Should -Match 'tiny11Coremaker-from-config\.ps1'
+    }
+    It 'tiny11Coremaker.ps1 stops before its first other statement' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:repo 'tiny11Coremaker.ps1'), [ref]$null, [ref]$null)
+        $statements = @($ast.EndBlock.Statements)
+        $exit = [array]::FindIndex([object[]]$statements, [Predicate[object]]{ param($s) $s -is [System.Management.Automation.Language.ExitStatementAst] })
+        $exit | Should -BeGreaterThan 0
+        $statements[0..($exit - 1)] | ForEach-Object { $_.Extent.Text | Should -Match '^Write-(Host|Output) ' }
+    }
+}
+
 Describe "Build-RelaunchArgs" {
     It "forwards bound parameters with proper quoting" {
         . "$PSScriptRoot/../tiny11maker.ps1" -Internal
