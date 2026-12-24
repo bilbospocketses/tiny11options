@@ -3,14 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <title>tiny11options</title>
-    <!-- v1.0.21: cache-bust query string. WebView2's HTTP cache serves resources
-         from VirtualHostNameToFolderMapping by URL; even though each app version
-         maps app.local to a different ui-cache folder on disk, the URL
-         https://app.local/style.css is identical across versions and the cache
-         can serve a stale copy from the user's webview2-userdata dir. Bumping
-         the query param per release forces a fresh fetch. Update this string in
-         lockstep with launcher/tiny11options.Launcher.csproj <Version>. -->
-    <link rel="stylesheet" href="style.css?v=1.0.27">
+    <!-- WebView2 caches these files by URL, and the URL is the same in every version of the app although each version
+         has its own folder on disk. MainWindow puts the version in place of __APP_VERSION__ when it extracts this
+         file, so an update never gets the old version's files. Every file loaded here needs the query. -->
+    <link rel="stylesheet" href="style.css?v=__APP_VERSION__">
 </head>
 <body>
     <nav class="breadcrumb" aria-label="Wizard progress">
@@ -46,6 +42,6 @@
             </div>
         </div>
     </dialog>
-    <script src="app.js"></script>
+    <script src="app.js?v=__APP_VERSION__"></script>
 </body>
 </html>

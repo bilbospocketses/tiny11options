@@ -37,4 +37,20 @@ public class AppVersionTests
         var v = AppVersion.Current();
         Assert.Matches(@"^v\d+\.\d+\.\d+$", v);
     }
+
+    [Fact]
+    public void TheExtractedPage_LoadsItsFilesByTheAppVersion()
+    {
+        var dir = Directory.CreateTempSubdirectory("tiny11-ui-extract-").FullName;
+        try
+        {
+            MainWindow.ExtractUiResourcesIfNeeded(dir);
+            var html = File.ReadAllText(Path.Combine(dir, "index.html"));
+            var query = "?v=" + AppVersion.Current().TrimStart('v');
+            Assert.Contains($"href=\"style.css{query}\"", html);
+            Assert.Contains($"src=\"app.js{query}\"", html);
+            Assert.True(File.Exists(Path.Combine(dir, "app.js")));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
 }

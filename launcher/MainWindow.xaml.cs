@@ -148,7 +148,8 @@ public partial class MainWindow : Window
             await WebView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
                 $"window.__autoScratchPath = {autoScratchPathJs};");
 
-            WebView.Source = new Uri("http://app.local/index.html");
+            // The version keeps WebView2's cache from serving the previous version's page (see ui/index.html).
+            WebView.Source = new Uri($"http://app.local/index.html?v={Tiny11Options.Launcher.Gui.AppVersion.UrlQueryValue()}");
             // No post-navigation update-check fire here — JS sends `request-update-check`
             // on its DOMContentLoaded, UpdateHandlers receives that and triggers
             // _updateNotifier.CheckAsync. JS-initiated handshake guarantees the JS-side
@@ -241,7 +242,7 @@ public partial class MainWindow : Window
         return dir;
     }
 
-    private static void ExtractUiResourcesIfNeeded(string targetDir)
+    internal static void ExtractUiResourcesIfNeeded(string targetDir)
         => ExtractIfManifestChanged(targetDir, n => n.StartsWith("ui/", StringComparison.OrdinalIgnoreCase),
             n => n.Substring("ui/".Length));
 
@@ -307,6 +308,12 @@ public partial class MainWindow : Window
             if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
 
             using var stream = asm.GetManifestResourceStream(name)!;
+            if (name == "ui/index.html")
+            {
+                using var reader = new StreamReader(stream);
+                File.WriteAllText(dest, Tiny11Options.Launcher.Gui.AppVersion.StampUrls(reader.ReadToEnd()));
+                continue;
+            }
             using var fs = File.Create(dest);
             stream.CopyTo(fs);
         }
