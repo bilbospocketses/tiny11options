@@ -1,5 +1,6 @@
 Set-StrictMode -Version Latest
 Import-Module "$PSScriptRoot/Tiny11.Hives.psm1" -Force -DisableNameChecking -Global
+Import-Module "$PSScriptRoot/Tiny11.Actions.Filesystem.psm1" -DisableNameChecking -Global    # Remove-Tiny11FolderLink
 
 function Remove-Tiny11OfflineTaskRegistration {
     [CmdletBinding()]
@@ -36,8 +37,13 @@ function Invoke-ScheduledTaskAction {
     Remove-Tiny11OfflineTaskRegistration -RelPath $relPath
 
     if (-not (Test-Path -LiteralPath $full)) { return }
-    if ($Action.recurse) { Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue }
-    else                 { Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue }
+    if (-not $Action.recurse) { Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue }
+    else {
+        try { Remove-Tiny11FolderLink -Path $full }
+        catch { Write-Warning "The task files under '$relPath' stay in the image: $($_.Exception.Message)"; return }
+        if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    if (Test-Path -LiteralPath $full) { Write-Warning "The task files under '$relPath' could not be removed from the image." }
 }
 
 function Get-Tiny11ScheduledTaskOnlineCommand {

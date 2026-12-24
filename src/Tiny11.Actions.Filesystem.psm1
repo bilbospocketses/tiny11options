@@ -12,16 +12,76 @@ function Invoke-Takeown {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, [bool]$Recurse)
     # /A gives the files to the Administrators group, which Invoke-Icacls then grants access.
+    # -Recurse only after Remove-Tiny11FolderLink; /SKIPSL (do not follow links) is the second
+    # line of defense.
     $takeownArgs = @('/F', $Path, '/A')
-    if ($Recurse) { $takeownArgs += @('/R', '/D', (Get-Tiny11TakeownYes)) }
+    if ($Recurse) { $takeownArgs += @('/R', '/SKIPSL', '/D', (Get-Tiny11TakeownYes)) }
     Write-OwnershipFailure -Tool 'takeown' -Path $Path -Result (Invoke-Tiny11HostTool -Name 'takeown.exe' -Arguments $takeownArgs)
 }
 
 function Invoke-Icacls {
     [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [bool]$Recurse)
+    # The Administrators group by its SID: its name is localized. -Recurse and /L as above.
+    $icaclsArgs = @($Path, '/grant', '*S-1-5-32-544:(F)')
+    if ($Recurse) { $icaclsArgs += @('/T', '/L') }
+    Write-OwnershipFailure -Tool 'icacls' -Path $Path -Result (Invoke-Tiny11HostTool -Name 'icacls.exe' -Arguments ($icaclsArgs + '/C'))
+}
+
+function Test-LinkItem {
+    param([Parameter(Mandatory)] $Item)
+    # Every folder that is a reparse point counts, and symbolic links to files. Other reparse
+    # files, compressed ones for example, are files like any other.
+    if (-not ($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
+    ($Item -is [System.IO.DirectoryInfo]) -or $Item.LinkType -eq 'SymbolicLink'
+}
+
+function Remove-LinkItem {
+    param([Parameter(Mandatory)] $Item)
+    # Delete() of a link removes the link itself. Windows refuses it for a read-only folder.
+    if ($Item.Attributes -band [System.IO.FileAttributes]::ReadOnly) { $Item.Attributes = $Item.Attributes -band -bnot [System.IO.FileAttributes]::ReadOnly }
+    $Item.Delete()
+}
+
+function Remove-Tiny11FolderLink {
+    [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
-    # The Administrators group by its SID: its name is localized.
-    Write-OwnershipFailure -Tool 'icacls' -Path $Path -Result (Invoke-Tiny11HostTool -Name 'icacls.exe' -Arguments @($Path, '/grant', '*S-1-5-32-544:(F)', '/T', '/C'))
+    # Goes first before anything recursive: takeown /R, icacls /T, Remove-Item -Recurse or a
+    # recursive copy. A Windows image holds links with absolute targets, such as
+    # Users\All Users -> C:\ProgramData, and on the build PC those are its own folders.
+    #
+    # Walks the whole tree without entering a link, and removes every link in it. When this
+    # returns, it has seen every folder and there is no link left; otherwise it throws. A
+    # folder that cannot be listed might hide a link, so it is taken over, that one folder
+    # only, and listed again.
+    $own = { param($Folder) Invoke-Takeown -Path $Folder -Recurse $false; Invoke-Icacls -Path $Folder -Recurse $false }
+
+    $root = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+    if (Test-LinkItem -Item $root) { Remove-LinkItem -Item $root; return }
+    if ($root -isnot [System.IO.DirectoryInfo]) { return }
+
+    $folders = New-Object System.Collections.Generic.Stack[string]
+    $folders.Push($root.FullName)
+    while ($folders.Count) {
+        $folder = $folders.Pop()
+        try { $items = @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop) }
+        catch {
+            & $own $folder
+            try { $items = @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop) }
+            catch { throw "The folder '$folder' cannot be listed, and it could hold a link to a folder of this PC: $($_.Exception.Message)" }
+        }
+        foreach ($item in $items) {
+            if (Test-LinkItem -Item $item) {
+                try { Remove-LinkItem -Item $item }
+                catch {
+                    & $own $folder
+                    try { Remove-LinkItem -Item $item }
+                    catch { throw "The link '$($item.FullName)' cannot be removed: $($_.Exception.Message)" }
+                }
+            }
+            elseif ($item -is [System.IO.DirectoryInfo]) { $folders.Push($item.FullName) }
+        }
+    }
 }
 
 function Invoke-FilesystemAction {
@@ -29,13 +89,17 @@ function Invoke-FilesystemAction {
     param([Parameter(Mandatory)] $Action, [Parameter(Mandatory)][string]$ScratchDir)
 
     $full = Join-Path $ScratchDir $Action.path
+    if ($Action.op -notin 'remove', 'takeown-and-remove') { throw "Invalid filesystem op: $($Action.op)" }
     if (-not (Test-Path -LiteralPath $full)) { return }
 
+    if ($Action.recurse) {
+        try { Remove-Tiny11FolderLink -Path $full }
+        catch { Write-Warning "'$($Action.path)' stays in the image: $($_.Exception.Message)"; return }
+        if (-not (Test-Path -LiteralPath $full)) { return }     # it was a link itself
+    }
     if ($Action.op -eq 'takeown-and-remove') {
-        Invoke-Takeown -Path $full -Recurse:([bool]$Action.recurse)
-        Invoke-Icacls -Path $full
-    } elseif ($Action.op -ne 'remove') {
-        throw "Invalid filesystem op: $($Action.op)"
+        Invoke-Takeown -Path $full -Recurse ([bool]$Action.recurse)
+        Invoke-Icacls -Path $full -Recurse ([bool]$Action.recurse)
     }
 
     if ($Action.recurse) { Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue }
@@ -60,4 +124,4 @@ function Get-Tiny11FilesystemOnlineCommand {
     })
 }
 
-Export-ModuleMember -Function Invoke-FilesystemAction, Invoke-Takeown, Invoke-Icacls, Get-Tiny11FilesystemOnlineCommand
+Export-ModuleMember -Function Invoke-FilesystemAction, Invoke-Takeown, Invoke-Icacls, Remove-Tiny11FolderLink, Get-Tiny11FilesystemOnlineCommand

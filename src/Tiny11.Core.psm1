@@ -545,15 +545,18 @@ function Invoke-CoreTakeown {
     # itself never uses /D — it runs interactively and the user can answer
     # the prompt manually if it fires; we can't, so we pre-answer, with the
     # letter of the Windows display language (Get-Tiny11TakeownYes).
+    # -Recurse only after Remove-Tiny11FolderLink: a link in the image can point
+    # to a folder of the build PC. /SKIPSL is the second line of defense.
     $argList = @('/F', $Path, '/A')
-    if ($Recurse) { $argList += @('/R', '/D', (Get-Tiny11TakeownYes)) }
+    if ($Recurse) { $argList += @('/R', '/SKIPSL', '/D', (Get-Tiny11TakeownYes)) }
     $result = Start-CoreProcess -FileName 'takeown.exe' -Arguments $argList
     if ($result.ExitCode -ne 0) { Write-CoreWarning "takeown on '$Path' failed (exit $($result.ExitCode)): $($result.Output -split "`n" | Select-Object -Last 1)" }
     $result
 }
 
 # Wrapper for icacls.exe — grants Administrators full control, by SID because the
-# group's name is localized. /T recurses, /C continues on errors.
+# group's name is localized. /T recurses, /L works on a link itself and not on
+# its target, /C continues on errors. -Recurse: same rule as Invoke-CoreTakeown.
 function Invoke-CoreIcacls {
     [CmdletBinding()]
     param(
@@ -566,10 +569,35 @@ function Invoke-CoreIcacls {
     # leave subsequent Remove-Item access-denied. Matches Invoke-CoreTakeown
     # immediately above.
     $argList = @($Path, '/grant', '*S-1-5-32-544:F')
-    if ($Recurse) { $argList += @('/T', '/C') }
+    if ($Recurse) { $argList += @('/T', '/L', '/C') }
     $result = Start-CoreProcess -FileName 'icacls.exe' -Arguments $argList
     if ($result.ExitCode -ne 0) { Write-CoreWarning "icacls on '$Path' failed (exit $($result.ExitCode)): $($result.Output -split "`n" | Select-Object -Last 1)" }
     $result
+}
+
+# Removes one file or folder from the mounted image. What cannot be removed is a
+# warning, not an error, as upstream tolerates it. Links go first, and when one
+# could be left, the item stays and nothing recursive runs on it.
+function Remove-CoreImageItem {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][bool]$Recurse,
+        [Parameter(Mandatory)][bool]$TakeOwnership
+    )
+    if ($Recurse) {
+        try { Remove-Tiny11FolderLink -Path $Path }
+        catch { Write-CoreWarning "'$Name' stays in the image: $($_.Exception.Message)"; return }
+        if (-not (Test-Path -LiteralPath $Path)) { return }     # it was a link itself
+    }
+    if ($TakeOwnership) {
+        Invoke-CoreTakeown -Path $Path -Recurse:$Recurse | Out-Null
+        Invoke-CoreIcacls  -Path $Path -Recurse:$Recurse | Out-Null
+    }
+    if ($Recurse) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue }
+    else          { Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $Path) { Write-CoreWarning "'$Name' could not be removed from the image." }
 }
 
 # Ends a DISM mount, and never throws, because it runs in finally blocks. A
@@ -1210,6 +1238,9 @@ function Invoke-Tiny11CoreWinSxsWipe {
     $winSxsEdit = Join-Path $ScratchDir 'Windows\WinSxS_edit'
     $keepList = Get-Tiny11CoreWinSxsKeepList -Architecture $Architecture
 
+    # Throws when a link could be left, and then nothing below runs.
+    Remove-Tiny11FolderLink -Path $winSxs
+
     Write-Verbose "Taking ownership of $winSxs (recursive)..."
     Invoke-CoreTakeown -Path $winSxs -Recurse | Out-Null
     Invoke-CoreIcacls  -Path $winSxs -Recurse | Out-Null
@@ -1485,11 +1516,7 @@ function Invoke-Tiny11CoreBuildPipeline {
                 # Honour $t.Recurse for takeown/icacls — upstream uses /R only on directories (lines 186-208 + 224-226),
                 # not on the OneDriveSetup.exe file (lines 217-220). takeown rejects `/R` on a file with
                 # "ERROR: The specified path is not a valid directory path." — pass -Recurse:$false for files.
-                Invoke-CoreTakeown -Path $abs -Recurse:$t.Recurse | Out-Null
-                Invoke-CoreIcacls  -Path $abs -Recurse:$t.Recurse | Out-Null
-                if ($t.Recurse) { Remove-Item -LiteralPath $abs -Recurse -Force -ErrorAction SilentlyContinue }
-                else             { Remove-Item -LiteralPath $abs -Force -ErrorAction SilentlyContinue }
-                if (Test-Path -LiteralPath $abs) { Write-CoreWarning "'$($t.RelPath)' could not be removed from the image." }
+                Remove-CoreImageItem -Path $abs -Name $t.RelPath -Recurse $t.Recurse -TakeOwnership $true
             }
         }
 
@@ -1497,8 +1524,11 @@ function Invoke-Tiny11CoreBuildPipeline {
         $winreWim = Join-Path $mountDir 'Windows\System32\Recovery\winre.wim'
         if (Test-Path -LiteralPath $winreWim) {
             $recoveryDir = Join-Path $mountDir 'Windows\System32\Recovery'
-            Invoke-CoreTakeown -Path $recoveryDir -Recurse | Out-Null
-            Invoke-CoreIcacls  -Path $recoveryDir -Recurse | Out-Null
+            # The folder and the one file, not the tree: nothing else in there is touched.
+            foreach ($p in $recoveryDir, $winreWim) {
+                Invoke-CoreTakeown -Path $p | Out-Null
+                Invoke-CoreIcacls  -Path $p | Out-Null
+            }
             Remove-Item -LiteralPath $winreWim -Force
             New-Item -Path $winreWim -ItemType File -Force | Out-Null
         }
@@ -1567,9 +1597,7 @@ function Invoke-Tiny11CoreBuildPipeline {
         foreach ($t in $taskTargets) {
             $abs = Join-Path $mountDir "Windows\System32\Tasks\$($t.RelPath)"
             if (Test-Path -LiteralPath $abs) {
-                if ($t.Recurse) { Remove-Item -LiteralPath $abs -Recurse -Force -ErrorAction SilentlyContinue }
-                else             { Remove-Item -LiteralPath $abs -Force -ErrorAction SilentlyContinue }
-                if (Test-Path -LiteralPath $abs) { Write-CoreWarning "The scheduled task file '$($t.RelPath)' could not be removed from the image." }
+                Remove-CoreImageItem -Path $abs -Name "Tasks\$($t.RelPath)" -Recurse $t.Recurse -TakeOwnership $false
             }
         }
 

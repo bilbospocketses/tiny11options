@@ -12,7 +12,7 @@ Describe 'Invoke-Takeown / Invoke-Icacls' {
     It 'answers takeown in the language of the build PC and gives the files to Administrators' {
         Invoke-Takeown -Path 'S/x' -Recurse $true
         Should -Invoke -CommandName 'Invoke-Tiny11HostTool' -ModuleName 'Tiny11.Actions.Filesystem' -Times 1 -Exactly -ParameterFilter {
-            $Name -eq 'takeown.exe' -and ($Arguments -join ' ') -eq '/F S/x /A /R /D J'
+            $Name -eq 'takeown.exe' -and ($Arguments -join ' ') -eq '/F S/x /A /R /SKIPSL /D J'
         }
     }
     It 'passes no /D without /R (takeown refuses it)' {
@@ -22,9 +22,9 @@ Describe 'Invoke-Takeown / Invoke-Icacls' {
         }
     }
     It 'grants to the Administrators group by SID, never by its English name' {
-        Invoke-Icacls -Path 'S/x'
+        Invoke-Icacls -Path 'S/x' -Recurse $true
         Should -Invoke -CommandName 'Invoke-Tiny11HostTool' -ModuleName 'Tiny11.Actions.Filesystem' -Times 1 -Exactly -ParameterFilter {
-            $Name -eq 'icacls.exe' -and ($Arguments -join ' ') -eq 'S/x /grant *S-1-5-32-544:(F) /T /C'
+            $Name -eq 'icacls.exe' -and ($Arguments -join ' ') -eq 'S/x /grant *S-1-5-32-544:(F) /T /L /C'
         }
     }
     It 'reports a non-zero exit of either tool' {

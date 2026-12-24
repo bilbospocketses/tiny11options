@@ -447,6 +447,7 @@ Describe 'Invoke-Tiny11CoreWinSxsWipe' {
     It 'orchestrates takeown -> copy retained -> delete WinSxS -> rename WinSxS_edit' {
         InModuleScope 'Tiny11.Core' {
             $script:callOrder = @()
+            Mock Remove-Tiny11FolderLink { $script:callOrder += "links:$Path" }
             Mock Invoke-CoreTakeown { $script:callOrder += "takeown:$Path"; @{ ExitCode = 0 } }
             Mock Invoke-CoreIcacls  { $script:callOrder += "icacls:$Path";  @{ ExitCode = 0 } }
             Mock Get-ChildItem {
@@ -459,8 +460,9 @@ Describe 'Invoke-Tiny11CoreWinSxsWipe' {
 
             Invoke-Tiny11CoreWinSxsWipe -ScratchDir '/mount' -Architecture 'amd64'
 
-            # Sanity: takeown happens before any copies
-            $script:callOrder[0] | Should -Match '^takeown:'
+            # Links go before the first recursive step, and takeown happens before any copies
+            $script:callOrder[0] | Should -Match '^links:.*[\\/]WinSxS$'
+            $script:callOrder[1] | Should -Match '^takeown:'
             # The original may go only after the last copy out of it, and the new folder takes
             # its name only after that.
             $calls = [string[]]$script:callOrder
@@ -475,6 +477,7 @@ Describe 'Invoke-Tiny11CoreWinSxsWipe' {
 
     It 'throws when zero keep-list patterns match (architecture mismatch)' {
         InModuleScope 'Tiny11.Core' {
+            Mock Remove-Tiny11FolderLink { }
             Mock Invoke-CoreTakeown { @{ ExitCode = 0 } }
             Mock Invoke-CoreIcacls  { @{ ExitCode = 0 } }
             Mock New-Item { }
@@ -488,6 +491,7 @@ Describe 'Invoke-Tiny11CoreWinSxsWipe' {
     It 'uses arm64 keep-list when -Architecture arm64' {
         InModuleScope 'Tiny11.Core' {
             $script:filterCalls = @()
+            Mock Remove-Tiny11FolderLink { }
             Mock Invoke-CoreTakeown { @{ ExitCode = 0 } }
             Mock Invoke-CoreIcacls  { @{ ExitCode = 0 } }
             Mock New-Item { }

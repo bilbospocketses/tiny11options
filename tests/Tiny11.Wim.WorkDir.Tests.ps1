@@ -105,7 +105,7 @@ Describe 'Remove-Tiny11WorkDir' {
         "$($script:dir).tiny11" | Should -Not -Exist
     }
     It 'removes a folder link without touching what it points to' {
-        # A Windows image holds links such as "Documents and Settings" -> C:\Users.
+        # A Windows image holds links such as Users\All Users -> C:\ProgramData.
         $outside = Join-Path $TestDrive "outside-$([guid]::NewGuid())"
         New-Item -ItemType Directory -Path $outside | Out-Null
         Set-Content -LiteralPath (Join-Path $outside 'keep.txt') -Value 'keep'

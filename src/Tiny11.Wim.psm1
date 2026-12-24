@@ -37,21 +37,6 @@ function Test-Tiny11ImageMounted {
     @(Get-WindowsImage -Mounted -ErrorAction Stop | Where-Object { $_.Path.TrimEnd('\', '/') -ieq $full }).Count -gt 0
 }
 
-function Remove-FolderLink {
-    param([Parameter(Mandatory)][string]$Path)
-    # Deletes the folder links under $Path, never what they point to, and returns the ones
-    # that stay. What is left of a Windows image has links such as "Documents and Settings" to
-    # C:\Users, which a recursive delete could follow into the build PC's own files.
-    $folders = New-Object System.Collections.Generic.Stack[string]
-    $folders.Push($Path)
-    while ($folders.Count) {
-        foreach ($d in @(Get-ChildItem -LiteralPath $folders.Pop() -Directory -Force -ErrorAction SilentlyContinue)) {
-            if (-not ($d.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $folders.Push($d.FullName); continue }
-            try { $d.Delete() } catch { $d.FullName }
-        }
-    }
-}
-
 function Remove-Tiny11WorkDir {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
@@ -61,16 +46,18 @@ function Remove-Tiny11WorkDir {
     $marker = Get-Tiny11WorkDirMarker -Path $Path
     if (Test-Path -LiteralPath $Path) {
         if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "'$Path' was not created by tiny11options, so it was not deleted." }
+        # What a failed build left of a Windows image has links to folders of this PC. They go
+        # before anything recursive; when one could be left, nothing recursive runs at all.
+        try { Remove-Tiny11FolderLink -Path $Path }
+        catch { throw "'$Path' could not be deleted: $($_.Exception.Message)" }
         $problem = $null
         foreach ($takeOwnership in $false, $true) {
+            if (-not (Test-Path -LiteralPath $Path)) { break }
             if ($takeOwnership) {
                 Invoke-Takeown -Path $Path -Recurse $true
-                Invoke-Icacls -Path $Path
+                Invoke-Icacls -Path $Path -Recurse $true
             }
-            $links = @(Remove-FolderLink -Path $Path)
-            if ($links) { throw "'$Path' could not be deleted: it holds a link to another folder that cannot be removed ($($links[0]))." }
             Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable problem
-            if (-not (Test-Path -LiteralPath $Path)) { break }
         }
         if (Test-Path -LiteralPath $Path) { throw "'$Path' could not be deleted: $($problem | Select-Object -First 1)" }
     }
