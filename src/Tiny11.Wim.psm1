@@ -55,4 +55,25 @@ function Invoke-Tiny11WimDismountSave {
     throw "Dismount-WindowsImage -Save failed for '$MountPath' after $Attempts attempt(s): $($lastError.Exception.Message)"
 }
 
-Export-ModuleMember -Function Assert-Tiny11WimIntegrity, Invoke-Tiny11WimDismountSave
+function Convert-Tiny11InstallEsd {
+    [CmdletBinding()]
+    [OutputType([int])]
+    param(
+        [Parameter(Mandatory)][string]$SourcesDir,
+        [Parameter(Mandatory)][int]$ImageIndex
+    )
+    # Makes sure $SourcesDir holds an install.wim that DISM can mount for writing, and
+    # returns the index to service in it. An install.wim is left alone and keeps the
+    # source index. An install.esd cannot be mounted for writing, so the selected edition
+    # is exported to a new install.wim; that file holds ONE image, so its index is 1
+    # whatever the edition's index was in the ESD.
+    $wim = Join-Path $SourcesDir 'install.wim'
+    $esd = Join-Path $SourcesDir 'install.esd'
+    if (Test-Path -LiteralPath $wim) { return $ImageIndex }
+    if (-not (Test-Path -LiteralPath $esd)) { throw "No install.wim or install.esd in $SourcesDir" }
+    Export-WindowsImage -SourceImagePath $esd -SourceIndex $ImageIndex -DestinationImagePath $wim -CompressionType Maximum -CheckIntegrity -ErrorAction Stop | Out-Null
+    Remove-Item -LiteralPath $esd -Force -ErrorAction Stop
+    return 1
+}
+
+Export-ModuleMember -Function Assert-Tiny11WimIntegrity, Invoke-Tiny11WimDismountSave, Convert-Tiny11InstallEsd

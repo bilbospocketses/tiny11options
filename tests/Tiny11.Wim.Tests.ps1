@@ -48,3 +48,39 @@ Describe 'Invoke-Tiny11WimDismountSave' {
         Should -Invoke -CommandName Start-Sleep -ModuleName 'Tiny11.Wim' -Times 0
     }
 }
+
+Describe 'Convert-Tiny11InstallEsd' {
+    BeforeEach {
+        $script:sources = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $script:sources | Out-Null
+        # The export is mocked; like the real one, it leaves the new install.wim behind.
+        Mock -CommandName Export-WindowsImage -ModuleName 'Tiny11.Wim' -MockWith { Set-Content -LiteralPath $DestinationImagePath -Value 'wim' }
+    }
+
+    It 'leaves an install.wim alone and keeps the source index' {
+        Set-Content -LiteralPath (Join-Path $script:sources 'install.wim') -Value 'wim'
+        Convert-Tiny11InstallEsd -SourcesDir $script:sources -ImageIndex 6 | Should -Be 6
+        Should -Invoke -CommandName Export-WindowsImage -ModuleName 'Tiny11.Wim' -Times 0 -Exactly
+    }
+
+    It 'exports the selected edition out of an install.esd and returns index 1' {
+        # The exported WIM holds one image. Returning the ESD index made the build mount an
+        # index that does not exist, for every edition but the first.
+        Set-Content -LiteralPath (Join-Path $script:sources 'install.esd') -Value 'esd'
+        Convert-Tiny11InstallEsd -SourcesDir $script:sources -ImageIndex 6 | Should -Be 1
+        Should -Invoke -CommandName Export-WindowsImage -ModuleName 'Tiny11.Wim' -Times 1 -Exactly -ParameterFilter { $SourceIndex -eq 6 }
+        Join-Path $script:sources 'install.wim' | Should -Exist
+        Join-Path $script:sources 'install.esd' | Should -Not -Exist
+    }
+
+    It 'keeps the install.esd and throws when the export fails' {
+        Mock -CommandName Export-WindowsImage -ModuleName 'Tiny11.Wim' -MockWith { throw 'export failed' }
+        Set-Content -LiteralPath (Join-Path $script:sources 'install.esd') -Value 'esd'
+        { Convert-Tiny11InstallEsd -SourcesDir $script:sources -ImageIndex 6 } | Should -Throw -ExpectedMessage '*export failed*'
+        Join-Path $script:sources 'install.esd' | Should -Exist
+    }
+
+    It 'throws when the source holds neither file' {
+        { Convert-Tiny11InstallEsd -SourcesDir $script:sources -ImageIndex 1 } | Should -Throw -ExpectedMessage '*No install.wim or install.esd*'
+    }
+}

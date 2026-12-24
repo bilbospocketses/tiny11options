@@ -1180,6 +1180,7 @@ function Invoke-Tiny11CoreBuildPipeline {
     )
 
     Import-Module (Join-Path $PSScriptRoot 'Tiny11.Iso.psm1')   -Force
+    Import-Module (Join-Path $PSScriptRoot 'Tiny11.Wim.psm1')   -Force
     # -Global: any -Force Hives reload risks demoting the module from
     # session-global to local scope per the B2 cascade-demotion model.
     # Inside a function body the demotion lands at function scope rather
@@ -1240,6 +1241,9 @@ function Invoke-Tiny11CoreBuildPipeline {
     & $ProgressCallback @{ phase='preflight'; step='Mounting install.wim for offline edit'; percent=10 }
     New-Item -ItemType Directory -Force -Path $mountDir | Out-Null
     $installWim = Join-Path $sourceDir 'sources\install.wim'
+    # An install.esd source is exported to a one-edition install.wim first; $wimIndex is
+    # the selected edition's index in the file that gets mounted (1 after that export).
+    $wimIndex = Convert-Tiny11InstallEsd -SourcesDir (Join-Path $sourceDir 'sources') -ImageIndex $ImageIndex
 
     # The Copy-Item from a mounted ISO inherits the read-only filesystem
     # attribute on copied files. DISM /Mount-Image with intent-to-modify
@@ -1251,7 +1255,7 @@ function Invoke-Tiny11CoreBuildPipeline {
     Invoke-CoreIcacls  -Path $installWim | Out-Null
     Set-ItemProperty -Path $installWim -Name IsReadOnly -Value $false -ErrorAction SilentlyContinue
 
-    $mountResult = Invoke-CoreDism -Arguments @('/English', '/Mount-Image', "/ImageFile:$installWim", "/Index:$ImageIndex", "/MountDir:$mountDir")
+    $mountResult = Invoke-CoreDism -Arguments @('/English', '/Mount-Image', "/ImageFile:$installWim", "/Index:$wimIndex", "/MountDir:$mountDir")
     if ($mountResult.ExitCode -ne 0) { throw "DISM /Mount-Image failed: $($mountResult.Output)" }
 
     # Emit a mount-state marker so the UI can surface the "Run cleanup automatically"
@@ -1269,7 +1273,7 @@ function Invoke-Tiny11CoreBuildPipeline {
         $languageCode = Get-Tiny11CoreLanguageCodeFromDismIntl -DismIntlOutput $intl.Output
 
         # Phase 3b: detect architecture (upstream lines 92-105)
-        $imageInfo = Invoke-CoreDism -Arguments @('/English', '/Get-WimInfo', "/wimFile:$installWim", "/index:$ImageIndex")
+        $imageInfo = Invoke-CoreDism -Arguments @('/English', '/Get-WimInfo', "/wimFile:$installWim", "/index:$wimIndex")
         $architecture = 'amd64'
         if ($imageInfo.Output -match 'Architecture : (\S+)') {
             $arch = $Matches[1]
@@ -1509,13 +1513,13 @@ function Invoke-Tiny11CoreBuildPipeline {
     if ($FastBuild) {
         & $ProgressCallback @{ phase='export-install-narrow'; step='Narrowing install.wim to selected edition with /Compress:fast (FastBuild)'; percent=89 }
         $installWim2 = Join-Path $sourceDir 'sources\install2.wim'
-        Invoke-Tiny11CoreImageExport -SourceImageFile $installWim -DestinationImageFile $installWim2 -SourceIndex $ImageIndex -Compress 'fast'
+        Invoke-Tiny11CoreImageExport -SourceImageFile $installWim -DestinationImageFile $installWim2 -SourceIndex $wimIndex -Compress 'fast'
         Remove-Item -Path $installWim -Force
         Rename-Item -Path $installWim2 -NewName 'install.wim'
     } else {
         & $ProgressCallback @{ phase='export-install'; step='Exporting install.wim with /Compress:max'; percent=89 }
         $installWim2 = Join-Path $sourceDir 'sources\install2.wim'
-        Invoke-Tiny11CoreImageExport -SourceImageFile $installWim -DestinationImageFile $installWim2 -SourceIndex $ImageIndex -Compress 'max'
+        Invoke-Tiny11CoreImageExport -SourceImageFile $installWim -DestinationImageFile $installWim2 -SourceIndex $wimIndex -Compress 'max'
         Remove-Item -Path $installWim -Force
         Rename-Item -Path $installWim2 -NewName 'install.wim'
     }
@@ -1584,26 +1588,15 @@ function Invoke-Tiny11CoreBuildPipeline {
     }
 
     # Phase 23: iso-create (upstream lines 529-559)
-    # Resolve oscdimg via Tiny11.Worker's Resolve-Tiny11Oscdimg helper, then invoke directly.
-    # NOTE: Tiny11.Worker.psm1 does NOT expose a standalone Invoke-OscdimgIsoCreate function;
-    # the oscdimg invocation is inlined inside Invoke-Tiny11BuildPipeline there. We reuse the
-    # Resolve-Tiny11Oscdimg path-resolver (which is exported) and do the invocation ourselves.
+    # Both steps are Tiny11.Worker's: Resolve-Tiny11Oscdimg finds oscdimg.exe, and
+    # Invoke-Tiny11Oscdimg writes the ISO and throws when that fails.
     & $ProgressCallback @{ phase='iso-create'; step='Creating bootable ISO with oscdimg'; percent=98 }
     Import-Module (Join-Path $PSScriptRoot 'Tiny11.Worker.psm1') -Force
     $oscdimgCacheDir = Join-Path $ScratchDir 'oscdimg-cache'
     New-Item -ItemType Directory -Force -Path $oscdimgCacheDir | Out-Null
     $oscdimg = Resolve-Tiny11Oscdimg -CacheDir $oscdimgCacheDir
-    if (-not $oscdimg -or -not (Test-Path $oscdimg)) {
-        throw "oscdimg.exe could not be resolved (ADK not installed and download failed). Cannot create ISO."
-    }
     # D23.2 — $sourceDir resolves to upstream's "$ScratchDisk\tiny11" structurally (Phase 1 Copy-Item mirrors upstream line 61 layout).
-    & $oscdimg '-m' '-o' '-u2' '-udfver102' `
-        "-bootdata:2#p0,e,b$sourceDir\boot\etfsboot.com#pEF,e,b$sourceDir\efi\microsoft\boot\efisys.bin" `
-        $sourceDir $OutputIso | Out-Null
-    # D23.3 — capture exit code; previously a silent | Out-Null could let build-complete fire on a failed ISO write.
-    if ($LASTEXITCODE -ne 0) {
-        throw "oscdimg failed (exit $LASTEXITCODE). ISO not created at $OutputIso."
-    }
+    Invoke-Tiny11Oscdimg -OscdimgPath $oscdimg -SourceDir $sourceDir -OutputPath $OutputIso
 
     & $ProgressCallback @{ phase='complete'; step='Build complete'; percent=100; outputPath=$OutputIso }
 

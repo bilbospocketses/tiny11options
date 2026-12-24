@@ -119,11 +119,61 @@ Describe 'Invoke-Tiny11BuildPipeline WIM-integrity gate' {
             Should -BeGreaterOrEqual 2
     }
     It 'verifies install.wim integrity post-save and post-export, and boot.wim post-save' {
-        $script:workerSource | Should -Match 'Assert-Tiny11WimIntegrity -ImagePath "\$tinyDir\\sources\\install\.wim" -Index \$ImageIndex'
+        $script:workerSource | Should -Match 'Assert-Tiny11WimIntegrity -ImagePath "\$tinyDir\\sources\\install\.wim" -Index \$wimIndex'
         $script:workerSource | Should -Match 'Assert-Tiny11WimIntegrity -ImagePath "\$tinyDir\\sources\\install\.wim" -Index 1'
         $script:workerSource | Should -Match 'Assert-Tiny11WimIntegrity -ImagePath \$bootWim -Index 2'
     }
     It 'adds /CheckIntegrity to the install.wim export' {
         $script:workerSource | Should -Match "'/Export-Image'[\s\S]*?'/CheckIntegrity'"
+    }
+}
+
+Describe 'Invoke-Tiny11BuildPipeline image index' {
+    BeforeAll {
+        $script:workerSource = Get-Content (Join-Path $PSScriptRoot '..' 'src' 'Tiny11.Worker.psm1') -Raw
+    }
+    It 'services the index Convert-Tiny11InstallEsd returns, never the source index' {
+        $script:workerSource | Should -Match '\$wimIndex = Convert-Tiny11InstallEsd -SourcesDir "\$tinyDir\\sources" -ImageIndex \$ImageIndex'
+        $script:workerSource | Should -Match 'Mount-WindowsImage -ImagePath "\$tinyDir\\sources\\install\.wim" -Index \$wimIndex'
+        $script:workerSource | Should -Match '"/SourceIndex:\$wimIndex"'
+    }
+    It 'names the shipped index in autounattend.xml: 1 after the export pass, the serviced index on FastBuild' {
+        # The export pass ships a one-image install.wim, so naming the source index there
+        # told Windows Setup to install an image that is not in the file.
+        $script:workerSource | Should -Match '\$shippedIndex = if \(\$FastBuild\) \{ \$wimIndex \} else \{ 1 \}'
+        $script:workerSource | Should -Match 'Get-Tiny11AutounattendBindings -ResolvedSelections \$ResolvedSelections -ImageIndex \$shippedIndex'
+    }
+}
+
+Describe 'Invoke-Tiny11Oscdimg' {
+    BeforeEach {
+        $script:out = Join-Path $TestDrive "$([guid]::NewGuid()).iso"
+        # A script stands in for oscdimg.exe: `exit` sets $LASTEXITCODE as a native exe does.
+        $script:good = Join-Path $TestDrive 'good.ps1'
+        Set-Content -LiteralPath $script:good -Value 'Set-Content -LiteralPath $args[-1] -Value "iso"; exit 0'
+        $script:bad = Join-Path $TestDrive 'bad.ps1'
+        Set-Content -LiteralPath $script:bad -Value 'exit 5'
+        $script:silent = Join-Path $TestDrive 'silent.ps1'
+        Set-Content -LiteralPath $script:silent -Value 'exit 0'
+    }
+    It 'returns nothing when the ISO was written' {
+        Invoke-Tiny11Oscdimg -OscdimgPath $script:good -SourceDir 'S' -OutputPath $script:out | Should -BeNullOrEmpty
+        $script:out | Should -Exist
+    }
+    It 'throws with the exit code when oscdimg fails' {
+        { Invoke-Tiny11Oscdimg -OscdimgPath $script:bad -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage '*oscdimg failed (exit 5)*'
+    }
+    It 'throws when oscdimg exits 0 without an ISO' {
+        { Invoke-Tiny11Oscdimg -OscdimgPath $script:silent -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage '*there is no ISO*'
+    }
+    It 'throws when oscdimg.exe could not be resolved' {
+        { Invoke-Tiny11Oscdimg -OscdimgPath $null -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage '*could not be resolved*'
+    }
+    It 'is the only way either pipeline writes the ISO' {
+        foreach ($name in 'Tiny11.Worker.psm1', 'Tiny11.Core.psm1') {
+            $source = Get-Content (Join-Path $PSScriptRoot '..' 'src' $name) -Raw
+            $source | Should -Match 'Invoke-Tiny11Oscdimg -OscdimgPath \$oscdimg'
+            $source | Should -Not -Match '& \$oscdimg\b'
+        }
     }
 }

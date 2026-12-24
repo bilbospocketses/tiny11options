@@ -1165,3 +1165,15 @@ Describe 'Invoke-Tiny11CoreBuildPipeline catalog-application gate (v1.0.8 audit 
         $script:coreSource | Should -Match 'Invoke-Tiny11ApplyActions[\s\S]*?-Catalog \$Catalog[\s\S]*?-ResolvedSelections \$ResolvedSelections'
     }
 }
+
+Describe 'Invoke-Tiny11CoreBuildPipeline image index' {
+    It 'converts an install.esd source and services the index that returns, never the source index' {
+        $source = Get-Content (Join-Path $PSScriptRoot '..' 'src' 'Tiny11.Core.psm1') -Raw
+        $source | Should -Match "Import-Module \(Join-Path \`$PSScriptRoot 'Tiny11\.Wim\.psm1'\)"
+        $source | Should -Match '\$wimIndex = Convert-Tiny11InstallEsd '
+        $source | Should -Match '"/ImageFile:\$installWim", "/Index:\$wimIndex"'
+        $source | Should -Match '"/wimFile:\$installWim", "/index:\$wimIndex"'
+        ([regex]::Matches($source, '-SourceIndex \$wimIndex -Compress')).Count | Should -Be 2
+        $source | Should -Not -Match '-SourceIndex \$ImageIndex'
+    }
+}

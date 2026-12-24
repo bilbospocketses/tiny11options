@@ -58,14 +58,19 @@ function Invoke-Tiny11BuildPipeline {
 
         if ((Test-Path "$tinyDir\sources\install.esd") -and -not (Test-Path "$tinyDir\sources\install.wim")) {
             & $progress @{ phase='convert'; step='Converting install.esd -> install.wim'; percent=10 }
-            Export-WindowsImage -SourceImagePath "$tinyDir\sources\install.esd" -SourceIndex $ImageIndex -DestinationImagePath "$tinyDir\sources\install.wim" -CompressionType Maximum -CheckIntegrity | Out-Null
-            Remove-Item "$tinyDir\sources\install.esd" -Force | Out-Null
         }
+        # The selected edition's index in the scratch install.wim: the source index, or 1
+        # when the edition was just exported out of an install.esd.
+        $wimIndex = Convert-Tiny11InstallEsd -SourcesDir "$tinyDir\sources" -ImageIndex $ImageIndex
+        # Its index in the SHIPPED install.wim, which is what autounattend.xml must name:
+        # the /Export-Image pass below narrows the file to that one edition (index 1);
+        # FastBuild skips the pass and ships every edition.
+        $shippedIndex = if ($FastBuild) { $wimIndex } else { 1 }
         CheckCancel
 
         & $progress @{ phase='mount'; step='Mounting install.wim'; percent=15 }
         Set-ItemProperty -Path "$tinyDir\sources\install.wim" -Name IsReadOnly -Value $false
-        Mount-WindowsImage -ImagePath "$tinyDir\sources\install.wim" -Index $ImageIndex -Path $scratchImg | Out-Null
+        Mount-WindowsImage -ImagePath "$tinyDir\sources\install.wim" -Index $wimIndex -Path $scratchImg | Out-Null
         # mount-state marker for the UI cleanup button. Worker layout differs from Core:
         # mount dir is <scratch>\scratchdir (not \mount), copied source is <scratch>\tiny11 (not \source).
         & $progress @{ phase='mount-state'; step="install.wim mounted at $scratchImg"; percent=16; mountActive=$true; mountDir=$scratchImg; sourceDir=$tinyDir }
@@ -83,7 +88,7 @@ function Invoke-Tiny11BuildPipeline {
             & $progress @{ phase='autounattend-render'; step='Rendering autounattend.xml'; percent=18 }
             $tplLocal = Join-Path (Split-Path $Catalog.Path) '..\autounattend.template.xml' | Resolve-Path | Select-Object -ExpandProperty Path
             $tplResult = Get-Tiny11AutounattendTemplate -LocalPath $tplLocal
-            $bindings = Get-Tiny11AutounattendBindings -ResolvedSelections $ResolvedSelections -ImageIndex $ImageIndex
+            $bindings = Get-Tiny11AutounattendBindings -ResolvedSelections $ResolvedSelections -ImageIndex $shippedIndex
             $renderedAutounattend = Render-Tiny11Autounattend -Template $tplResult.Content -Bindings $bindings
 
             & $progress @{ phase='autounattend-sysprep'; step='Injecting autounattend.xml into install.wim Sysprep'; percent=19 }
@@ -138,13 +143,13 @@ function Invoke-Tiny11BuildPipeline {
         # this is the gate on the shipped artifact; on the normal path the export adds
         # a second, full-resource verify.
         & $progress @{ phase='integrity-check'; step='Verifying install.wim integrity (post-save)'; percent=82 }
-        Assert-Tiny11WimIntegrity -ImagePath "$tinyDir\sources\install.wim" -Index $ImageIndex
+        Assert-Tiny11WimIntegrity -ImagePath "$tinyDir\sources\install.wim" -Index $wimIndex
 
         if ($FastBuild) {
             & $progress @{ phase='export-skip'; step='Skipping /Export-Image recovery compression (FastBuild)'; percent=85 }
         } else {
             & $progress @{ phase='export'; step='Exporting install.wim with recovery compression'; percent=85 }
-            & (Get-Tiny11DismExePath) '/Export-Image' "/SourceImageFile:$tinyDir\sources\install.wim" "/SourceIndex:$ImageIndex" "/DestinationImageFile:$tinyDir\sources\install2.wim" '/Compress:recovery' '/CheckIntegrity' | Out-Null
+            & (Get-Tiny11DismExePath) '/Export-Image' "/SourceImageFile:$tinyDir\sources\install.wim" "/SourceIndex:$wimIndex" "/DestinationImageFile:$tinyDir\sources\install2.wim" '/Compress:recovery' '/CheckIntegrity' | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "Build aborted -- dism /Export-Image failed (exit $LASTEXITCODE) for install.wim; the image was NOT shipped. Likely WIM corruption or transient host interference. Re-run the build." }
             Remove-Item -Path "$tinyDir\sources\install.wim" -Force | Out-Null
             Rename-Item -Path "$tinyDir\sources\install2.wim" -NewName 'install.wim' | Out-Null
@@ -210,7 +215,7 @@ function Invoke-Tiny11BuildPipeline {
         $oscdimg = Resolve-Tiny11Oscdimg -CacheDir $oscdimgCache
 
         & $progress @{ phase='iso'; step='Building ISO'; percent=96 }
-        & $oscdimg '-m' '-o' '-u2' '-udfver102' "-bootdata:2#p0,e,b$tinyDir\boot\etfsboot.com#pEF,e,b$tinyDir\efi\microsoft\boot\efisys.bin" $tinyDir $OutputPath | Out-Null
+        Invoke-Tiny11Oscdimg -OscdimgPath $oscdimg -SourceDir $tinyDir -OutputPath $OutputPath
 
         & $progress @{ phase='complete'; step='Build complete'; percent=100; outputPath=$OutputPath }
     } finally {
@@ -256,4 +261,21 @@ function Resolve-Tiny11Oscdimg {
     return $local
 }
 
-Export-ModuleMember -Function Invoke-Tiny11BuildPipeline, Resolve-Tiny11Oscdimg
+function Invoke-Tiny11Oscdimg {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][AllowNull()][AllowEmptyString()][string]$OscdimgPath,
+        [Parameter(Mandatory)][string]$SourceDir,
+        [Parameter(Mandatory)][string]$OutputPath
+    )
+    # Writes the bootable ISO, or throws: both pipelines report 'Build complete' right after
+    # this call, so a failed write must never return.
+    if (-not $OscdimgPath -or -not (Test-Path -LiteralPath $OscdimgPath)) {
+        throw 'oscdimg.exe could not be resolved (ADK not installed and download failed). Cannot create ISO.'
+    }
+    & $OscdimgPath '-m' '-o' '-u2' '-udfver102' "-bootdata:2#p0,e,b$SourceDir\boot\etfsboot.com#pEF,e,b$SourceDir\efi\microsoft\boot\efisys.bin" $SourceDir $OutputPath | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "oscdimg failed (exit $LASTEXITCODE). ISO not created at $OutputPath." }
+    if (-not (Test-Path -LiteralPath $OutputPath)) { throw "oscdimg reported success but there is no ISO at $OutputPath." }
+}
+
+Export-ModuleMember -Function Invoke-Tiny11BuildPipeline, Resolve-Tiny11Oscdimg, Invoke-Tiny11Oscdimg
