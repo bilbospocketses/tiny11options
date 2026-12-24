@@ -105,7 +105,7 @@ const state = {
     scratchDir: window.__autoScratchPath || null,
     outputPath: null,
     // v1.0.9: tracks whether outputPath is still the auto-derived value
-    // (<scratchDir>\tiny11.iso or tiny11core.iso) vs a user-customized one.
+    // (see buildAutoOutputPath) vs a user-customized one.
     // autofillOutputPath + syncOutputFilenameToMode only write to outputPath
     // when this is true. User input or Browse-result flips it false.
     outputPathIsAuto: true,
@@ -136,6 +136,7 @@ const state = {
     sourceError: '',
     scratchError: '',
     outputError: '',
+    outputExists: false,       // the output ISO is there already, so the build will replace it
     validatingScratch: false,
     validatingOutput: false,
     validatingStart: 0,        // Date.now() when validation kicked off — drives the elapsed counter
@@ -254,6 +255,12 @@ function dispatchOutputValidation(path) {
     ps({ type: 'validate-output', payload: { path } });
 }
 
+// The path may never have been checked (the prefilled one is not), and an ISO may have appeared there since.
+function checkOutputForBuildStep() {
+    state.outputExists = false;
+    dispatchOutputValidation(state.outputPath);
+}
+
 function updateValidationSpinnerText() {
     const node = document.getElementById('iso-status-text');
     if (!node) return;
@@ -264,17 +271,14 @@ function updateValidationSpinnerText() {
 // scratchDir + coreMode. Returns null when scratchDir is empty (caller
 // should handle / skip). Used by autofillOutputPath + syncOutputFilenameToMode.
 //
-// v1.0.11: output now lands in the PARENT of scratchDir, not inside it. This
-// pairs with AutoScratchPath.Generate() — the default scratch
-// "<Documents>\tiny11_outputs\tiny11-<hex>" yields output
-// "<Documents>\tiny11_outputs\tiny11.iso" (or tiny11core.iso). Customized scratch
-// "<X>\my-scratch" yields "<X>\tiny11.iso". The scratch parent is the durable
-// "outputs folder" the user thinks in; the hex-suffixed leaf is build-instance
-// scratch that gets cleaned up post-build.
+// The default scratch folder is a hidden place under %LOCALAPPDATA%, so its ISO goes to the user's own
+// "<Documents>\tiny11_outputs". With a scratch folder the user picked, "<X>\my-scratch", it goes beside that folder:
+// "<X>\tiny11.iso".
 function buildAutoOutputPath() {
     if (!state.scratchDir) return null;
     const trimmed = state.scratchDir.replace(/[\\/]+$/, '');
     const filename = state.coreMode ? 'tiny11core.iso' : 'tiny11.iso';
+    if (state.scratchDir === window.__autoScratchPath && window.__defaultOutputFolder) return `${window.__defaultOutputFolder}\\${filename}`;
     // Use whichever separator the scratchDir already uses; default to backslash on Windows.
     const sep = (trimmed.includes('/') && !trimmed.includes('\\')) ? '/' : '\\';
     const lastSep = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
@@ -289,12 +293,9 @@ function buildAutoOutputPath() {
     return parent + sep + filename;
 }
 
-// When the user picks or types a scratch directory, fill the output ISO path with
-// "<parent-of-scratchDir>\tiny11.iso" (or tiny11core.iso in Core mode) — but only
-// when outputPathIsAuto is true so we never clobber a custom value. v1.0.11: output
-// is in scratchDir's PARENT (the durable outputs folder), not inside scratchDir
-// (which is a per-build temp). The build pipeline writes via oscdimg using the
-// resolved output path, so this relocation is transparent to packing.
+// When the user picks or types a scratch directory, the output ISO path follows (see
+// buildAutoOutputPath) — but only when outputPathIsAuto is true so we never clobber a
+// custom value.
 // v1.0.9: renamed from prefillOutputIfEmpty (post-Task-2 the guard is
 // state.outputPathIsAuto, not state.outputPath emptiness — name now matches).
 function autofillOutputPath() {
@@ -446,6 +447,7 @@ function goToStep(target, opts) {
     if (target === 'customize' && state.coreMode) return; // Customize is skipped in Core mode
     state.step = target;
     state.drilledCategory = null;
+    if (target === 'build') checkOutputForBuildStep();
     renderStep();
     if (opts && opts.focusSelector) {
         // After render commits, focus the target field for edit-link UX (Task 5).
@@ -551,6 +553,8 @@ function renderIdleCtaCard() {
     const estHint = `Estimated 20–40 min for a ${buildMode} build.`;
     return el('div', { class: 'step3-card step3-cta-card' },
         el('p', { class: 'step3-cta-hint' }, estHint),
+        state.outputExists ? el('p', { class: 'step3-cta-warning', role: 'status' }, '⚠ The output ISO already exists. This build will replace it.') : null,
+        state.outputError ? el('div', { class: 'error', role: 'alert' }, state.outputError) : null,
         el('button', {
             class: 'primary step3-cta-button',
             disabled: buildDisabled,
@@ -674,6 +678,7 @@ function backToBuild() {
     // A failed cleanup keeps Build ISO disabled. That is right while the image is still mounted, but not after a
     // finished build, where only leftover folders remain.
     if (!state.mountActive && !state.cleaning) state.cleanupStatus = null;
+    checkOutputForBuildStep();
     renderStep();
 }
 
@@ -1445,6 +1450,7 @@ onPs(msg => {
         if (p.path && p.path !== state.outputPath) return;  // stale response
         state.validatingOutput = false;
         state.outputError = p.valid ? '' : (p.message || 'Validation failed.');
+        state.outputExists = p.exists === true;
         renderStep();
     } else if (msg.type === 'browse-result') {
         if (!p.path) return; // user cancelled the dialog

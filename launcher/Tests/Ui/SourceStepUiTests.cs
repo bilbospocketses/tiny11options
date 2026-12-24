@@ -73,4 +73,17 @@ public class SourceStepUiTests : UiTest
         await Expect(ui.Scratch).ToHaveValueAsync(UiPage.AutoScratch);
         await Expect(ui.Next).ToBeEnabledAsync();
     });
+
+    [Fact]
+    public Task TheSuggestedIso_StaysInDocumentsForTheDefaultScratchFolder_AndFollowsAChosenOne() => RunAsync(async ui =>
+    {
+        await Expect(ui.Output).ToHaveValueAsync(UiPage.OutputFolder + @"\tiny11.iso");
+        await ui.Page.Locator("#core-mode").CheckAsync();
+        await Expect(ui.Output).ToHaveValueAsync(UiPage.OutputFolder + @"\tiny11core.iso");
+
+        await ui.EnterAsync(ui.Scratch, @"E:\big\my-scratch");
+        await Expect(ui.Output).ToHaveValueAsync(@"E:\big\tiny11core.iso");
+        await ui.EnterAsync(ui.Scratch, "");
+        await Expect(ui.Output).ToHaveValueAsync(UiPage.OutputFolder + @"\tiny11core.iso");
+    });
 }

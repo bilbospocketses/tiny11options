@@ -81,7 +81,9 @@ public class BuildHandlers : IBridgeHandler
             return Error("Output ISO path is required. Set the Output ISO field on the Build step before clicking Build ISO.");
         if (string.IsNullOrWhiteSpace(src))
             return Error("Source path is required. Choose an ISO or DVD on Step 1 before building.");
-        PathValidationHandlers.CreateDefaultOutputsFolder(outputIso);
+        if (PathValidationHandlers.OutputConflict(outputIso, src, scratchDir) is { } conflict)
+            return Error(conflict);
+        PathValidationHandlers.CreateDefaultOutputFolder(outputIso);
 
         // Reset per-run flags BEFORE spawning the build process so a prior cancelled
         // run's flag state doesn't bleed into this one. Without the reset,

@@ -137,16 +137,17 @@ public partial class MainWindow : Window
             await WebView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
                 $"window.__appVersion = {appVersionJs};");
 
-            // Inject a candidate scratch-directory path so ui/app.js can initialize
-            // state.scratchDir at boot. v1.0.9 makes scratch a required field on
-            // Step 1; auto-populating with %TEMP%\tiny11-<random8hex> satisfies
-            // the required-field gate without breaking today's no-typing convenience
-            // (user can overwrite, and the build pipeline still creates the dir at
-            // build time). Pattern parallels __appVersion above.
+            // The paths the user starts with (see AutoScratchPath). They fill the
+            // required fields on Step 1, so no typing is needed. The ISO's folder
+            // goes in separately, because the page picks the file name by mode.
             var autoScratchPathJs = System.Text.Json.JsonSerializer.Serialize(
                 Tiny11Options.Launcher.Gui.AutoScratchPath.Generate());
             await WebView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
                 $"window.__autoScratchPath = {autoScratchPathJs};");
+            var defaultOutputFolderJs = System.Text.Json.JsonSerializer.Serialize(
+                Tiny11Options.Launcher.Gui.AutoScratchPath.DefaultOutputFolder());
+            await WebView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
+                $"window.__defaultOutputFolder = {defaultOutputFolderJs};");
 
             // The version keeps WebView2's cache from serving the previous version's page (see ui/index.html).
             WebView.Source = new Uri($"http://app.local/index.html?v={Tiny11Options.Launcher.Gui.AppVersion.UrlQueryValue()}");

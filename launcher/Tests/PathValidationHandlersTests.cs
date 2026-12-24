@@ -196,16 +196,111 @@ public class PathValidationHandlersTests
     }
 
     [Fact]
-    public void CreateDefaultOutputsFolder_CreatesOnlyThatFolder()
+    public void CreateDefaultOutputFolder_CreatesOnlyThatFolder()
     {
         var outputs = MissingOutputsFolder();
         try
         {
-            PathValidationHandlers.CreateDefaultOutputsFolder(Path.Combine(outputs, "sub", "x.iso"), outputs);
+            PathValidationHandlers.CreateDefaultOutputFolder(Path.Combine(outputs, "sub", "x.iso"), outputs);
             Assert.False(Directory.Exists(outputs));
-            PathValidationHandlers.CreateDefaultOutputsFolder(Path.Combine(outputs, "x.iso"), outputs);
+            PathValidationHandlers.CreateDefaultOutputFolder(Path.Combine(outputs, "x.iso"), outputs);
             Assert.True(Directory.Exists(outputs));
         }
         finally { if (Directory.Exists(outputs)) Directory.Delete(outputs); }
+    }
+
+    // -----------------------------------------------------------------------
+    // Folders the build would delete
+    // -----------------------------------------------------------------------
+
+    private static string NewScratch() => Directory.CreateTempSubdirectory("tiny11-test-scratch-").FullName;
+
+    [Theory]
+    [InlineData("tiny11")]
+    [InlineData("scratchdir")]
+    [InlineData("source")]
+    [InlineData("mount")]
+    public void ValidateScratchPath_RefusesAWorkFolderThatIsNotOurs(string name)
+    {
+        var scratch = NewScratch();
+        try
+        {
+            var folder = Path.Combine(scratch, name);
+            Directory.CreateDirectory(folder);
+            Assert.Equal((true, ""), PathValidationHandlers.ValidateScratchPath(scratch));
+
+            File.WriteAllText(Path.Combine(folder, "mine.txt"), "");
+            var (valid, message) = PathValidationHandlers.ValidateScratchPath(scratch);
+            Assert.False(valid);
+            Assert.Contains(folder, message);
+
+            File.WriteAllText(folder + ".tiny11", "");
+            Assert.Equal((true, ""), PathValidationHandlers.ValidateScratchPath(scratch));
+        }
+        finally { Directory.Delete(scratch, recursive: true); }
+    }
+
+    [Fact]
+    public void ValidateScratchPath_RefusesAFileWithTheNameOfAWorkFolder()
+    {
+        var scratch = NewScratch();
+        try
+        {
+            File.WriteAllText(Path.Combine(scratch, "source"), "");
+            Assert.False(PathValidationHandlers.ValidateScratchPath(scratch).Valid);
+        }
+        finally { Directory.Delete(scratch, recursive: true); }
+    }
+
+    [Fact]
+    public void OutputConflict_NamesTheSourceIsoAndTheWorkFolders()
+    {
+        var root = Path.GetTempPath();
+        var scratch = Path.Combine(root, "s");
+        var source = Path.Combine(root, "win.iso");
+        string? Conflict(string output) => PathValidationHandlers.OutputConflict(output, source, scratch);
+
+        Assert.Contains("source ISO", Conflict(Path.Combine(root, "x", "..", "WIN.iso")));
+        foreach (var name in new[] { "tiny11", "scratchdir", "source", "mount" })
+            Assert.Contains(Path.Combine(scratch, name), Conflict(Path.Combine(scratch, name, "deep", "out.iso")));
+        Assert.Null(Conflict(Path.Combine(scratch, "tiny11.iso")));
+        Assert.Null(Conflict(Path.Combine(scratch, "tiny11-isos", "out.iso")));
+        Assert.Null(PathValidationHandlers.OutputConflict(Path.Combine(root, "out.iso"), "D", ""));
+    }
+
+    [Fact]
+    public void ATrailingSeparator_IsFineForAFolder_AndNotForAFile()
+    {
+        var scratch = NewScratch();
+        try
+        {
+            var folder = Path.Combine(scratch, "new") + Path.DirectorySeparatorChar;
+            Assert.Equal((true, ""), PathValidationHandlers.ValidateScratchPath(folder));
+            Assert.Contains("not a file", PathValidationHandlers.ValidateOutputPath(folder).Message);
+        }
+        finally { Directory.Delete(scratch, recursive: true); }
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task ValidateOutput_SaysWhetherTheIsoExists()
+    {
+        var file = Path.GetTempFileName();
+        async System.Threading.Tasks.Task<bool> ExistsAsync()
+        {
+            var reply = await new PathValidationHandlers().HandleAsync("validate-output", new System.Text.Json.Nodes.JsonObject { ["path"] = file });
+            Assert.True(reply!.Payload!["valid"]!.GetValue<bool>());
+            return reply.Payload["exists"]!.GetValue<bool>();
+        }
+        Assert.True(await ExistsAsync());
+        File.Delete(file);
+        Assert.False(await ExistsAsync());
+    }
+
+    [Fact]
+    public void BothDefaultFolders_AreAcceptedWhileMissing()
+    {
+        // Whether they are missing depends on the PC. Either way a path in them must pass.
+        Assert.Equal((true, ""), PathValidationHandlers.ValidateScratchPath(Path.Combine(Gui.AutoScratchPath.DefaultScratchParent(), "tiny11-" + Guid.NewGuid().ToString("N"))));
+        Assert.Equal((true, ""), PathValidationHandlers.ValidateOutputPath(Path.Combine(Gui.AutoScratchPath.DefaultOutputFolder(), Guid.NewGuid().ToString("N") + ".iso")));
     }
 }

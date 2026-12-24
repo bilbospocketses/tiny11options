@@ -14,8 +14,9 @@ namespace Tiny11Options.Launcher.Tests.Ui;
 /// SentAsync lists what the page posted to it.
 public sealed class UiPage
 {
-    public const string AutoScratch = @"C:\Users\u\Documents\tiny11_outputs\tiny11-abcd1234";
-    public const string AutoOutput = @"C:\Users\u\Documents\tiny11_outputs\tiny11.iso";
+    public const string AutoScratch = @"C:\Users\u\AppData\Local\tiny11options\scratch\tiny11-abcd1234";
+    public const string OutputFolder = @"C:\Users\u\Documents\tiny11_outputs";
+    public const string AutoOutput = OutputFolder + @"\tiny11.iso";
     public const string MountDir = @"C:\s\mount";
     public const string SourceDir = @"C:\s\source";
 
@@ -52,6 +53,7 @@ public sealed class UiPage
             window.__tinyCatalog = {{catalog}};
             window.__appVersion = 'v9.9.9';
             window.__autoScratchPath = {{JsonSerializer.Serialize(AutoScratch)}};
+            window.__defaultOutputFolder = {{JsonSerializer.Serialize(OutputFolder)}};
             window.__sent = [];
             window.__listeners = [];
             window.chrome = window.chrome || {};
@@ -144,6 +146,7 @@ public sealed class UiPage
     {
         await LoadIsoAsync();
         await Crumb("build").ClickAsync();
+        await SendAsync("validated-output", new { path = AutoOutput, valid = true, message = "", exists = false });
         await BuildIso.ClickAsync();
     }
 

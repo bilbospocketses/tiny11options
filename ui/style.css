@@ -1131,6 +1131,7 @@ section.build button.primary {
 
 .step3-cta-card { text-align: center; padding: 20px; }
 .step3-cta-hint { font-size: 12px; color: var(--section-heading-color); margin: 0 0 12px; }
+.step3-cta-warning { font-size: 13px; color: var(--warn-fg); margin: 0 0 12px; }
 .step3-cta-button {
     padding: 12px 28px;
     font-size: 15px;

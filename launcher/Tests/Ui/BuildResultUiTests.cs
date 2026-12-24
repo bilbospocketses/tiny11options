@@ -182,4 +182,24 @@ public class BuildResultUiTests : UiTest
         await ui.SendAsync("cleanup-progress", new { step = "Removing", percent = 60 });
         await Expect(ui.Button("⚠ Run cleanup automatically")).ToBeDisabledAsync();
     });
+
+    [Fact]
+    public Task AnExistingOutputIso_IsPointedOutOnStep3_WithoutBlockingTheBuild() => RunAsync(async ui =>
+    {
+        var warning = ui.Page.GetByText("The output ISO already exists. This build will replace it.");
+        await ui.LoadIsoAsync();
+        await ui.Crumb("build").ClickAsync();
+        Assert.Equal(UiPage.AutoOutput, (await ui.SentOnceAsync("validate-output"))["path"]!.ToString());
+        await Expect(warning).ToHaveCountAsync(0);
+        await ui.SendAsync("validated-output", new { path = UiPage.AutoOutput, valid = true, message = "", exists = true });
+        await Expect(warning).ToBeVisibleAsync();
+
+        await ui.BuildIso.ClickAsync();
+        await ui.SendAsync("build-complete", new { outputPath = UiPage.AutoOutput });
+        await ui.Button("Back to build").ClickAsync();
+        Assert.Equal(2, (await ui.SentAsync("validate-output")).Count);
+        await ui.SendAsync("validated-output", new { path = UiPage.AutoOutput, valid = true, message = "", exists = false });
+        await Expect(ui.BuildIso).ToBeEnabledAsync();
+        await Expect(warning).ToHaveCountAsync(0);
+    });
 }
