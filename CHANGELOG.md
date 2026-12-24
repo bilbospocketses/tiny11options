@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`oscdimg.exe` is checked before it runs as administrator.** The download is compared with a pinned SHA-256 and gets its name only after that, and the copy in the scratch folder is checked again on every use. It is fetched before the long work, so a PC without internet fails in the first minute and not after half an hour.
 - **The folder of the output ISO is created when it does not exist,** and an output path inside a work folder is refused, because the build deletes that folder.
 - **Scratch folders with `[` or `]` in their name work.**
+- **A second build at the same time is refused at once.** The registry hives a build loads have fixed, machine-wide names, so two builds broke each other; the second one unloaded the hives of the first. One machine-wide lock now covers both modes, and the cleanup too.
+- **The cleanup says "complete" only when it is.** It reported success when it found neither folder, for example because the user name in the path has an accent and the path arrived damaged, and also when the source folder could not be deleted. It now writes and reads paths as UTF-8, touches only folders that a build created, and stops with "reboot required", keeping both folders, while DISM still lists the image as mounted. Its tools are started from `System32`, not from the `PATH`.
+- **Warnings of a build reach the user.** They were printed as plain text, which the launcher ignores. They now appear as a progress step and in the build log, and Core also writes them to `tiny11-core-build.log`.
 
 ### Added
 

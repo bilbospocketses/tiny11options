@@ -31,6 +31,23 @@ Describe 'Invoke-Tiny11HostTool' {
     }
 }
 
+Describe 'Set-Tiny11Utf8Output' {
+    It 'makes a child script write its console output in UTF-8, without a byte order mark' {
+        # As the launcher does it: a hidden child with a redirected stdout.
+        $child = Join-Path $TestDrive 'utf8.ps1'
+        Set-Content -LiteralPath $child -Value 'param($m) Import-Module $m; Set-Tiny11Utf8Output; [Console]::WriteLine("C:\Users\J" + [char]0xFC + "rgen")'
+        $module = (Resolve-Path (Join-Path $PSScriptRoot '..' 'src' 'Tiny11.Hives.psm1')).Path
+        $psi = [System.Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path, "-NoProfile -File `"$child`" `"$module`"")
+        $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+        $p = [System.Diagnostics.Process]::Start($psi)
+        $bytes = [System.IO.MemoryStream]::new()
+        $p.StandardOutput.BaseStream.CopyTo($bytes)
+        $p.WaitForExit()
+        $expected = [System.Text.UTF8Encoding]::new($false).GetBytes("C:\Users\J$([char]0xFC)rgen$([Environment]::NewLine)")
+        [Convert]::ToHexString($bytes.ToArray()) | Should -Be ([Convert]::ToHexString($expected))
+    }
+}
+
 Describe 'reg.exe wrappers under a caller that uses ErrorActionPreference Stop' {
     BeforeEach {
         $script:fakeReg = Join-Path $TestDrive 'reg.ps1'
