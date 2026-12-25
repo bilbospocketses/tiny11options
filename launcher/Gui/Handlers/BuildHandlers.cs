@@ -548,7 +548,7 @@ public class BuildHandlers : IBridgeHandler
         {
             try
             {
-                using var p = Process.Start(DismountStartInfo(src));
+                using var p = WindowsPowerShell.Start(DismountStartInfo(src));
                 if (p is null) return;
                 if (!p.WaitForExit(10_000))
                 {
