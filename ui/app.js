@@ -157,6 +157,9 @@ const state = {
     // are carried in the marker so JS doesn't have to derive them (Core
     // and Worker use different scratch-layout conventions).
     mountActive: false,
+    // The last build left work folders behind: the launcher looks when a build ends. Also true without a mount, as after
+    // a cancel during the copy, when gigabytes are there already.
+    leftover: false,
     mountDir: null,
     sourceDir: null,
     // Cleanup spinner flow (2026-05-11 redesign): when the user invokes
@@ -546,7 +549,8 @@ function renderStep3SummaryCards() {
 }
 
 function renderIdleCtaCard() {
-    const buildDisabled = state.cleaning || (state.cleanupStatus && state.cleanupStatus.kind === 'error') || state.updateApplying;
+    // After a failed cleanup only while the image is still mounted: the next build clears mere leftovers by itself.
+    const buildDisabled = state.cleaning || (state.cleanupStatus && state.cleanupStatus.kind === 'error') && state.mountActive || state.updateApplying;
     const buildMode = state.coreMode
         ? (state.fastBuild ? 'Core + Fast build' : 'Core')
         : (state.fastBuild ? 'Standard + Fast build' : 'Standard');
@@ -570,6 +574,7 @@ function renderIdleCtaCard() {
                 state.cleanupStatus = null;
                 state.pendingCleanupAfterCancel = false;
                 state.mountActive = false;
+                state.leftover = false;
                 renderStep();
                 ps({
                     type: 'start-build',
@@ -604,6 +609,9 @@ function renderIdleCtaCard() {
 //      the unmount, every link goes before anything recursive runs, in the order of Remove-Tiny11FolderLink
 //      (src/Tiny11.Actions.Filesystem.psm1): walk without entering a link, take over a folder that cannot be listed, that
 //      one only, and stop if it still cannot be. /SKIPSL and /L are the second line of defense.
+//      All of it goes by a drive letter that stands for the mount folder, as in Use-Tiny11ShortPath
+//      (src/Tiny11.Hives.psm1): Windows PowerShell, takeown and icacls stop at 260 characters, which folders of the image
+//      pass below the default scratch folder. Without a free letter, the real path has to do.
 //   4. The source folder goes only after the mount folder has gone. The build put a marker file beside each folder,
 //      which says that the folder is its own; a marker goes only after its folder, or a later folder of the user's with
 //      that name would count as the build's.
@@ -636,8 +644,12 @@ function buildCleanupCommands(mount, source) {
         '$root = Get-Item -LiteralPath $mount -Force -ErrorAction SilentlyContinue',
         'if ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) { $root.Delete() }',
         'if (Test-Path -LiteralPath $mount) {',
+        '    $at = $mount',
+        '    $used = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name })',
+        '    $letter = 90..71 | ForEach-Object { "$([char]$_)" } | Where-Object { $_ -notin $used } | Select-Object -First 1',
+        '    if ($letter) { subst "${letter}:" $mount; if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath "${letter}:\\")) { $at = "${letter}:\\" } }',
         '    try {',
-        '        $folders = New-Object System.Collections.Stack; $folders.Push($mount)',
+        '        $folders = New-Object System.Collections.Stack; $folders.Push($at)',
         '        while ($folders.Count) {',
         '            $folder = $folders.Pop()',
         '            try { $items = @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop) }',
@@ -649,10 +661,12 @@ function buildCleanupCommands(mount, source) {
         '                } elseif ($isFolder) { $folders.Push($i.FullName) }',
         '            }',
         '        }',
-        '    } catch { Write-Warning "STOPPED: $folder may hold a link to a folder of this PC, and it could not be checked or removed. Nothing else was deleted. Restart the PC and paste this again. $_"; return }',
-        "    $yes = if (((cmd /d /c 'choice <nul 2>nul') -join ' ') -match '\\[(\\w),') { $Matches[1] } else { 'Y' }",
-        '    takeown /F $mount /A /R /SKIPSL /D $yes',
-        "    icacls $mount /grant '*S-1-5-32-544:F' /T /C /L",
+        "        $yes = if (((cmd /d /c 'choice <nul 2>nul') -join ' ') -match '\\[(\\w),') { $Matches[1] } else { 'Y' }",
+        '        takeown /F $at /A /R /SKIPSL /D $yes',
+        "        icacls $at /grant '*S-1-5-32-544:F' /T /C /L",
+        '        foreach ($i in @(Get-ChildItem -LiteralPath $at -Force)) { Remove-Item -LiteralPath $i.FullName -Recurse -Force -ErrorAction SilentlyContinue }',
+        '    } catch { Write-Warning "STOPPED: $folder (in $mount) may hold a link to a folder of this PC, and it could not be checked or removed. Nothing else was deleted. Restart the PC and paste this again. $_"; return',
+        '    } finally { if ($at -ne $mount) { subst "${letter}:" /D } }',
         '    Remove-Item -LiteralPath $mount -Recurse -Force -ErrorAction SilentlyContinue',
         '}',
         'if (Test-Path -LiteralPath $mount) { Write-Warning "STOPPED: $mount is still in use. $source was kept, because DISM may need it. Restart the PC and paste this again."; return }',
@@ -683,6 +697,8 @@ function startCleanupFlow() {
 
 // Leaves the result of the last build, so another one can start.
 function backToBuild() {
+    // The cleanup after a finished build is optional, and this is the user's no.
+    if (state.completed) state.leftover = false;
     state.buildError = null;
     state.completed = null;
     state.openFolderError = '';
@@ -753,7 +769,7 @@ function renderCleanupRecipe() {
 // PS script). Status is rendered in Step 3, not here — the user follows the
 // spinner there.
 function renderCleanupBlock() {
-    if (!state.mountActive) return null;
+    if (!state.mountActive && !state.leftover) return null;
     const mount  = state.mountDir  || '';
     const source = state.sourceDir || '';
     if (!mount || !source) return null;
@@ -770,7 +786,10 @@ function renderCleanupBlock() {
 
     return el('div', { class: 'core-cleanup' },
         el('p', { class: 'core-cleanup-intro' },
-            '⚠ install.wim is currently mounted at the path below. Click the button to run cleanup automatically (you will be returned to the Build step where a spinner tracks progress), or run the commands in an elevated PowerShell window manually:'
+            (state.mountActive
+                ? '⚠ install.wim is currently mounted at the path below. '
+                : '⚠ The build left its work folders in the scratch directory, where they can take up several gigabytes. ')
+            + 'Click the button to run cleanup automatically (you will be returned to the Build step where a spinner tracks progress), or run the commands in an elevated PowerShell window manually:'
         ),
         cleanupButton,
         el('p', { style: 'margin-top: 12px; font-size: 0.9em;' }, 'Manual fallback (run in elevated PowerShell):'),
@@ -856,10 +875,8 @@ function renderProgressCard() {
         el('div', { class: 'row cancel-row' },
             el('button', { disabled: state.canceling, onclick: cancelBuild }, 'Cancel build'),
             el('button', {
-                disabled: state.canceling || state.cleaning || !state.mountActive,
-                title: state.mountActive
-                    ? 'Cancel the in-progress build and then automatically clean the scratch mount + source directories.'
-                    : 'Cleanup is only available once install.wim is mounted.',
+                disabled: state.canceling || state.cleaning,
+                title: 'Cancel the in-progress build and then automatically delete the folders it made in the scratch directory.',
                 onclick: cancelBuildAndCleanup
             }, 'Cancel build & clean up'),
         ),
@@ -883,7 +900,8 @@ function renderProgressCard() {
 function renderCompletionCleanupBlock() {
     const mount  = state.mountDir  || '';
     const source = state.sourceDir || '';
-    if (!mount || !source) return null;
+    // A Standard build clears its folders itself. The block stays after a cleanup, for its result.
+    if (!mount || !source || (!state.leftover && !state.cleanupStatus)) return null;
 
     const tooltip = 'Deletes the temporary directories created during the build. The output ISO at the path above is preserved -- the script refuses to run if the ISO falls inside one of the cleanup targets.';
 
@@ -893,8 +911,8 @@ function renderCompletionCleanupBlock() {
         // v1.0.8 audit WARNING ui B3: use state.cleaning instead of the dead
         // state.cleanupRequested latch (never declared in state initializer;
         // never reset). state.cleaning is already managed by the cleanup flow.
-        disabled: state.cleaning,
-        style: 'padding: 8px 16px; border-radius: 4px; cursor: ' + (state.cleaning ? 'not-allowed' : 'pointer') + ';' + (state.cleaning ? ' opacity: 0.55;' : ''),
+        disabled: state.cleaning || !state.leftover,
+        style: 'padding: 8px 16px; border-radius: 4px; cursor: ' + (state.cleaning || !state.leftover ? 'not-allowed' : 'pointer') + ';' + (state.cleaning || !state.leftover ? ' opacity: 0.55;' : ''),
         onclick: () => {
             if (state.cleaning) return;
             state.cleaning = true;
@@ -1504,11 +1522,20 @@ onPs(msg => {
     }
 });
 
+// The result of a build names the work folders that are still there, if any.
+function noteLeftover(result) {
+    state.leftover = !!result.leftover;
+    if (!result.leftover) return;
+    state.mountDir = result.leftover.mountDir;
+    state.sourceDir = result.leftover.sourceDir;
+}
+
 // Extended onPs handler — Task 22 build-progress/complete/error + profile-saved + handler-error.
 onPs(msg => {
     const p = msg.payload || {};
-    if (msg.type === 'build-progress' && p.phase === 'warning') {
-        // Kept for the result card: the next progress marker would replace it within moments.
+    if (msg.type === 'build-progress' && (p.phase === 'warning' || p.phase === 'cleanup-warn')) {
+        // Kept for the result card: the next marker would replace it within moments. cleanup-warn is the Standard
+        // pipeline's word that it could not delete its work folders.
         state.buildWarnings.push(p.step || '');
     } else if (msg.type === 'build-progress') {
         // mount-state markers carry mountActive / mountDir / sourceDir. They
@@ -1527,12 +1554,20 @@ onPs(msg => {
     } else if (msg.type === 'build-complete') {
         state.building = false;
         state.canceling = false;
+        noteLeftover(p);
         state.completed = p;
         state.lastBuiltIso = p.outputPath || '';
         renderStep();
     } else if (msg.type === 'build-error') {
         state.building = false;
         state.canceling = false;
+        noteLeftover(p);
+        if (state.pendingCleanupAfterCancel && !state.leftover && !state.mountActive) {
+            // Canceled before anything was copied.
+            state.pendingCleanupAfterCancel = false;
+            state.cleaning = false;
+            state.cleanupStatus = null;
+        }
         if (state.pendingCleanupAfterCancel) {
             state.pendingCleanupAfterCancel = false;
             state.cleanupStatus = { kind: 'progress', message: 'Starting cleanup…' };
@@ -1559,6 +1594,7 @@ onPs(msg => {
         state.cleaning = false;
         state.cleanupStatus = { kind: 'success', message: p.message || 'Cleanup complete.' };
         state.mountActive = false;
+        state.leftover = false;
         renderStep();
     } else if (msg.type === 'cleanup-error') {
         state.cleaning = false;
