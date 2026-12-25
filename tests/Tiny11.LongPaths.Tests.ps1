@@ -247,7 +247,7 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real links, roboco
     }
     It 'makes its links where only administrators can change them' {
         $mount = New-MountPath -In $env:TEMP
-        $sddl = Invoke-Ps51 "Use-Tiny11ShortPath -Path '$mount' -Script { param(`$Short) (Get-Acl -LiteralPath (Split-Path -Parent (Split-Path -Parent `$Short))).Sddl }"
+        $sddl = @(Invoke-Ps51 "Use-Tiny11ShortPath -Path '$mount' -Script { param(`$Short) (Get-Acl -LiteralPath (Split-Path -Parent (Split-Path -Parent `$Short))).Sddl }")
         $sddl.Count | Should -Be 1
         $sddl[0] | Should -Match '^O:BA.*D:P'     # P: nothing is inherited
         @([regex]::Matches($sddl[0], ';;;([^)]+)\)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique) | Should -Be @('BA', 'SY')
