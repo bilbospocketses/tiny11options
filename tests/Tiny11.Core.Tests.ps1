@@ -13,6 +13,13 @@ Describe 'Get-Tiny11CoreAppxPrefixes' {
         @(Get-Tiny11CoreAppxPrefixes | Where-Object { $_ -notmatch '^[A-Za-z0-9.]+_$' }) | Should -BeNullOrEmpty
     }
 
+    It 'names no app that the catalog does not name: only there does the build look again whether an app is gone' {
+        $catalog = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../catalog/catalog.json') -Raw | ConvertFrom-Json
+        $names = @($catalog.items.actions | Where-Object type -eq 'provisioned-appx' | ForEach-Object packagePrefix)
+        $names.Count | Should -BeGreaterThan 0
+        @(Get-Tiny11CoreAppxPrefixes | Where-Object { $_.TrimEnd('_') -notin $names }) | Should -BeNullOrEmpty
+    }
+
     It 'contains known consumer-app entries' {
         $prefixes = Get-Tiny11CoreAppxPrefixes
         $prefixes | Should -Contain 'Microsoft.BingNews_'

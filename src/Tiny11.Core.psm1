@@ -1594,6 +1594,11 @@ function Invoke-Tiny11CoreBuildPipeline {
 
         # Phase 4: appx-removal (upstream lines 111-128)
         & $ProgressCallback @{ phase='appx-removal'; step="Removing provisioned apps"; percent=15 }
+        # The apps of the catalog, here and not with its other actions in phase 9: before any hive of
+        # the image is loaded, see Invoke-Tiny11AppRemoval. Then Core's own list.
+        if ($Catalog -and $ResolvedSelections) {
+            Invoke-Tiny11AppRemoval -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $mountDir -ProgressCallback $ProgressCallback -PercentFrom 15 -PercentTo 18
+        }
         $appxPrefixes = Get-Tiny11CoreAppxPrefixes
         # A failed listing must stop the build: as an empty list it would remove nothing, and
         # the ISO would be reported as good.

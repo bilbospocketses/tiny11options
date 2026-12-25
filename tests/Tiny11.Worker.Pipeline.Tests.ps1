@@ -376,6 +376,122 @@ Describe 'Invoke-Tiny11BuildPipeline' {
     }
 }
 
+# With the real loops over the actions, and a DISM that refuses to list the apps while a hive of
+# the image is loaded: with that order, a real build of 1.0.31 removed no app and reported success.
+Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
+    BeforeAll {
+        $script:iso = Join-Path $TestDrive 'iso'
+        New-Item -ItemType Directory -Force -Path (Join-Path $script:iso 'sources') | Out-Null
+        foreach ($n in 'install.wim', 'boot.wim') { Set-Content -LiteralPath (Join-Path $script:iso "sources/$n") -Value $n }
+        New-PSDrive -Name Q -PSProvider FileSystem -Root $script:iso -Scope Global | Out-Null
+        function New-CatalogItem { param($Id, $Action) [pscustomobject]@{ id = $Id; category = 'c'; displayName = "Item $Id"; actions = @($Action | ForEach-Object { [pscustomobject]$_ }) } }
+        $script:items = @(
+            New-CatalogItem 'news'  @{ type = 'provisioned-appx'; packagePrefix = 'Microsoft.BingNews' }
+            New-CatalogItem 'tweak' @{ type = 'registry' }
+            New-CatalogItem 'gone'  @{ type = 'provisioned-appx'; packagePrefix = 'Not.InThisEdition' }
+            New-CatalogItem 'maps'  @{ type = 'registry' }, @{ type = 'provisioned-appx'; packagePrefix = 'Microsoft.WindowsMaps' }
+            New-CatalogItem 'kept'  @{ type = 'provisioned-appx'; packagePrefix = 'Microsoft.WindowsStore' }
+        )
+        function Invoke-AppBuild {
+            param([string[]]$Select = @('news', 'tweak', 'gone', 'maps'), $Token)
+            $resolved = @{}
+            foreach ($i in $script:items) { $resolved[$i.id] = [pscustomobject]@{ ItemId = $i.id; EffectiveState = $(if ($i.id -in $Select) { 'apply' } else { 'skip' }) } }
+            $script:sim.error = $null
+            try {
+                Invoke-Tiny11BuildPipeline -Source 'C:\w.iso' -ImageIndex 6 -ScratchDir $script:scratch -OutputPath (Join-Path $script:scratch 'out/o.iso') -UnmountSource $false -FastBuild $true `
+                    -Catalog ([pscustomobject]@{ Path = (Join-Path $TestDrive 'app/catalog/catalog.json'); Items = $script:items }) -ResolvedSelections $resolved -CancellationToken $Token `
+                    -ProgressCallback { param($m) $script:sim.markers.Add($m) } -WarningAction SilentlyContinue | Out-Null
+            } catch { $script:sim.error = $_.Exception.Message }
+        }
+    }
+    AfterAll { Remove-PSDrive -Name Q -Scope Global -Force }
+    BeforeEach {
+        $script:scratch = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $script:scratch | Out-Null
+        $script:all = 'Microsoft.BingNews_4.5_x64__8w', 'Microsoft.WindowsMaps_5.1_x64__8w', 'Microsoft.WindowsStore_22.1_x64__8w'
+        $script:sim = @{
+            markers = [System.Collections.Generic.List[object]]::new(); log = [System.Collections.Generic.List[string]]::new(); error = $null
+            apps = @($script:all); hives = $false; saved = $false; stuck = $null; failList = $false
+        }
+        foreach ($c in 'Clear-Tiny11StaleHives', 'Clear-WindowsCorruptMountPoint', 'Exit-Tiny11BuildLock', 'Dismount-Tiny11Source', 'Install-Tiny11PostBootCleanup', 'Assert-Tiny11WimIntegrity') {
+            Mock -ModuleName Tiny11.Worker $c { }
+        }
+        Mock -ModuleName Tiny11.Worker Enter-Tiny11BuildLock { 'the lock' }
+        Mock -ModuleName Tiny11.Worker Get-Tiny11WimArchitecture { 'amd64' }
+        Mock -ModuleName Tiny11.Worker Mount-Tiny11Source { [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $true; IsoPath = 'C:\w.iso' } }
+        Mock -ModuleName Tiny11.Worker Resolve-Tiny11Oscdimg { 'oscdimg.exe' }
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11Oscdimg { $script:sim.log.Add('iso') }
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11HostTool {
+            if ($Name -eq 'robocopy.exe') { Copy-Item -Path "$($script:iso)/*" -Destination $Arguments[1] -Recurse -Force }
+            [pscustomobject]@{ ExitCode = 0; Output = @() }
+        }
+        Mock -ModuleName Tiny11.Worker Mount-WindowsImage { }
+        Mock -ModuleName Tiny11.Worker Test-Tiny11ImageMounted { $false }
+        Mock -ModuleName Tiny11.Wim Get-WindowsImage { }
+        Mock -ModuleName Tiny11.Worker Dismount-Tiny11WimMount { if ($Save) { $script:sim.saved = $true }; [pscustomobject]@{ Saved = $Save; Released = $true; Message = $null } }
+        Mock -ModuleName Tiny11.Worker Mount-Tiny11AllHives { $script:sim.hives = $true; $script:sim.log.Add('load') }
+        Mock -ModuleName Tiny11.Worker Dismount-Tiny11AllHives { $script:sim.hives = $false; $script:sim.log.Add('unload') }
+        Mock -ModuleName Tiny11.Actions Invoke-RegistryAction { $script:sim.log.Add("registry hives=$($script:sim.hives)") }
+        Mock -ModuleName Tiny11.Actions.ProvisionedAppx Invoke-Tiny11HostTool {
+            $what = "$($Arguments | Where-Object { $_ -match 'Appx' })"
+            $script:sim.log.Add("$what hives=$($script:sim.hives)")
+            if ($script:sim.hives -or $script:sim.failList) { return [pscustomobject]@{ ExitCode = 1; Output = @('Error: 1', 'An error occurred while attempting to access the image.') } }
+            $asked = "$($Arguments | Where-Object { $_ -like '/PackageName:*' })" -replace '^/PackageName:'
+            if ($asked -and $asked -ne $script:sim.stuck) { $script:sim.apps = @($script:sim.apps | Where-Object { $_ -ne $asked }) }
+            [pscustomobject]@{ ExitCode = 0; Output = @(if (-not $asked) { $script:sim.apps | ForEach-Object { 'DisplayName : x'; "PackageName : $_" } }) }
+        }
+    }
+    It 'removes the selected apps while no hive of the image is loaded, and changes the registry while they are' {
+        Invoke-AppBuild
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.apps | Should -Be 'Microsoft.WindowsStore_22.1_x64__8w'
+        @($script:sim.log | Where-Object { $_ -match 'Appx.*hives=True' }) | Should -BeNullOrEmpty
+        @($script:sim.log | Where-Object { $_ -like 'registry*' }) | Should -Be @('registry hives=True', 'registry hives=True')
+        $script:sim.saved | Should -BeTrue
+    }
+    It 'counts the items through both parts, and never moves its progress backwards' {
+        Invoke-AppBuild
+        $script:sim.error | Should -BeNullOrEmpty
+        @($script:sim.markers | Where-Object { $_.phase -eq 'apply' } | ForEach-Object { $_.step }) | Should -Be @('1 of 5 : Item news', '2 of 5 : Item gone', '3 of 5 : Item maps', '4 of 5 : Item tweak', '5 of 5 : Item maps')
+        $percents = @($script:sim.markers | ForEach-Object { $_.percent })
+        $percents | Should -Be @($percents | Sort-Object)
+    }
+    It 'stops, and saves nothing, when <What>' -ForEach @(
+        @{ What = 'DISM does not list the apps'; Set = @{ failList = $true }; Says = 'Get-ProvisionedAppxPackages failed \(exit 1\)' }
+        @{ What = 'DISM lists no app at all'; Set = @{ apps = @() }; Says = 'DISM lists no app at all in this image' }
+        @{ What = 'an app is still there although DISM reported its removal'; Set = @{ stuck = 'Microsoft.WindowsMaps_5.1_x64__8w' }; Says = 'still in the image.*: Microsoft\.WindowsMaps_5\.1_x64__8w' }
+    ) {
+        foreach ($k in $Set.Keys) { $script:sim[$k] = $Set[$k] }
+        Invoke-AppBuild
+        $script:sim.error | Should -Match $Says
+        $script:sim.error | Should -Not -Match 'BingNews|InThisEdition'
+        $script:sim.saved | Should -BeFalse
+        $script:sim.log | Should -Not -Contain 'iso'
+        $script:sim.markers.phase | Should -Not -Contain 'complete'
+    }
+    It 'does not ask DISM about apps when none is selected' {
+        $script:sim.failList = $true
+        Invoke-AppBuild -Select 'tweak'
+        $script:sim.error | Should -BeNullOrEmpty
+        @($script:sim.log | Where-Object { $_ -match 'Appx' }) | Should -BeNullOrEmpty
+    }
+    It 'reads the list anew in a second build in the same window' {
+        Invoke-AppBuild
+        $script:sim.apps = @($script:all)
+        Invoke-AppBuild
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.apps | Should -Be 'Microsoft.WindowsStore_22.1_x64__8w'
+    }
+    It 'can be canceled between the apps and the registry' {
+        $token = [pscustomobject]@{}
+        Add-Member -InputObject $token -MemberType ScriptProperty -Name IsCancellationRequested -Value { $script:sim.apps.Count -lt 3 }
+        Invoke-AppBuild -Token $token
+        $script:sim.error | Should -Match 'cancelled by user'
+        $script:sim.log | Should -Not -Contain 'load'
+        $script:sim.saved | Should -BeFalse
+    }
+}
+
 Describe 'Invoke-Tiny11BuildPipeline and the build lock' {
     It 'does nothing at all when another build is running' {
         Mock -ModuleName Tiny11.Worker Enter-Tiny11BuildLock { throw 'Another tiny11options build is already running on this PC.' }

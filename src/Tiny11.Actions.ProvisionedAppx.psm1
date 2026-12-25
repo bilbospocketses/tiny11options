@@ -37,7 +37,8 @@ function Invoke-DismRemoveAppx {
     }
 }
 
-function Invoke-ProvisionedAppxAction {
+function Find-ProvisionedAppxPackage {
+    # The packages in the image that this action is about, by DISM's list.
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Action, [Parameter(Mandatory)][string]$ScratchDir)
     # An empty packagePrefix names no package. Treat as catalog corruption.
@@ -48,8 +49,13 @@ function Invoke-ProvisionedAppxAction {
     # The whole package name up to its "_", as the post-boot cleanup matches it:
     # 'Microsoft.WindowsTerminal' must not take 'Microsoft.WindowsTerminalPreview' too.
     $pattern = [WildcardPattern]::Escape($Action.packagePrefix) + '_*'
-    $matchedPackages = @($packages | Where-Object { $_ -like $pattern })
-    foreach ($pkg in $matchedPackages) { Invoke-DismRemoveAppx -ScratchDir $ScratchDir -PackageName $pkg }
+    $packages | Where-Object { $_ -like $pattern }
+}
+
+function Invoke-ProvisionedAppxAction {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Action, [Parameter(Mandatory)][string]$ScratchDir)
+    foreach ($pkg in @(Find-ProvisionedAppxPackage -Action $Action -ScratchDir $ScratchDir)) { Invoke-DismRemoveAppx -ScratchDir $ScratchDir -PackageName $pkg }
 }
 
 function Get-Tiny11ProvisionedAppxOnlineCommand {
@@ -70,4 +76,4 @@ function Get-Tiny11ProvisionedAppxOnlineCommand {
     })
 }
 
-Export-ModuleMember -Function Invoke-ProvisionedAppxAction, Get-ProvisionedAppxPackagesFromImage, Invoke-DismRemoveAppx, Clear-Tiny11AppxPackageCache, Get-Tiny11ProvisionedAppxOnlineCommand
+Export-ModuleMember -Function Invoke-ProvisionedAppxAction, Find-ProvisionedAppxPackage, Get-ProvisionedAppxPackagesFromImage, Invoke-DismRemoveAppx, Clear-Tiny11AppxPackageCache, Get-Tiny11ProvisionedAppxOnlineCommand

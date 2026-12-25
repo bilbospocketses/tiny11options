@@ -45,7 +45,62 @@ function Get-Tiny11ApplyItems {
     $Catalog.Items | Where-Object { $ResolvedSelections[$_.id].EffectiveState -eq 'apply' }
 }
 
+function Get-ApplyPlan {
+    # The selected items in the two parts a build applies them in: those that remove apps, which
+    # need DISM, and the others, which need the image's registry. An item that does both is in both.
+    param($Catalog, [hashtable]$ResolvedSelections)
+    # @(): with nothing selected the filter returns $null, which has no Count.
+    $items = @(Get-Tiny11ApplyItems -Catalog $Catalog -ResolvedSelections $ResolvedSelections)
+    @{
+        Apps  = @($items | Where-Object { @($_.actions | Where-Object { $_.type -eq 'provisioned-appx' }).Count })
+        Other = @($items | Where-Object { -not @($_.actions).Count -or @($_.actions | Where-Object { $_.type -ne 'provisioned-appx' }).Count })
+    }
+}
+
+function Write-ApplyProgress {
+    param($Item, [int]$Number, [int]$Total, [int]$Percent, [scriptblock]$ProgressCallback)
+    $displayName = if ($Item -is [hashtable]) { $Item['displayName'] } elseif ($Item.PSObject.Properties['displayName']) { $Item.displayName } else { $Item.id }
+    & $ProgressCallback @{ phase='apply'; step="$Number of $Total : $displayName"; percent=$Percent; itemId=$Item.id }
+}
+
+function Invoke-Tiny11AppRemoval {
+    # Removes the apps of the selected items from the image. Call it before any hive
+    # of the image is loaded: a real build that loaded them first removed none of the apps.
+    # Invoke-Tiny11ApplyActions does the rest, with the hives.
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] $Catalog,
+        [Parameter(Mandatory)][hashtable]$ResolvedSelections,
+        [Parameter(Mandatory)][string]$ScratchDir,
+        [Parameter(Mandatory)][scriptblock]$ProgressCallback,
+        [int]$PercentFrom = 0,
+        [int]$PercentTo = 100
+    )
+    $plan = Get-ApplyPlan -Catalog $Catalog -ResolvedSelections $ResolvedSelections
+    $items = $plan.Apps
+    if (-not $items.Count) { return }
+
+    # Not the list of an earlier build with the same scratch folder.
+    Clear-Tiny11AppxPackageCache -ScratchDir $ScratchDir
+    if (-not @(Get-ProvisionedAppxPackagesFromImage -ScratchDir $ScratchDir).Count) {
+        throw "DISM lists no app at all in this image, so none of the $($items.Count) selected app removals could be done. If this edition of Windows really comes without apps, only a Standard build with none of those items selected can build it."
+    }
+    $i = 0
+    foreach ($item in $items) {
+        $i++
+        Write-ApplyProgress -Item $item -Number $i -Total ($items.Count + $plan.Other.Count) -Percent ($PercentFrom + [int](($PercentTo - $PercentFrom) * $i / $items.Count)) -ProgressCallback $ProgressCallback
+        foreach ($action in $item.actions) { if ($action.type -eq 'provisioned-appx') { Invoke-Tiny11Action -Action $action -ScratchDir $ScratchDir } }
+    }
+    # What DISM reports as removed is looked at again: the ISO must not be called complete with a
+    # selected app in it. An app this edition never had is in neither list.
+    Clear-Tiny11AppxPackageCache -ScratchDir $ScratchDir
+    $left = @(foreach ($item in $items) { foreach ($action in $item.actions) { if ($action.type -eq 'provisioned-appx') { Find-ProvisionedAppxPackage -Action $action -ScratchDir $ScratchDir } } })
+    if ($left.Count) { throw "Selected for removal, but still in the image after DISM reported success: $($left -join ', ')" }
+}
+
 function Invoke-Tiny11ApplyActions {
+    # Everything of the selected items but their apps, with the hives of the image loaded. The apps
+    # are Invoke-Tiny11AppRemoval's, before this.
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] $Catalog,
@@ -56,15 +111,13 @@ function Invoke-Tiny11ApplyActions {
         [int]$PercentFrom = 0,
         [int]$PercentTo = 100
     )
-    # @(): with nothing selected the filter returns $null, which has no Count.
-    $items = @(Get-Tiny11ApplyItems -Catalog $Catalog -ResolvedSelections $ResolvedSelections)
-    $total = $items.Count; $i = 0
+    $plan = Get-ApplyPlan -Catalog $Catalog -ResolvedSelections $ResolvedSelections
+    $items = $plan.Other; $before = $plan.Apps.Count; $i = 0
     foreach ($item in $items) {
         $i++
-        $displayName = if ($item -is [hashtable]) { $item['displayName'] } elseif ($item.PSObject.Properties['displayName']) { $item.displayName } else { $item.id }
-        & $ProgressCallback @{ phase='apply'; step="$i of $total : $displayName"; percent=($PercentFrom + [int](($PercentTo - $PercentFrom) * $i / $total)); itemId=$item.id }
-        foreach ($action in $item.actions) { Invoke-Tiny11Action -Action $action -ScratchDir $ScratchDir }
+        Write-ApplyProgress -Item $item -Number ($before + $i) -Total ($before + $items.Count) -Percent ($PercentFrom + [int](($PercentTo - $PercentFrom) * $i / $items.Count)) -ProgressCallback $ProgressCallback
+        foreach ($action in $item.actions) { if ($action.type -ne 'provisioned-appx') { Invoke-Tiny11Action -Action $action -ScratchDir $ScratchDir } }
     }
 }
 
-Export-ModuleMember -Function Invoke-Tiny11Action, Get-Tiny11ActionOnlineCommand, Get-Tiny11ApplyItems, Invoke-Tiny11ApplyActions
+Export-ModuleMember -Function Invoke-Tiny11Action, Get-Tiny11ActionOnlineCommand, Get-Tiny11ApplyItems, Invoke-Tiny11AppRemoval, Invoke-Tiny11ApplyActions

@@ -135,12 +135,16 @@ function Invoke-Tiny11BuildPipeline {
             New-Item -ItemType Directory -Force -Path $sysprepDir | Out-Null
             Set-Content -LiteralPath (Join-Path $sysprepDir 'autounattend.xml') -Value $renderedAutounattend -Encoding UTF8
 
+            # The apps first, before any hive of the image is loaded, see Invoke-Tiny11AppRemoval.
+            Invoke-Tiny11AppRemoval -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $scratchImg -ProgressCallback $ProgressCallback -PercentFrom 20 -PercentTo 55
+            CheckCancel
+
             # The hives are unloaded whatever happens, a load that stops half-way included:
             # DISM cannot unmount an image while one of its hives is loaded.
-            & $progress @{ phase='hives'; step='Loading offline registry hives'; percent=20 }
+            & $progress @{ phase='hives'; step='Loading offline registry hives'; percent=56 }
             try {
                 Mount-Tiny11AllHives -ScratchDir $scratchImg
-                Invoke-Tiny11ApplyActions -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $scratchImg -ProgressCallback $ProgressCallback -PercentFrom 20 -PercentTo 70
+                Invoke-Tiny11ApplyActions -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $scratchImg -ProgressCallback $ProgressCallback -PercentFrom 56 -PercentTo 70
                 CheckCancel
                 & $progress @{ phase='hives-unload'; step='Unloading hives'; percent=70 }
             } finally {

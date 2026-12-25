@@ -30,6 +30,7 @@ Builds are safer: tiny11options no longer deletes folders of your own, says so w
 
 #### Building an ISO
 
+- **A Standard build removes the apps you selected from the ISO.** In 1.0.31, and by its code in every version before it, it left all of them in and still ended as complete. They went only after the installation, through the post-boot cleanup task, if the ISO had it. The build now removes the apps before it opens the registry of the image, then lists the apps again, and stops with their names if one is still there. It also stops when it cannot get the list, or when the list is empty.
 - **A build can no longer overwrite the ISO it is made from.** In 1.0.31, a Core build whose output ISO had the same path as the source ISO could replace your Windows ISO with the new one, without a warning. Every way to start a build now refuses that before the build mounts or copies anything, also when the output path is another name for the same file, such as a short name, a link or a mapped drive. The message names both paths.
 - **A Standard build no longer reports "Build complete" when the ISO was not written,** for example because the disk was full. Both modes now fail when `oscdimg.exe` fails, or when there is no file at the end.
 - **A build canceled while it copies the ISO no longer leaves gigabytes behind.** "Cancel build & clean up" was available only once the image was mounted, although the copy is already on disk. The cleanup is now offered whenever the build has left its work folders, and closing the window during a build runs it.
@@ -44,7 +45,6 @@ Builds are safer: tiny11options no longer deletes folders of your own, says so w
 - **Paths of more than 260 characters no longer stop a build.** Windows limits most programs to that length, and a Windows image has deep folders: with the default scratch folder and a user name of 20 characters, the longest path in `WinSxS` has 303. The build now reaches such a folder through a short, temporary folder link in `C:\ProgramData\t11-...` that only administrators can change, and checks where the link leads before it uses it. A link that a killed build left behind is removed by the cleanup and by the next build.
 - **Builds also work when the app is started from PowerShell 7.** Windows PowerShell, which runs the builds, the checks and the cleanup, inherited the module folders of PowerShell 7 and could not load what it found there. It now always uses its own modules.
 - **An unreadable file on the source ends the build.** robocopy's default is a million retries, 30 seconds apart, so the app stayed on "Copying ISO contents" for good. It now tries twice more, and the error shows what robocopy said.
-- **A failed app listing stops the build.** When `dism /Get-ProvisionedAppxPackages` failed, nothing was removed, and the build ended as complete.
 - **A build with nothing selected no longer fails** with "The property 'Count' cannot be found on this object".
 - **An image index the source does not have is refused before the copy,** with the list of editions.
 - **An ISO from an arm64 source without a BIOS boot file can be written.** It starts by UEFI alone. An image that is neither x64 nor arm64 ends the build with a clear error.
@@ -63,6 +63,7 @@ Builds are safer: tiny11options no longer deletes folders of your own, says so w
 - **Core stops at the first failed file operation when it is run from a console,** as it already did in the app. A half-deleted `WinSxS` could be saved as a good image.
 - **"Unmount source ISO/DVD when build finishes" works in Core.** It unmounted the ISO whatever the box said.
 - **A second Core build in the same scratch folder starts clean.** It copied the new source over the old one, so an `install.esd` of the previous build could end up in the new ISO.
+- **A Core build removes the apps of the catalog from the ISO, and not only those on its own list.** In 1.0.31 it removed the 32 apps of that list, left in up to 20 others, and still ended as complete. Among the 20 are Paint, Windows Terminal, Camera, Sticky Notes, Dev Home and Cross Device. Most of them went only after the installation, through the post-boot cleanup task, if the ISO had it. They are now gone from the ISO, also when you leave that task out. As in a Standard build, the apps are listed again afterwards.
 
 #### Canceling, failing and cleaning up
 

@@ -85,7 +85,6 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         }
         Mock -ModuleName Tiny11.Core Assert-Tiny11WimIntegrity { $script:sim.log.Add("integrity $(Split-Path -Leaf $ImagePath) $Index") }
         Mock -ModuleName Tiny11.Core Install-Tiny11CorePostBootCleanup { }
-        Mock -ModuleName Tiny11.Core Invoke-Tiny11ApplyActions { }
         Mock -ModuleName Tiny11.Core Remove-Tiny11OfflineTaskRegistration { $script:sim.log.Add("unregister $RelPath hives=$($script:sim.hives)") }
         Mock -ModuleName Tiny11.Core Mount-Tiny11AllHives { $script:sim.hives = $true; if ($script:sim.failHiveLoad) { throw 'reg load refused' } }
         Mock -ModuleName Tiny11.Core Dismount-Tiny11AllHives { $script:sim.hives = $false }
@@ -314,6 +313,50 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         $script:sim.fail['appx'] = 1
         Invoke-Sim
         $script:sim.error | Should -Match 'Get-ProvisionedAppxPackages.*1726.*remote procedure call'
+    }
+    Context 'when the catalog names apps, Paint among them, which Core''s own list does not have' {
+        BeforeEach {
+            # As in the tests of the Standard build: a DISM that refuses to list the apps while a hive of the image is loaded.
+            $script:sim.apps = 'Microsoft.BingNews_4.5_x64', 'Microsoft.Paint_11.2_x64', 'Microsoft.WindowsStore_22.1_x64'
+            $script:sim.stuck = $null
+            $script:withApps = @{
+                Catalog = [pscustomobject]@{ Items = @(
+                    [pscustomobject]@{ id = 'tweak'; actions = @([pscustomobject]@{ type = 'registry' }) }
+                    [pscustomobject]@{ id = 'news';  actions = @([pscustomobject]@{ type = 'provisioned-appx'; packagePrefix = 'Microsoft.BingNews' }) }
+                    [pscustomobject]@{ id = 'paint'; actions = @([pscustomobject]@{ type = 'provisioned-appx'; packagePrefix = 'Microsoft.Paint' }) }
+                ) }
+                ResolvedSelections = @{ tweak = @{ EffectiveState = 'apply' }; news = @{ EffectiveState = 'apply' }; paint = @{ EffectiveState = 'apply' } }
+                ProgressCallback = {
+                    param($m)
+                    $script:sim.markers.Add($m)
+                    if ($script:sim.markers.Count -gt 1) { return }
+                    # At the first progress line: the pipeline has just loaded these modules again, which drops mocks in them.
+                    Mock -ModuleName Tiny11.Actions Invoke-RegistryAction { $script:sim.log.Add("catalog tweak, hives=$($script:sim.hives)") }
+                    Mock -ModuleName Tiny11.Actions.ProvisionedAppx Invoke-Tiny11HostTool {
+                        if ($script:sim.hives) { return [pscustomobject]@{ ExitCode = 1; Output = @('Error: 1') } }
+                        $asked = "$($Arguments | Where-Object { $_ -like '/PackageName:*' })" -replace '^/PackageName:'
+                        if ($asked -and $asked -ne $script:sim.stuck) { $script:sim.apps = @($script:sim.apps | Where-Object { $_ -ne $asked }) }
+                        [pscustomobject]@{ ExitCode = 0; Output = @(if (-not $asked) { $script:sim.apps | ForEach-Object { "PackageName : $_" } }) }
+                    }
+                }
+            }
+        }
+        It 'removes them from the image while no hive is loaded, and applies the rest while they are' {
+            Invoke-Sim -With $script:withApps
+            $script:sim.error | Should -BeNullOrEmpty
+            $script:sim.apps | Should -Be 'Microsoft.WindowsStore_22.1_x64'
+            @($script:sim.log | Where-Object { $_ -like 'catalog *' }) | Should -Be 'catalog tweak, hives=True'
+            @($script:sim.log | Where-Object { $_ -like '*/Commit*' }) | Should -Not -BeNullOrEmpty
+            $percents = @($script:sim.markers | ForEach-Object { $_.percent })
+            $percents | Should -Be @($percents | Sort-Object)
+        }
+        It 'stops, and saves nothing, when one is still there although DISM reported its removal' {
+            $script:sim.stuck = 'Microsoft.Paint_11.2_x64'
+            Invoke-Sim -With $script:withApps
+            $script:sim.error | Should -Match 'still in the image.*: Microsoft\.Paint_11\.2_x64$'
+            @($script:sim.log | Where-Object { $_ -like '*/Commit*' }) | Should -BeNullOrEmpty
+            $script:sim.mounted | Should -BeNullOrEmpty
+        }
     }
     It 'removes the listed apps through the logged DISM wrapper' {
         Invoke-Sim
