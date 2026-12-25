@@ -4,13 +4,12 @@
 # scalar fields that don't fit naturally in the config (and let the wrapper
 # stay greppable from the launcher side).
 #
-# AUDIT REFERENCE: tiny11maker.ps1:131-175 (legacy non-interactive branch +
-# preflight) and tiny11maker.ps1:242-296 (legacy `build` handler in the
-# interactive dispatch table). This wrapper matches both: it does the
-# legacy preflight (mount + enumerate + VL check + Edition/ImageIndex
-# resolve) and then calls Invoke-Tiny11BuildPipeline with the same shape
-# the legacy build worker did. Progress markers + completion + error are
-# emitted as JSON lines on STDOUT for line-by-line parsing in BuildHandlers.
+# AUDIT REFERENCE: the non-interactive branch of tiny11maker.ps1 and its
+# legacy `build` handler. This wrapper matches both: it does the same
+# preflight (mount + enumerate + Edition/ImageIndex resolve) and then calls
+# Invoke-Tiny11BuildPipeline with the same shape the legacy build worker did.
+# Progress markers + completion + error are emitted as JSON lines on STDOUT
+# for line-by-line parsing in BuildHandlers.
 
 [CmdletBinding()]
 param(
@@ -35,12 +34,19 @@ $ErrorActionPreference = 'Stop'
 # parsing in C#, but the JSON shape is identical: {type, payload}.)
 function Write-Marker($Type, [hashtable]$Payload) {
     $obj = @{ type = $Type; payload = $Payload }
-    [Console]::WriteLine(($obj | ConvertTo-Json -Compress -Depth 10))
+    if (Get-Command -Name ConvertTo-Tiny11MarkerJson -ErrorAction SilentlyContinue) { $line = ConvertTo-Tiny11MarkerJson $obj }
+    else {
+        # Only for the error that src\Tiny11.Hives.psm1 could not be loaded: the same, inline.
+        $line = [regex]::Replace(($obj | ConvertTo-Json -Compress -Depth 10), '[^\x20-\x7E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+    }
+    [Console]::WriteLine($line)
 }
 
+$lastPercent = 0
+
 try {
-    if (-not (Test-Path $ConfigPath)) { throw "Config not found: $ConfigPath" }
-    $ConfigJson = Get-Content -Raw -Path $ConfigPath | ConvertFrom-Json
+    if (-not (Test-Path -LiteralPath $ConfigPath)) { throw "Config not found: $ConfigPath" }
+    $ConfigJson = Get-Content -Raw -LiteralPath $ConfigPath | ConvertFrom-Json
 
     # Locate bundled modules -- same dir as this wrapper (extracted by EmbeddedResources at runtime).
     $RepoRoot = Split-Path -Parent $PSCommandPath
@@ -50,6 +56,8 @@ try {
     Import-Module (Join-Path $ModulesDir 'Tiny11.Selections.psm1') -Force
     Import-Module (Join-Path $ModulesDir 'Tiny11.Iso.psm1')        -Force
     Import-Module (Join-Path $ModulesDir 'Tiny11.Worker.psm1')     -Force
+
+    Assert-Tiny11OutputIsNotSource -Source $Source -OutputPath $OutputIso
 
     # PORTED: tiny11maker.ps1:126 -- Get-Tiny11Catalog expects the catalog.json
     # FILE PATH, not the directory. Round 1 audit (A4) rewrote this to point at
@@ -73,8 +81,7 @@ try {
     $resolvedSelections = Resolve-Tiny11Selections -Catalog $catalog -Selections $rawSelections
 
     # Preflight: mount the source, enumerate its editions, and resolve -Edition to
-    # -ImageIndex if the caller passed an edition name. Uses -ForceUnmount:$true on
-    # cleanup so a second run against the same source doesn't trip mount-locking.
+    # -ImageIndex if the caller passed an edition name.
     Write-Marker 'build-progress' @{ phase = 'preflight'; step = 'Mounting source for edition enumeration'; percent = 0 }
     $preflightMount = Mount-Tiny11Source -InputPath $Source
     try {
@@ -82,11 +89,11 @@ try {
         if ($Edition -and $ImageIndex -le 0) {
             $ImageIndex = Resolve-Tiny11ImageIndex -Editions $editions -Edition $Edition
         }
+        if ($ImageIndex -gt 0) { Assert-Tiny11ImageIndex -Editions $editions -ImageIndex $ImageIndex }
     } finally {
+        # Back to how it was: an ISO the user had mounted stays mounted here. What happens to
+        # it after the build is the pipeline's -UnmountSource.
         if ($preflightMount.MountedByUs) {
-            # PORTED: tiny11maker.ps1:155 -- legacy uses -ForceUnmount:$true here.
-            # Critical for clean retry after preflight; without it the source can
-            # remain mount-locked when the user re-runs the build immediately.
             Dismount-Tiny11Source -IsoPath $preflightMount.IsoPath -MountedByUs:$preflightMount.MountedByUs -ForceUnmount:$true
         }
     }
@@ -97,7 +104,7 @@ try {
 
     # Scratch dir resolution. Honour caller's -ScratchDir if provided (matches
     # legacy parity -- the GUI lets the user pick scratch); fall back to a
-    # process-scoped temp dir so concurrent invocations don't collide.
+    # process-scoped temp dir.
     if (-not $ScratchDir) {
         $ScratchDir = Join-Path $env:TEMP "tiny11options-build-$PID"
     }
@@ -123,7 +130,13 @@ try {
             # markers carrying mountActive/mountDir/sourceDir that the launcher
             # cleanup button reads. Per-key whitelisting drops them silently.
             # See tiny11Coremaker-from-config.ps1 for the matching change.
+            if ($p.ContainsKey('percent')) { $script:lastPercent = $p.percent }
             Write-Marker 'build-progress' $p
+        } 3>&1 | ForEach-Object {
+            # The launcher reads only markers, so a plain "WARNING: ..." line reached nobody.
+            if ($_ -is [System.Management.Automation.WarningRecord]) {
+                Write-Marker 'build-progress' @{ phase = 'warning'; step = "Warning: $($_.Message)"; percent = $script:lastPercent }
+            }
         }
 
     # PORTED: tiny11maker.ps1:279 -- legacy emits build-complete with {outputPath}.

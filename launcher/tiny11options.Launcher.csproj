@@ -9,7 +9,7 @@
          AppVersion.Current() -> window.__appVersion (see MainWindow.xaml.cs
          injection block). Bumping <Version> automatically updates the UI
          display — no manual sync step. -->
-    <Version>1.0.31</Version>
+    <Version>1.0.32</Version>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
@@ -53,7 +53,7 @@
     <EmbeddedResource Remove="Tests/**" />
   </ItemGroup>
 
-  <!-- Test fixture for EmbeddedResources unit tests. Real resources are added in Task 6. -->
+  <!-- For the tests: an embedded file that must not be extracted. The real ones are further down. -->
   <ItemGroup>
     <EmbeddedResource Include="Resources\test-fixture.txt">
       <LogicalName>test-fixture.txt</LogicalName>

@@ -81,6 +81,51 @@ Describe "Get-Tiny11Catalog" {
         Set-Content -Path $path -Value $catalog -Encoding UTF8
         { Get-Tiny11Catalog -Path $path } | Should -Throw "*default*maybe*"
     }
+
+    Context 'action fields' {
+        BeforeAll {
+            function Test-Load {
+                param([hashtable[]]$Action, [string[]]$Id = @('i1'))
+                $path = Join-Path $script:tmp "$([guid]::NewGuid()).json"
+                $items = @($Id | ForEach-Object { @{ id=$_; category='c1'; displayName='X'; description=''; default='apply'; runtimeDepsOn=@(); actions=@($Action) } })
+                @{ version = 1; categories = @(@{ id='c1'; displayName='C1'; description='' }); items = $items } |
+                    ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $path -Encoding UTF8
+                $null = Get-Tiny11Catalog -Path $path
+            }
+            $script:good = @{
+                registry = @{ type='registry'; op='set'; hive='SOFTWARE'; key='K'; name='N'; valueType='REG_SZ'; value='' }
+                delete   = @{ type='registry'; op='remove'; hive='SOFTWARE'; key='K' }
+                pattern  = @{ type='registry-pattern-zero'; hive='NTUSER'; key='K'; namePattern='A*'; valueType='REG_DWORD' }
+                file     = @{ type='filesystem'; op='remove'; path='Windows\x'; recurse=$false }
+                task     = @{ type='scheduled-task'; op='remove'; path='Microsoft\x'; recurse=$true }
+                app      = @{ type='provisioned-appx'; packagePrefix='A.B' }
+            }
+        }
+        It 'accepts a complete action of every type' {
+            { Test-Load -Action @($script:good.Values) } | Should -Not -Throw
+        }
+        It 'refuses a <Kind> action with <What>' -ForEach @(
+            @{ Kind = 'registry'; What = 'no hive';            Drop = 'hive';          Set = @{};                       Message = '*registry*missing*hive*' }
+            @{ Kind = 'registry'; What = 'an unknown op';      Drop = '';              Set = @{ op = 'delete' };        Message = '*invalid registry op: delete*' }
+            @{ Kind = 'registry'; What = 'an unknown type';    Drop = '';              Set = @{ valueType = 'DWORD' };  Message = '*invalid valueType: DWORD*' }
+            @{ Kind = 'registry'; What = 'no value to set';    Drop = 'value';         Set = @{};                       Message = '*missing*value*' }
+            @{ Kind = 'delete';   What = 'an empty key';       Drop = '';              Set = @{ key = '' };             Message = '*empty field: key*' }
+            @{ Kind = 'pattern';  What = 'a text value type';  Drop = '';              Set = @{ valueType = 'REG_SZ' }; Message = '*invalid valueType: REG_SZ*' }
+            @{ Kind = 'file';     What = 'no op';              Drop = 'op';            Set = @{};                       Message = '*filesystem*missing*op*' }
+            @{ Kind = 'file';     What = 'an empty path';      Drop = '';              Set = @{ path = ' ' };           Message = '*empty field: path*' }
+            @{ Kind = 'task';     What = 'no recurse';         Drop = 'recurse';       Set = @{};                       Message = '*scheduled-task*missing*recurse*' }
+            @{ Kind = 'app';      What = 'a misspelled field'; Drop = 'packagePrefix'; Set = @{ packagePrefx = 'A' };   Message = '*provisioned-appx*missing*packagePrefix*' }
+            @{ Kind = 'app';      What = 'no type';            Drop = 'type';          Set = @{};                       Message = '*invalid action type: (none)*' }
+        ) {
+            $action = $script:good[$Kind].Clone()
+            if ($Drop) { $action.Remove($Drop) }
+            foreach ($k in $Set.Keys) { $action[$k] = $Set[$k] }
+            { Test-Load -Action $action } | Should -Throw -ExpectedMessage $Message
+        }
+        It 'refuses two items with the same id' {
+            { Test-Load -Action $script:good.app -Id 'same', 'same' } | Should -Throw -ExpectedMessage '*used twice: same*'
+        }
+    }
 }
 
 Describe "Real catalog file" {
@@ -101,7 +146,7 @@ Describe "Catalog completeness" {
         $legacyPrefixes = @(
             'AppUp.IntelManagementandSecurityStatus','Clipchamp.Clipchamp','DolbyLaboratories.DolbyAccess',
             'DolbyLaboratories.DolbyDigitalPlusDecoderOEM','Microsoft.BingNews','Microsoft.BingSearch',
-            'Microsoft.BingWeather','Microsoft.Copilot','Microsoft.Windows.CrossDevice','Microsoft.GamingApp',
+            'Microsoft.BingWeather','Microsoft.Copilot','MicrosoftWindows.CrossDevice','Microsoft.GamingApp',
             'Microsoft.GetHelp','Microsoft.Getstarted','Microsoft.Microsoft3DViewer','Microsoft.MicrosoftOfficeHub',
             'Microsoft.MicrosoftSolitaireCollection','Microsoft.MicrosoftStickyNotes','Microsoft.MixedReality.Portal',
             'Microsoft.MSPaint','Microsoft.Office.OneNote','Microsoft.OfficePushNotificationUtility',

@@ -3,6 +3,7 @@
 #
 # Reuses these existing modules where operations overlap with the standard
 # tiny11 build: Tiny11.Iso (mount/dismount), Tiny11.Hives (load/unload),
+# Tiny11.Wim (work folders, integrity), Tiny11.Worker (oscdimg),
 # Tiny11.Actions.{Registry,Filesystem,ProvisionedAppx,ScheduledTask}.
 # Core-unique operations (WinSxS wipe, /Remove-Package loop, .NET 3.5
 # enable, Compress:max + Compress:recovery export sequence) live here.
@@ -15,17 +16,17 @@ Import-Module (Join-Path $PSScriptRoot 'Tiny11.PostBoot.psm1') -Force -Global -D
 
 # OS-intrinsic servicing tools resolved by absolute System32 path, not PATH (Local-
 # Dependencies-Only). reg.exe/dism.exe can't be vendored -- they must be the host's to
-# service the offline image; absolute paths also block PATH-hijacked stand-ins. The
-# Start-CoreProcess wrapper (dism/takeown/icacls) resolves its FileName the same way.
-$script:Tiny11RegExe  = Join-Path $env:SystemRoot 'System32\reg.exe'
-$script:Tiny11DismExe = Join-Path $env:SystemRoot 'System32\dism.exe'
+# service the offline image; absolute paths also block PATH-hijacked stand-ins.
+# Start-CoreProcess (dism/takeown/icacls) and Tiny11.Hives (reg) resolve them that way.
 
 # ---------- Build log infrastructure ----------
 # Persistent on-disk log of every Core build, written to $ScratchDir\tiny11-core-build.log.
 # Survives the post-failure cleanup commands (those only nuke `mount/` and `source/` subdirs of the scratch root).
-# All external command invocations (DISM, takeown, icacls, reg, oscdimg) flow through Start-CoreProcess
-# and get EXEC / EXIT / OUTPUT lines logged automatically. Phase boundaries log via the wrapped
-# ProgressCallback. Wrapper script logs its own params + any caught exceptions.
+# What is in it: EXEC / EXIT / OUTPUT lines for every DISM, takeown and icacls call of this module
+# (Start-CoreProcess), the phase boundaries (the wrapped ProgressCallback), the warnings
+# (Write-CoreWarning), and the wrapper script's own params + any caught exception. reg.exe and
+# oscdimg leave a line only when they fail: that ends the build, and the exception carries the
+# command, its exit code and its output.
 
 $script:Tiny11CoreLogPath = $null
 
@@ -45,10 +46,20 @@ function Write-CoreLog {
     try { Add-Content -LiteralPath $script:Tiny11CoreLogPath -Value $line -Encoding UTF8 -ErrorAction Stop } catch { }
 }
 
+function Write-CoreWarning {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Message)
+    # For what the user should know although the build goes on: the build log, and the warning
+    # stream, which the wrapper script turns into a progress marker for the launcher.
+    Write-CoreLog "WARNING: $Message"
+    Write-Warning $Message
+}
+
 # Hardcoded provisioned-appx package prefixes that Core removes from every
 # build. List ported verbatim from upstream tiny11Coremaker.ps1 line 119.
-# Each entry is a wildcard-prefix used by DISM /Remove-ProvisionedAppxPackage
-# match logic — most end with "_" (the appx-package-name version separator).
+# Each entry is the package name with the "_" that separates it from the version, and
+# a package goes when its full name begins with that. Without the "_", a longer name
+# would go too.
 function Get-Tiny11CoreAppxPrefixes {
     @(
         'Clipchamp.Clipchamp_'
@@ -78,7 +89,7 @@ function Get-Tiny11CoreAppxPrefixes {
         'MicrosoftCorporationII.QuickAssist_'
         'MicrosoftTeams_'
         'Microsoft.549981C3F5F10_'
-        'Microsoft.Windows.Copilot'
+        'Microsoft.Windows.Copilot_'
         'MSTeams_'
         'Microsoft.OutlookForWindows_'
         'Microsoft.Windows.Teams_'
@@ -279,13 +290,13 @@ function Get-Tiny11CoreWinSxsKeepList {
 }
 
 # Registry operations applied to the offline-mounted hives during a Core
-# build. 85 unique entries across 6 categories (after de-duplication of
-# upstream repeated invocations) matching the build pipeline phases:
+# build. 100 entries across 7 categories matching the build pipeline phases:
 # bypass-sysreqs (10), sponsored-apps (26), telemetry (10),
-# defender-disable (6), update-disable (16), misc (17).
+# defender-disable (6), update-disable (18), ifeo-block (13), misc (17).
+# Three ContentDeliveryManager values are listed twice, as upstream does.
 #
 # Schema: each entry is a PSCustomObject with these fields:
-#   Category : phase-tag for filtering (one of the 6 known values)
+#   Category : phase-tag for filtering (one of the 7 known values)
 #   Op       : 'add' (REG ADD) or 'delete' (REG DELETE)
 #   Hive     : hive prefix used in offline mount (e.g. 'zSOFTWARE')
 #   Path     : registry path under the hive (no leading backslash)
@@ -294,8 +305,7 @@ function Get-Tiny11CoreWinSxsKeepList {
 #   Value    : the value to set (add ops only)
 #
 # Consumed by the registry-* phases in Invoke-Tiny11CoreBuildPipeline,
-# which filters by Category and dispatches each entry to
-# Tiny11.Actions.Registry.Invoke-RegistryAction.
+# which filters by Category and writes each entry with Set-CoreRegistryTweak.
 #
 # Ported from upstream tiny11Coremaker.ps1 lines 340-470 (install.wim hive
 # edits). Upstream has 81 '& reg' invocations plus 2 bare 'reg delete' calls
@@ -391,7 +401,7 @@ function Get-Tiny11CoreRegistryTweaks {
         [pscustomobject]@{ Category='telemetry'; Op='add'; Hive='zSOFTWARE'; Path='Policies\Microsoft\Windows\DataCollection'; Name='AllowTelemetry'; Type='REG_DWORD'; Value=0 }
         [pscustomobject]@{ Category='telemetry'; Op='add'; Hive='zSYSTEM';  Path='ControlSet001\Services\dmwappushservice'; Name='Start'; Type='REG_DWORD'; Value=4 }
 
-        # update-disable (16 entries) — RunOnce post-OOBE WU stops, WindowsUpdate policies,
+        # update-disable (18 entries)— RunOnce post-OOBE WU stops, WindowsUpdate policies,
         # wuauserv Start=4, WaaSMedicSVC/UsoSvc service deletions, NoAutoUpdate, DisableOnline.
         # Upstream lines 441-456.
         [pscustomobject]@{ Category='update-disable'; Op='add'; Hive='zSOFTWARE'; Path='Microsoft\Windows\CurrentVersion\RunOnce'; Name='StopWUPostOOBE1'; Type='REG_SZ'; Value='net stop wuauserv' }
@@ -519,8 +529,9 @@ function Invoke-CoreDism {
     Start-CoreProcess -FileName 'dism.exe' -Arguments $Arguments
 }
 
-# Wrapper for takeown.exe — assigns Administrators ownership of $Path.
-# /D Y answers the confirmation prompt for inaccessible directories.
+# Wrapper for takeown.exe — assigns Administrators ownership of $Path (/A; without
+# it the owner would be the current user).
+# /D <yes> answers the confirmation prompt for inaccessible directories.
 function Invoke-CoreTakeown {
     [CmdletBinding()]
     param(
@@ -529,18 +540,24 @@ function Invoke-CoreTakeown {
     )
     # /D <answer> is only valid when /R is also passed — takeown rejects
     # `/D Y` standalone with "ERROR: /D should be specified only with /R."
-    # When /R IS passed, /D Y answers the per-directory inaccessible-listing
+    # When /R IS passed, /D answers the per-directory inaccessible-listing
     # prompt without blocking on stdin (we run inside a non-interactive
     # subprocess so an unanswered prompt would hang). Upstream Coremaker
     # itself never uses /D — it runs interactively and the user can answer
-    # the prompt manually if it fires; we can't, so we pre-answer.
-    $argList = @('/F', $Path)
-    if ($Recurse) { $argList += @('/R', '/D', 'Y') }
-    Start-CoreProcess -FileName 'takeown.exe' -Arguments $argList
+    # the prompt manually if it fires; we can't, so we pre-answer, with the
+    # letter of the Windows display language (Get-Tiny11TakeownYes).
+    # -Recurse only after Remove-Tiny11FolderLink: a link in the image can point
+    # to a folder of the build PC. /SKIPSL is the second line of defense.
+    $argList = @('/F', $Path, '/A')
+    if ($Recurse) { $argList += @('/R', '/SKIPSL', '/D', (Get-Tiny11TakeownYes)) }
+    $result = Start-CoreProcess -FileName 'takeown.exe' -Arguments $argList
+    if ($result.ExitCode -ne 0) { Write-CoreWarning "takeown on '$(Get-Tiny11RealPath -Text $Path)' failed (exit $($result.ExitCode)): $($result.Output -split "`n" | Select-Object -Last 1)" }
+    $result
 }
 
-# Wrapper for icacls.exe — grants Administrators full control. /T recurses,
-# /C continues on errors.
+# Wrapper for icacls.exe — grants Administrators full control, by SID because the
+# group's name is localized. /T recurses, /L works on a link itself and not on
+# its target, /C continues on errors. -Recurse: same rule as Invoke-CoreTakeown.
 function Invoke-CoreIcacls {
     [CmdletBinding()]
     param(
@@ -552,9 +569,78 @@ function Invoke-CoreIcacls {
     # version-dependent; a misfire would call icacls without arguments and
     # leave subsequent Remove-Item access-denied. Matches Invoke-CoreTakeown
     # immediately above.
-    $argList = @($Path, '/grant', 'Administrators:F')
-    if ($Recurse) { $argList += @('/T', '/C') }
-    Start-CoreProcess -FileName 'icacls.exe' -Arguments $argList
+    $argList = @($Path, '/grant', '*S-1-5-32-544:F')
+    if ($Recurse) { $argList += @('/T', '/L', '/C') }
+    $result = Start-CoreProcess -FileName 'icacls.exe' -Arguments $argList
+    if ($result.ExitCode -ne 0) { Write-CoreWarning "icacls on '$(Get-Tiny11RealPath -Text $Path)' failed (exit $($result.ExitCode)): $($result.Output -split "`n" | Select-Object -Last 1)" }
+    $result
+}
+
+# Removes one file or folder from the mounted image. What cannot be removed is a
+# warning, not an error, as upstream tolerates it. Links go first, and one that cannot
+# be removed is an error: nothing recursive may run while it is there.
+function Remove-CoreImageItem {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][bool]$Recurse,
+        [Parameter(Mandatory)][bool]$TakeOwnership
+    )
+    $delete = {
+        param($Item)
+        # For a single file too: through a link, takeown and icacls would change a file of this PC.
+        Remove-Tiny11FolderLink -Path $Item     # throws when a link could be left, and that ends the build
+        if (-not (Test-Path -LiteralPath $Item)) { return }     # it was a link itself
+        if ($TakeOwnership) {
+            Invoke-CoreTakeown -Path $Item -Recurse:$Recurse | Out-Null
+            Invoke-CoreIcacls  -Path $Item -Recurse:$Recurse | Out-Null
+        }
+        Remove-Item -LiteralPath $Item -Recurse:$Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($Recurse) { Use-Tiny11ShortPath -Path $Path -Script $delete } else { & $delete $Path }
+    if (Test-Path -LiteralPath $Path) { Write-CoreWarning "'$Name' could not be removed from the image." }
+}
+
+# Ends a DISM mount, and never throws, because it runs in finally blocks. A
+# commit that keeps failing is followed by a discard: the build is lost either
+# way, but the PC must not be left with a live mount.
+#   Saved    : the changes are in the image file
+#   Released : DISM confirmed that the image is no longer mounted
+#   Message  : what went wrong, if anything
+function Dismount-CoreImage {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$MountDir,
+        [Parameter(Mandatory)][bool]$Save
+    )
+    $problems = @()
+    foreach ($flag in $(if ($Save) { '/Commit', '/Discard' } else { '/Discard' })) {
+        foreach ($wait in 0, 2, 4) {
+            if ($wait) { Start-Sleep -Seconds $wait }
+            $result = Invoke-CoreDism -Arguments @('/English', '/Unmount-Image', "/MountDir:$MountDir", $flag)
+            if ($result.ExitCode -eq 0) { return [pscustomobject]@{ Saved = ($flag -eq '/Commit'); Released = $true; Message = ($problems -join ' ') } }
+        }
+        $problems += "DISM /Unmount-Image $flag failed (exit $($result.ExitCode)): $($result.Output)"
+    }
+    [pscustomobject]@{ Saved = $false; Released = $false; Message = ($problems -join ' ') }
+}
+
+# Writes one entry of Get-Tiny11CoreRegistryTweaks into the loaded offline hives.
+# A refused write throws: an image that keeps Defender or Windows Update enabled
+# must not be reported as built.
+function Set-CoreRegistryTweak {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)] $Tweak)
+    $fullKey = "HKLM\$($Tweak.Hive)\$($Tweak.Path)"
+    if ($Tweak.Op -eq 'add') {
+        Invoke-RegCommand 'add' $fullKey '/v' $Tweak.Name '/t' $Tweak.Type '/d' (ConvertTo-Tiny11RegData -Value $Tweak.Value) '/f' | Out-Null
+        return
+    }
+    # A delete of something absent is a no-op. Ask first: reg.exe's error text is localized.
+    $target = @($fullKey)
+    if ($Tweak.PSObject.Properties['Name'] -and $Tweak.Name) { $target += @('/v', $Tweak.Name) }
+    if ((Invoke-Tiny11RegExe 'query' @target).ExitCode -eq 0) { Invoke-RegCommand 'delete' @target '/f' | Out-Null }
 }
 
 # DISM /Remove-Package loop. Enumerates installed packages once, then
@@ -566,8 +652,7 @@ function Invoke-Tiny11CoreSystemPackageRemoval {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string]$ScratchDir,
-        [Parameter(Mandatory)][string[]]$Patterns,
-        [Parameter(Mandatory)][string]$LanguageCode
+        [Parameter(Mandatory)][string[]]$Patterns
     )
 
     # D5.1 — /English forces English DISM output for the -like pattern filter (deliberate addition over upstream's bare `& dism`).
@@ -595,8 +680,8 @@ function Invoke-Tiny11CoreSystemPackageRemoval {
         foreach ($identity in $matchedItems) {
             $removeResult = Invoke-CoreDism -Arguments @('/English', "/image:$ScratchDir", '/Remove-Package', "/PackageName:$identity")
             if ($removeResult.ExitCode -ne 0) {
-                # D5.4 — surface as Write-Warning so the failure is visible without -Verbose; build still continues per upstream tolerance.
-                Write-Warning "dism /Remove-Package $identity failed (exit $($removeResult.ExitCode)) — non-fatal, continuing"
+                # D5.4 — a warning, so the failure is visible; build still continues per upstream tolerance.
+                Write-CoreWarning "dism /Remove-Package $identity failed (exit $($removeResult.ExitCode)) — non-fatal, continuing"
             }
         }
     }
@@ -637,6 +722,34 @@ function Invoke-Tiny11CoreNet35Enable {
     }
 }
 
+# The copied source can have an answer file, above all when it is an ISO this app made in Standard
+# mode. When that names an edition by a number other than 1, it cannot fit: a Core ISO has one
+# edition, number 1. Every other answer file stays as it is, a user's own included.
+# $SourceDir is the copy that becomes the ISO, never the source itself.
+function Remove-UnfitAnswerFile {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$SourceDir)
+    $path = Join-Path $SourceDir 'autounattend.xml'
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    try {
+        $xml = New-Object System.Xml.XmlDocument
+        $xml.XmlResolver = $null     # nothing outside the file is read
+        $stream = [System.IO.File]::OpenRead($path)
+        try { $xml.Load($stream) } finally { $stream.Dispose() }
+        $numbers = @(foreach ($m in $xml.SelectNodes("//*[local-name()='InstallFrom']/*[local-name()='MetaData']")) {
+            $key = $m.SelectSingleNode("*[local-name()='Key']"); $value = $m.SelectSingleNode("*[local-name()='Value']")
+            if ($key -and $value -and $key.InnerText.Trim() -eq '/IMAGE/INDEX') { $value.InnerText.Trim() }
+        })
+    } catch {
+        Write-CoreWarning "The autounattend.xml of the source could not be read ($($_.Exception.GetBaseException().Message.TrimEnd('.'))). It is in the ISO as it was, and Windows Setup may stop at it."
+        return
+    }
+    $other = @($numbers | Where-Object { $_ -match '^\d+$' -and $_ -notmatch '^0*1$' } | Select-Object -Unique)
+    if (-not $other.Count) { return }
+    Remove-Item -LiteralPath $path -Force     # files from an ISO are read-only
+    Write-CoreWarning "The source has an autounattend.xml that asks Windows Setup for edition number $($other -join ' and '). This ISO has only number 1, so the file was left out. The source itself was not changed."
+}
+
 # DISM /Export-Image wrapper. Used during a Core build:
 #   1. install.wim -> install2.wim with /Compress:max (intermediate, standard build)
 #      or /Compress:fast (FastBuild — narrows to single edition without paying LZX cost)
@@ -669,7 +782,9 @@ function Invoke-Tiny11CoreImageExport {
 
 # Returns the SetupComplete.cmd script content. Microsoft Windows Setup runs this
 # script once at first user-side boot, after OOBE completes, in SYSTEM context with
-# elevated rights. Four responsibilities:
+# elevated rights. On a PC with an OEM product key Setup skips it (except on Enterprise);
+# there the answer file from New-Tiny11FirstLogonUnattendXml runs it at the first sign-in,
+# with the rights of that administrator. Four responsibilities:
 #
 #   1. /Cleanup-Image /StartComponentCleanup /ResetBase — finishes the offline-image
 #      cleanup that can't run offline on 25H2+ ISOs (CBS pre-staged "pending content"
@@ -695,11 +810,10 @@ function New-Tiny11CorePostBootCleanupScript {
     param([switch]$IncludePostBootCleanupRegistration)
 
     # Heredoc is single-quoted to prevent PowerShell variable expansion of CMD's %VAR% tokens.
-    $base = @'
-@echo off
+    $base = (New-Tiny11SetupCompleteOpening) + @'
 :: tiny11options post-boot cleanup
 :: Generated by Invoke-Tiny11CoreBuildPipeline (src/Tiny11.Core.psm1).
-:: Runs once at first boot via SetupComplete.cmd contract:
+:: Runs once at first boot:
 ::   1. Performs /Cleanup-Image /StartComponentCleanup /ResetBase (deferred from offline)
 ::   2. Re-disables WU services that Windows OOBE flipped back to Manual
 :: Logs to %SystemDrive%\Windows\Logs\tiny11-postboot.log. Self-deletes after running.
@@ -709,6 +823,8 @@ if not exist "%SystemDrive%\Windows\Logs" mkdir "%SystemDrive%\Windows\Logs" >nu
 
 echo [tiny11options] Post-boot cleanup starting at %date% %time% > "%TINY11_LOG%"
 echo. >> "%TINY11_LOG%"
+
+'@ + (New-Tiny11ImageSetupCompleteCall) + @'
 
 echo [tiny11options] dism /online /Cleanup-Image /StartComponentCleanup /ResetBase >> "%TINY11_LOG%"
 dism /online /English /Cleanup-Image /StartComponentCleanup /ResetBase >> "%TINY11_LOG%" 2>&1
@@ -733,7 +849,7 @@ echo [tiny11options] schtasks exited with %ERRORLEVEL% >> "%TINY11_LOG%"
 echo. >> "%TINY11_LOG%"
 
 echo [tiny11options] Running tiny11-wu-enforce.ps1 once immediately (so we don't wait for next boot) >> "%TINY11_LOG%"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%SystemDrive%\Windows\Setup\Scripts\tiny11-wu-enforce.ps1" >> "%TINY11_LOG%" 2>&1
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "%SystemDrive%\Windows\Setup\Scripts\tiny11-wu-enforce.ps1" >> "%TINY11_LOG%" 2>&1
 echo [tiny11options] enforce.ps1 exited with %ERRORLEVEL% >> "%TINY11_LOG%"
 echo. >> "%TINY11_LOG%"
 '@
@@ -745,7 +861,7 @@ echo [tiny11options] cleanup-task schtasks exited with %ERRORLEVEL% >> "%TINY11_
 echo. >> "%TINY11_LOG%"
 
 echo [tiny11options] Running tiny11-cleanup.ps1 once immediately (so we don't wait for next trigger) >> "%TINY11_LOG%"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%SystemDrive%\Windows\Setup\Scripts\tiny11-cleanup.ps1" >> "%TINY11_LOG%" 2>&1
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "%SystemDrive%\Windows\Setup\Scripts\tiny11-cleanup.ps1" >> "%TINY11_LOG%" 2>&1
 echo [tiny11options] cleanup.ps1 exited with %ERRORLEVEL% >> "%TINY11_LOG%"
 echo. >> "%TINY11_LOG%"
 '@
@@ -767,9 +883,9 @@ del /F /Q "%~f0"
 }
 
 # Returns the tiny11-wu-enforce.ps1 script content. Installed alongside SetupComplete.cmd
-# and registered as the "tiny11options\Keep WU Disabled" scheduled task. Runs at boot+5min,
-# daily at 03:00, and on every Windows Update event (Microsoft-Windows-WindowsUpdateClient/
-# Operational event ID 19). Idempotent — when state is already correct, every check is a
+# and registered as the "tiny11options\Keep WU Disabled" scheduled task. Runs at boot+2min,
+# every minute, daily at 03:00, on every installed update (WindowsUpdateClient event ID 19)
+# and on every service start-type change (event ID 7040). Idempotent — when state is already correct, every check is a
 # Test-Path/Get-ItemProperty read-and-skip; fast common-case no-op.
 function New-Tiny11CoreWuEnforceScript {
     [CmdletBinding()]
@@ -781,14 +897,20 @@ function New-Tiny11CoreWuEnforceScript {
 # Generated by New-Tiny11CoreWuEnforceScript (src/Tiny11.Core.psm1).
 #
 # Idempotent: when state is already correct, every check is a fast read-and-skip.
-# Logs each check + action (with before/after on corrections) to
+# Logs each correction and failure (with before/after), and one summary line per run, to
 # %SystemDrive%\Windows\Logs\tiny11-wu-enforce.log. Rotates to .log.1 when the active
-# log reaches 5000 lines (~3 days at the PT1M cadence); prior .log.1 is dropped.
-# Max disk footprint: 2 files * ~5000 lines (~6 days of history).
+# log reaches 5000 lines (~3.5 days at the PT1M cadence); prior .log.1 is dropped.
+# Max disk footprint: 2 files * ~5000 lines (3.5 to 7 days of history).
+# A failure that comes back in every run is written once per log file; after that it is only
+# counted in the summary line. The failures of the last run are in tiny11-wu-enforce.failures.
+# Ends with 1 when something failed, which Task Scheduler shows as the last result.
+# Checks that find nothing to do go to standard output only: SetupComplete.cmd keeps those of
+# the first run in tiny11-postboot.log.
 
 $ErrorActionPreference = 'Continue'
 $logPath       = "$env:SystemDrive\Windows\Logs\tiny11-wu-enforce.log"
 $logPathBackup = "$env:SystemDrive\Windows\Logs\tiny11-wu-enforce.log.1"
+$failuresPath  = "$env:SystemDrive\Windows\Logs\tiny11-wu-enforce.failures"
 $logDir        = Split-Path -Parent $logPath
 if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
 
@@ -809,13 +931,39 @@ if (Test-Path -LiteralPath $logPath) {
     }
 }
 
+$script:alreadyCorrect = 0
+$script:corrected      = 0
+$script:failed         = 0
+$script:repeated       = 0
+$script:bannerWritten  = $false
+$script:failures       = @()
+
+# What failed in the last run too. A new log file starts without it, so that every log file says
+# what failed and not only how often.
+$knownFailures = @()
+if (Test-Path -LiteralPath $logPath) { $knownFailures = @(Get-Content -LiteralPath $failuresPath -Encoding UTF8 -ErrorAction SilentlyContinue) }
+
 function Write-EnforceLog {
     param([string]$Message)
     $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
     Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
 }
-
-Write-EnforceLog '==== tiny11-wu-enforce triggered ===='
+function Write-EnforceEvent {
+    # The opening banner is written only for a run that has something to report.
+    param([string]$Message)
+    if (-not $script:bannerWritten) { Write-EnforceLog '==== tiny11-wu-enforce triggered ===='; $script:bannerWritten = $true }
+    Write-EnforceLog $Message
+}
+function Write-EnforceOk      { param([string]$Message) $script:alreadyCorrect++; $Message }
+function Write-EnforceChange  { param([string]$Message) $script:corrected++; Write-EnforceEvent $Message }
+function Write-EnforceFailure {
+    # At one line a minute, a failure that stays would push everything else out of the log.
+    param([string]$Message)
+    $Message = $Message -replace '\s*[\r\n]+\s*', ' '
+    $script:failed++
+    $script:failures += $Message
+    if ($knownFailures -contains $Message) { $script:repeated++ } else { Write-EnforceEvent $Message }
+}
 
 # --- 1. Service start types ---
 # WUB Service_List target values: 4=Disabled, 3=Manual.
@@ -830,19 +978,19 @@ $serviceTargets = [ordered]@{
 foreach ($svc in $serviceTargets.Keys) {
     $svcKey = "HKLM:\SYSTEM\CurrentControlSet\Services\$svc"
     if (-not (Test-Path -LiteralPath $svcKey)) {
-        Write-EnforceLog "  service $svc absent (offline-deleted; skipped)"
+        Write-EnforceOk "  service $svc absent (offline-deleted; skipped)"
         continue
     }
     $expected = $serviceTargets[$svc]
     $current  = (Get-ItemProperty -LiteralPath $svcKey -Name Start -ErrorAction SilentlyContinue).Start
     if ($current -eq $expected) {
-        Write-EnforceLog "  service $svc Start=$expected already"
+        Write-EnforceOk "  service $svc Start=$expected already"
     } else {
         try {
             Set-ItemProperty -LiteralPath $svcKey -Name Start -Value $expected -ErrorAction Stop
-            Write-EnforceLog "  service $svc Start CORRECTED: $current -> $expected"
+            Write-EnforceChange "  service $svc Start CORRECTED: $current -> $expected"
         } catch {
-            Write-EnforceLog "  service $svc Start correction FAILED: $($_.Exception.Message)"
+            Write-EnforceFailure "  service $svc Start correction FAILED: $($_.Exception.Message)"
         }
     }
     if ($expected -eq 4) {
@@ -850,31 +998,79 @@ foreach ($svc in $serviceTargets.Keys) {
         if ($svcObj -and $svcObj.Status -eq 'Running') {
             try {
                 Stop-Service -Name $svc -Force -ErrorAction Stop
-                Write-EnforceLog "  service $svc STOPPED (was running)"
+                Write-EnforceChange "  service $svc STOPPED (was running)"
             } catch {
-                Write-EnforceLog "  service $svc stop FAILED: $($_.Exception.Message)"
+                Write-EnforceFailure "  service $svc stop FAILED: $($_.Exception.Message)"
             }
         }
     }
 }
 
 # --- 2. Scheduled task folders ---
+# The Task Scheduler keeps its tasks in the registry (TaskCache). The files under System32\Tasks
+# are only a copy: with them deleted, a task stays registered and goes on firing. So a task is
+# unregistered through the Task Scheduler. Get-ScheduledTask loads a module, which takes too long
+# for every minute, so the registry says first whether there is anything to do.
+$taskTree = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree'
+function Get-RegisteredTask {
+    # The full names of the tasks at or below a folder; throws when the registry cannot be read.
+    # A task has the value Id and a folder has none, so a folder key that stays behind empty, as
+    # it does after its last task is unregistered, counts as nothing.
+    param([string]$Folder)
+    $key = "$taskTree\$Folder"
+    if (-not (Test-Path -LiteralPath $key)) { return }
+    foreach ($item in Get-ChildItem -LiteralPath $key -Recurse -ErrorAction Stop) {
+        if ($item.GetValue('Id')) { '\' + ($item.Name -split '\\TaskCache\\Tree\\', 2)[1] }
+    }
+}
 $taskFolders = @(
     'Microsoft\Windows\WindowsUpdate',
     'Microsoft\Windows\UpdateOrchestrator',
     'Microsoft\Windows\WaaSMedic'
 )
 foreach ($folder in $taskFolders) {
+    try {
+        $registered = @(Get-RegisteredTask -Folder $folder)
+        if ($registered.Count -gt 0) {
+            $listed = @(); $reported = @(); $reason = ''
+            try { $listed = @(Get-ScheduledTask -TaskPath "\$folder\*" -ErrorAction Stop) }
+            catch {
+                if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }
+                $reason = ": $($_.Exception.Message)"
+            }
+            foreach ($t in $listed) {
+                $task = "$($t.TaskPath)$($t.TaskName)"
+                try {
+                    Unregister-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName -Confirm:$false -ErrorAction Stop
+                    Write-EnforceChange "  task $task UNREGISTERED (was registered again)"
+                } catch {
+                    $reported += $task
+                    Write-EnforceFailure "  task $task unregister FAILED: $($_.Exception.Message)"
+                }
+            }
+            # What is still in the registry decides, not that nothing threw. The files of such a
+            # task stay: without them it would look removed.
+            $left = @(Get-RegisteredTask -Folder $folder)
+            foreach ($task in $left) {
+                if ($reported -notcontains $task) { Write-EnforceFailure "  task $task is still registered$reason" }
+            }
+            if ($left.Count -gt 0) { continue }
+        }
+    } catch {
+        Write-EnforceFailure "  task-folder $folder check FAILED: $($_.Exception.Message)"
+        continue
+    }
+    # Files with no registered task: left by a build, or by the unregistering above.
     $tasksPath = "$env:SystemRoot\System32\Tasks\$folder"
     if (Test-Path -LiteralPath $tasksPath) {
         try {
             Remove-Item -LiteralPath $tasksPath -Recurse -Force -ErrorAction Stop
-            Write-EnforceLog "  task-folder $folder REMOVED (was recreated)"
+            Write-EnforceChange "  task-folder $folder REMOVED (was recreated)"
         } catch {
-            Write-EnforceLog "  task-folder $folder remove FAILED: $($_.Exception.Message)"
+            Write-EnforceFailure "  task-folder $folder remove FAILED: $($_.Exception.Message)"
         }
-    } else {
-        Write-EnforceLog "  task-folder $folder absent (no-op)"
+    } elseif ($registered.Count -eq 0) {
+        Write-EnforceOk "  task-folder $folder absent (no-op)"
     }
 }
 
@@ -889,17 +1085,17 @@ foreach ($exe in $ifeoExes) {
     $key = Join-Path $ifeoBase $exe
     if (-not (Test-Path -LiteralPath $key)) {
         try { New-Item -Path $key -Force -ErrorAction Stop | Out-Null }
-        catch { Write-EnforceLog "  IFEO $exe key-create FAILED: $($_.Exception.Message)"; continue }
+        catch { Write-EnforceFailure "  IFEO $exe key-create FAILED: $($_.Exception.Message)"; continue }
     }
     $current = (Get-ItemProperty -LiteralPath $key -Name Debugger -ErrorAction SilentlyContinue).Debugger
     if ($current -eq 'systray.exe') {
-        Write-EnforceLog "  IFEO $exe Debugger=systray.exe already"
+        Write-EnforceOk "  IFEO $exe Debugger=systray.exe already"
     } else {
         try {
             Set-ItemProperty -LiteralPath $key -Name Debugger -Value 'systray.exe' -Type String -ErrorAction Stop
-            Write-EnforceLog "  IFEO $exe Debugger CORRECTED: '$current' -> 'systray.exe'"
+            Write-EnforceChange "  IFEO $exe Debugger CORRECTED: '$current' -> 'systray.exe'"
         } catch {
-            Write-EnforceLog "  IFEO $exe Debugger correction FAILED: $($_.Exception.Message)"
+            Write-EnforceFailure "  IFEO $exe Debugger correction FAILED: $($_.Exception.Message)"
         }
     }
 }
@@ -911,14 +1107,24 @@ foreach ($procName in $killList) {
     if ($procs) {
         try {
             $procs | Stop-Process -Force -ErrorAction Stop
-            Write-EnforceLog "  process $procName KILLED ($($procs.Count) instance(s))"
+            Write-EnforceChange "  process $procName KILLED ($($procs.Count) instance(s))"
         } catch {
-            Write-EnforceLog "  process $procName kill FAILED: $($_.Exception.Message)"
+            Write-EnforceFailure "  process $procName kill FAILED: $($_.Exception.Message)"
         }
     }
 }
 
-Write-EnforceLog '==== tiny11-wu-enforce done ===='
+# Written only when it changed, because this runs every minute.
+if ($script:failures.Count -eq 0) {
+    if (Test-Path -LiteralPath $failuresPath) { Remove-Item -LiteralPath $failuresPath -Force -ErrorAction SilentlyContinue }
+} elseif (($script:failures -join "`n") -ne ($knownFailures -join "`n")) {
+    Set-Content -LiteralPath $failuresPath -Value $script:failures -Encoding UTF8 -ErrorAction SilentlyContinue
+}
+
+$again = if ($script:repeated -gt 0) { " ($($script:repeated) as before, see above)" } else { '' }
+Write-EnforceLog "==== tiny11-wu-enforce done: $($script:alreadyCorrect) already correct, $($script:corrected) corrected, $($script:failed) failed$again ===="
+if ($script:failed -gt 0) { exit 1 }
+exit 0
 '@
 }
 
@@ -930,7 +1136,9 @@ Write-EnforceLog '==== tiny11-wu-enforce done ===='
 #      (#5 below) doesn't reliably fire for wuauserv state changes even though those
 #      events ARE logged to System; the TimeTrigger is the proven safety net.
 #   3. CalendarTrigger daily 03:00 — catches mid-day restorations
-#   4. EventTrigger WindowsUpdateClient/Operational EventID 19 — fires on CU install
+#   4. EventTrigger WindowsUpdateClient EventID 19 — fires on CU install. Sources disagree
+#      on whether Windows writes it to the System log or to the Operational log, so it
+#      listens on both.
 #   5. EventTrigger System / Service Control Manager EventID 7040 — fires within
 #      seconds of ANY service start type change (best-effort; see #2 above).
 # Runs as SYSTEM with HighestAvailable privilege. 10-min ExecutionTimeLimit
@@ -970,7 +1178,7 @@ function New-Tiny11CoreWuEnforceTaskXml {
     </CalendarTrigger>
     <EventTrigger>
       <Enabled>true</Enabled>
-      <Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="Microsoft-Windows-WindowsUpdateClient/Operational"&gt;&lt;Select Path="Microsoft-Windows-WindowsUpdateClient/Operational"&gt;*[System[(EventID=19)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
+      <Subscription>&lt;QueryList&gt;&lt;Query Id="0" Path="System"&gt;&lt;Select Path="System"&gt;*[System[Provider[@Name='Microsoft-Windows-WindowsUpdateClient'] and (EventID=19)]]&lt;/Select&gt;&lt;Select Path="Microsoft-Windows-WindowsUpdateClient/Operational"&gt;*[System[(EventID=19)]]&lt;/Select&gt;&lt;/Query&gt;&lt;/QueryList&gt;</Subscription>
     </EventTrigger>
     <EventTrigger>
       <Enabled>true</Enabled>
@@ -996,15 +1204,16 @@ function New-Tiny11CoreWuEnforceTaskXml {
   <Actions Context="Author">
     <Exec>
       <Command>powershell.exe</Command>
-      <Arguments>-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Windows\Setup\Scripts\tiny11-wu-enforce.ps1"</Arguments>
+      <Arguments>-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Windows\Setup\Scripts\tiny11-wu-enforce.ps1"</Arguments>
     </Exec>
   </Actions>
 </Task>
 '@
 }
 
-# Installs the three post-boot cleanup artifacts into the mounted image at
-# <mount>\Windows\Setup\Scripts\:
+# Installs the post-boot cleanup artifacts into the mounted image. One at
+# <mount>\Windows\Panther\unattend.xml, which starts SetupComplete.cmd at the first sign-in
+# where Windows Setup skipped it, and three at <mount>\Windows\Setup\Scripts\:
 #   - SetupComplete.cmd            (ASCII, CRLF — cmd.exe convention)
 #   - tiny11-wu-enforce.ps1        (UTF-8 + BOM — PS 5.1 reads BOM-less as Windows-1252)
 #   - tiny11-wu-enforce.xml        (UTF-16 LE + BOM — Task Scheduler convention)
@@ -1019,6 +1228,10 @@ function Install-Tiny11CorePostBootCleanup {
     )
 
     $scriptDir = Join-Path $MountDir 'Windows\Setup\Scripts'
+    foreach ($f in 'SetupComplete.cmd', 'SetupComplete.orig.cmd', 'tiny11-wu-enforce.ps1', 'tiny11-wu-enforce.xml', 'tiny11-cleanup.ps1', 'tiny11-cleanup.xml') {
+        Assert-Tiny11InsideImage -ImageRoot $MountDir -Path (Join-Path $scriptDir $f) -IncludeTarget
+    }
+    Assert-Tiny11InsideImage -ImageRoot $MountDir -Path (Join-Path $MountDir 'Windows\Panther\unattend.xml') -IncludeTarget
     if (-not (Test-Path -LiteralPath $scriptDir)) {
         New-Item -ItemType Directory -Path $scriptDir -Force | Out-Null
     }
@@ -1039,7 +1252,21 @@ function Install-Tiny11CorePostBootCleanup {
         Write-Warning "Install-Tiny11CorePostBootCleanup: PostBootCleanupEnabled is `$true but PostBootCleanupCatalog or PostBootCleanupResolvedSelections is missing; tiny11-cleanup.{ps1,xml} will NOT be written (the wu-enforce task is unaffected)."
     }
 
+    # 0. Panther\unattend.xml. Windows Setup caches a user's own answer file (for example from a
+    # USB stick) in the same place, over this one, so the user's file wins. One the source image
+    # already carries stays too.
+    $pantherDir = Join-Path $MountDir 'Windows\Panther'
+    $answerPath = Join-Path $pantherDir 'unattend.xml'
+    if ((Test-Path -LiteralPath $answerPath) -and -not (Test-Tiny11OwnFile -Path $answerPath)) {
+        Write-Warning "This image already has its own Windows\Panther\unattend.xml, which is kept. On a PC with an OEM product key, nothing will start the tiny11options first-boot script."
+    } else {
+        if (-not (Test-Path -LiteralPath $pantherDir)) { New-Item -ItemType Directory -Path $pantherDir -Force | Out-Null }
+        $answerContentCRLF = ((New-Tiny11FirstLogonUnattendXml) -split "`r?`n") -join "`r`n"
+        [System.IO.File]::WriteAllText($answerPath, $answerContentCRLF, [System.Text.UTF8Encoding]::new($false))
+    }
+
     # 1. SetupComplete.cmd
+    Save-Tiny11ImageSetupComplete -ScriptsDir $scriptDir
     $cmdPath = Join-Path $scriptDir 'SetupComplete.cmd'
     $cmdContent = New-Tiny11CorePostBootCleanupScript -IncludePostBootCleanupRegistration:$writeCleanupFiles
     $cmdContentCRLF = ($cmdContent -split "`r?`n") -join "`r`n"
@@ -1100,9 +1327,11 @@ function Install-Tiny11CorePostBootCleanup {
 #   5. Rename <scratch>\Windows\WinSxS_edit to WinSxS
 #
 # Failure modes:
-#   - Zero patterns matched anywhere in WinSxS -> throw (architecture
-#     mismatch or unexpected ISO layout; better to fail loudly than
-#     produce a corrupted image)
+#   - Zero patterns matched anywhere in WinSxS, or no servicing stack of
+#     the image's architecture was kept -> throw before anything is
+#     deleted (architecture mismatch or unexpected ISO layout; better to
+#     fail loudly than produce a corrupted image)
+#   - A copy, the delete or the rename fails -> throw; the caller discards
 #   - Mid-flight cancel -> non-resumable state; cleanup-command UI guides
 #     user recovery (documented in build-progress + build-failed UIs)
 function Invoke-Tiny11CoreWinSxsWipe {
@@ -1111,10 +1340,57 @@ function Invoke-Tiny11CoreWinSxsWipe {
         [Parameter(Mandatory)][string]$ScratchDir,
         [Parameter(Mandatory)][ValidateSet('amd64', 'arm64')][string]$Architecture
     )
+    Assert-Tiny11InsideImage -ImageRoot $ScratchDir -Path (Join-Path $ScratchDir 'Windows\WinSxS') -IncludeTarget
+    Assert-Tiny11InsideImage -ImageRoot $ScratchDir -Path (Join-Path $ScratchDir 'Windows\WinSxS_edit') -IncludeTarget     # the step writes there
+    # Nor may it be there as a folder: a link IN it, with the name of one that is copied, would lead out of the image.
+    $edit = Join-Path $ScratchDir 'Windows\WinSxS_edit'
+    if (Get-Item -LiteralPath $edit -Force -ErrorAction SilentlyContinue) { throw "'$edit' is in the image already. The build makes this folder itself, and no plain Windows image has it, so nothing was written to it. The source is not a plain Windows image." }
+    # By a short path: WinSxS is the deepest folder that a build walks.
+    Use-Tiny11ShortPath -Path (Join-Path $ScratchDir 'Windows\WinSxS') -Script { param($WinSxs) Invoke-WinSxsWipeStep -WindowsDir (Split-Path -Parent $WinSxs) -Architecture $Architecture }
+}
 
-    $winSxs = Join-Path $ScratchDir 'Windows\WinSxS'
-    $winSxsEdit = Join-Path $ScratchDir 'Windows\WinSxS_edit'
+function Get-CoreFolderTotal {
+    param([Parameter(Mandatory)][string]$Path)
+    # What is in a folder, as text to compare and to show. An unreadable part is an error.
+    $folders = 0; $files = 0; $bytes = [long]0
+    foreach ($item in Get-ChildItem -LiteralPath $Path -Recurse -Force -ErrorAction Stop) {
+        if ($item -is [System.IO.DirectoryInfo]) { $folders++ } else { $files++; $bytes += $item.Length }
+    }
+    "$folders folders, $files files, $bytes bytes"
+}
+
+function Copy-WinSxsFolder {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To)
+    # Copies one kept folder, or throws. WinSxS is deleted afterwards, so a file that takeown or
+    # icacls left out of reach must show here and not in the finished Windows. Like Copy-Item,
+    # robocopy writes new files with the data, the attributes and the times (its default), and
+    # neither links them to the old ones nor changes those; it also has no limit of 260 characters.
+    $copy = Start-CoreProcess -FileName 'robocopy.exe' -Arguments @($From, $To, '/E', '/XJ', '/MT:8', '/R:2', '/W:5', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
+    if ($copy.ExitCode -ge 8) { throw "WinSxS wipe: robocopy failed (exit $($copy.ExitCode)) copying '$From', so nothing was deleted: $(@($copy.Output -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' ')" }
+    $there = Get-CoreFolderTotal -Path $From
+    $here = Get-CoreFolderTotal -Path $To
+    if ($there -ne $here) { throw "WinSxS wipe: '$From' was not copied completely, so nothing was deleted. It has $there; the copy has $here." }
+}
+
+function Invoke-WinSxsWipeStep {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$WindowsDir,
+        [Parameter(Mandatory)][ValidateSet('amd64', 'arm64')][string]$Architecture
+    )
+
+    # A module does not see its caller's preference, so it is set here: a WinSxS that was
+    # only half deleted must never be committed.
+    $ErrorActionPreference = 'Stop'
+
+    $winSxs = Join-Path $WindowsDir 'WinSxS'
+    $winSxsEdit = Join-Path $WindowsDir 'WinSxS_edit'
     $keepList = Get-Tiny11CoreWinSxsKeepList -Architecture $Architecture
+    Write-CoreLog "WinSxS wipe: '$WindowsDir' is '$(Get-Tiny11RealPath -Text $WindowsDir)'"
+
+    # Throws when a link could be left, and then nothing below runs.
+    Remove-Tiny11FolderLink -Path $winSxs
 
     Write-Verbose "Taking ownership of $winSxs (recursive)..."
     Invoke-CoreTakeown -Path $winSxs -Recurse | Out-Null
@@ -1125,15 +1401,16 @@ function Invoke-Tiny11CoreWinSxsWipe {
 
     $totalMatches = 0
     foreach ($pattern in $keepList) {
-        $patternMatches = Get-ChildItem -Path $winSxs -Filter $pattern -Directory -ErrorAction SilentlyContinue
+        $patternMatches = Get-ChildItem -LiteralPath $winSxs -Filter $pattern -Directory -ErrorAction SilentlyContinue
         if (-not $patternMatches) {
-            Write-Verbose "Keep-list pattern '$pattern' matched zero entries (non-fatal per-pattern)"
+            # Not fatal, but in the log: a future Windows that renames a folder shows up here.
+            Write-CoreLog "WinSxS keep-list: $pattern matched nothing"
             continue
         }
         foreach ($match in $patternMatches) {
             $totalMatches++
             $dest = Join-Path $winSxsEdit $match.Name
-            Copy-Item -Path $match.FullName -Destination $dest -Recurse -Force
+            Copy-WinSxsFolder -From $match.FullName -To $dest
         }
     }
 
@@ -1142,11 +1419,18 @@ function Invoke-Tiny11CoreWinSxsWipe {
         throw "WinSxS wipe: zero keep-list patterns matched any subdirectory under $winSxs (Architecture=$Architecture). Source ISO may not be a $Architecture Win11 image, or its WinSxS layout differs from the expected layout."
     }
 
+    # Catalogs, FileMaps and Manifests are in the WinSxS of every architecture, so the count
+    # above cannot see a wrong architecture. The servicing stack can.
+    if (-not (Get-ChildItem -LiteralPath $winSxsEdit -Filter "${Architecture}_microsoft-windows-servicingstack_*" -Directory -ErrorAction SilentlyContinue)) {
+        throw "WinSxS wipe: no $Architecture servicing stack was found under $winSxs, so nothing was deleted. Source ISO may not be a $Architecture Win11 image, or its WinSxS layout differs from the expected layout."
+    }
+
     Write-Verbose "Deleting original WinSxS..."
-    Remove-Item -Path $winSxs -Recurse -Force
+    Remove-Item -LiteralPath $winSxs -Recurse -Force -ErrorAction Stop
+    if (Test-Path -LiteralPath $winSxs) { throw "WinSxS wipe: '$winSxs' could not be deleted." }
 
     Write-Verbose "Renaming WinSxS_edit -> WinSxS..."
-    Rename-Item -Path $winSxsEdit -NewName 'WinSxS'
+    Rename-Item -LiteralPath $winSxsEdit -NewName 'WinSxS' -ErrorAction Stop
 }
 
 # Top-level Core build orchestrator. Composes the 24 phases per spec §6.
@@ -1161,8 +1445,12 @@ function Invoke-Tiny11CoreWinSxsWipe {
 # use a different ($Action, $ScratchDir) dispatch convention designed for
 # the catalog-driven build pipeline.
 #
-# NOT unit-tested — 24-phase orchestration mocking is high-effort low-payoff.
-# End-to-end verification via Phase 7 manual smoke C2-C5.
+# Tests: tests/Tiny11.Core.Pipeline.Tests.ps1 runs this function against a
+# simulated DISM and reg.exe. What Windows itself does with these calls is
+# checked by the manual smoke C2-C5.
+#
+# The caller holds the build lock (Enter-Tiny11BuildLock): the wrapper script
+# takes it before it opens the build log.
 function Invoke-Tiny11CoreBuildPipeline {
     [CmdletBinding()]
     param(
@@ -1179,7 +1467,16 @@ function Invoke-Tiny11CoreBuildPipeline {
         [hashtable]$ResolvedSelections = $null
     )
 
-    Import-Module (Join-Path $PSScriptRoot 'Tiny11.Iso.psm1')   -Force
+    # A module does not see its caller's preference: without this, a failed Remove-Item or
+    # Rename-Item only prints an error and the build goes on.
+    $ErrorActionPreference = 'Stop'
+    $ScratchDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ScratchDir)
+    $OutputIso  = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputIso)
+
+    # First, because it reloads the modules below. Used for oscdimg and the output folder.
+    Import-Module (Join-Path $PSScriptRoot 'Tiny11.Worker.psm1') -Force -DisableNameChecking
+    Import-Module (Join-Path $PSScriptRoot 'Tiny11.Iso.psm1')   -Force -Global     # New-Tiny11OutputFolder, in Worker, needs it too
+    Import-Module (Join-Path $PSScriptRoot 'Tiny11.Wim.psm1')   -Force
     # -Global: any -Force Hives reload risks demoting the module from
     # session-global to local scope per the B2 cascade-demotion model.
     # Inside a function body the demotion lands at function scope rather
@@ -1199,6 +1496,10 @@ function Invoke-Tiny11CoreBuildPipeline {
     Write-CoreLog '==== Invoke-Tiny11CoreBuildPipeline start ===='
     Write-CoreLog "Pipeline params: Source=$Source ImageIndex=$ImageIndex ScratchDir=$ScratchDir OutputIso=$OutputIso EnableNet35=$EnableNet35 UnmountSource=$UnmountSource FastBuild=$FastBuild"
 
+    # THE RULE FOR EVERY FINALLY BLOCK BELOW: first everything that has to happen, then what there
+    # is to say. On Ctrl+C the pipeline is already stopped when a finally block runs, and the
+    # first output in it, a progress line or a warning, can end the block at once. try/catch does
+    # not help.
     # Wrap ProgressCallback so every phase transition lands in the log without touching every call site.
     $userProgressCallback = $ProgressCallback
     $ProgressCallback = {
@@ -1219,27 +1520,51 @@ function Invoke-Tiny11CoreBuildPipeline {
     #
     # Mount-Tiny11Source returns DriveLetter as a single letter (e.g. "E");
     # we add the ":" + "\*" suffix to walk the whole mount root. If $Source
-    # was already a drive letter, MountedByUs=false and Dismount is a no-op.
+    # was already a drive letter, MountedByUs=false and there is no ISO path
+    # to dismount.
     # v1.0.26: recover from a prior build that exited with hives still loaded / a WIM mount
     # abandoned (a stranded HKLM\z<Hive> bricks `reg load` on the next build with "Access is
     # denied"). Best-effort, never fatal.
     Clear-Tiny11StaleHives
-    try { Clear-WindowsCorruptMountPoint | Out-Null } catch { Write-Warning "Build preflight: Clear-WindowsCorruptMountPoint failed: $($_.Exception.Message)" }
+    try { Clear-WindowsCorruptMountPoint | Out-Null } catch { Write-CoreWarning "Build preflight: Clear-WindowsCorruptMountPoint failed: $($_.Exception.Message)" }
+
+    # Before anything is written: stops when one of the two folders is someone else's, and
+    # clears what an earlier build of ours left in them.
+    Assert-Tiny11IsoOutsideWorkDir -Source $Source -OutputPath $OutputIso -WorkDir $sourceDir, $mountDir
+    Initialize-Tiny11WorkDir -Path $mountDir, $sourceDir
+
+    # Again, now that the folders are there: only then does Windows say that a path with another
+    # name, on a drive made by subst for example, leads into one of them. The two empty folders
+    # stay, as at every other stop from here on.
+    Assert-Tiny11IsoOutsideWorkDir -Source $Source -OutputPath $OutputIso -WorkDir $sourceDir, $mountDir
+
+    # What the last step needs, before the long work: a PC without internet, or an output
+    # drive that is not there, fails now and not after half an hour.
+    & $ProgressCallback @{ phase='preflight'; step='Resolving oscdimg.exe'; percent=1 }
+    New-Tiny11OutputFolder -Source $Source -OutputPath $OutputIso
+    $oscdimgCacheDir = Join-Path $ScratchDir 'oscdimg-cache'
+    New-Item -ItemType Directory -Force -Path $oscdimgCacheDir | Out-Null
+    $null = Resolve-Tiny11Oscdimg -CacheDir $oscdimgCacheDir
 
     & $ProgressCallback @{ phase='preflight'; step='Mounting source ISO'; percent=2 }
-    New-Item -ItemType Directory -Force -Path $sourceDir | Out-Null
     $sourceMount = Mount-Tiny11Source -InputPath $Source
     try {
         & $ProgressCallback @{ phase='preflight'; step='Copying Windows image to scratch'; percent=5 }
         Copy-Item -Path "$($sourceMount.DriveLetter):\*" -Destination $sourceDir -Recurse -Force
     } finally {
-        Dismount-Tiny11Source -IsoPath $sourceMount.IsoPath -MountedByUs:$sourceMount.MountedByUs -ForceUnmount:$true
+        # The user's own choice, so it also covers an ISO they had mounted before the build.
+        if ($UnmountSource -and $sourceMount.IsoPath) {
+            try { Dismount-Tiny11Source -IsoPath $sourceMount.IsoPath -MountedByUs:$sourceMount.MountedByUs -ForceUnmount:$true }
+            catch { Write-CoreWarning "The source ISO could not be unmounted: $($_.Exception.Message)" }
+        }
     }
 
     # Phase 2: preflight — mount install.wim
     & $ProgressCallback @{ phase='preflight'; step='Mounting install.wim for offline edit'; percent=10 }
-    New-Item -ItemType Directory -Force -Path $mountDir | Out-Null
     $installWim = Join-Path $sourceDir 'sources\install.wim'
+    # An install.esd source is exported to a one-edition install.wim first; $wimIndex is
+    # the selected edition's index in the file that gets mounted (1 after that export).
+    $wimIndex = Convert-Tiny11InstallEsd -SourcesDir (Join-Path $sourceDir 'sources') -ImageIndex $ImageIndex
 
     # The Copy-Item from a mounted ISO inherits the read-only filesystem
     # attribute on copied files. DISM /Mount-Image with intent-to-modify
@@ -1249,19 +1574,19 @@ function Invoke-Tiny11CoreBuildPipeline {
     # mount and that we already apply before the boot.wim mount in phase 21.
     Invoke-CoreTakeown -Path $installWim | Out-Null
     Invoke-CoreIcacls  -Path $installWim | Out-Null
-    Set-ItemProperty -Path $installWim -Name IsReadOnly -Value $false -ErrorAction SilentlyContinue
+    Set-ItemProperty -LiteralPath $installWim -Name IsReadOnly -Value $false -ErrorAction SilentlyContinue
 
-    $mountResult = Invoke-CoreDism -Arguments @('/English', '/Mount-Image', "/ImageFile:$installWim", "/Index:$ImageIndex", "/MountDir:$mountDir")
+    $mountResult = Invoke-CoreDism -Arguments @('/English', '/Mount-Image', "/ImageFile:$installWim", "/Index:$wimIndex", "/MountDir:$mountDir")
     if ($mountResult.ExitCode -ne 0) { throw "DISM /Mount-Image failed: $($mountResult.Output)" }
-
-    # Emit a mount-state marker so the UI can surface the "Run cleanup automatically"
-    # button on cancel/error. The marker carries the mount + source paths because the
-    # cleanup script needs both; carrying them inline avoids JS having to derive paths
-    # from $ScratchDir (which differs between Core and Worker layouts).
-    & $ProgressCallback @{ phase='mount-state'; step="install.wim mounted at $mountDir"; percent=10; mountActive=$true; mountDir=$mountDir; sourceDir=$sourceDir }
 
     $pipelineSucceeded = $false
     try {
+        # Emit a mount-state marker so the UI can surface the "Run cleanup automatically"
+        # button on cancel/error. The marker carries the mount + source paths because the
+        # cleanup script needs both; carrying them inline avoids JS having to derive paths
+        # from $ScratchDir (which differs between Core and Worker layouts).
+        & $ProgressCallback @{ phase='mount-state'; step="install.wim mounted at $mountDir"; percent=10; mountActive=$true; mountDir=$mountDir; sourceDir=$sourceDir }
+
         # Phase 3: detect language code from mounted image (used by system-package patterns).
         # See Get-Tiny11CoreLanguageCodeFromDismIntl for the BCP-47-aware regex and
         # the rationale for accepting longer tags than the legacy 5-char xx-XX form.
@@ -1269,14 +1594,16 @@ function Invoke-Tiny11CoreBuildPipeline {
         $languageCode = Get-Tiny11CoreLanguageCodeFromDismIntl -DismIntlOutput $intl.Output
 
         # Phase 3b: detect architecture (upstream lines 92-105)
-        $imageInfo = Invoke-CoreDism -Arguments @('/English', '/Get-WimInfo', "/wimFile:$installWim", "/index:$ImageIndex")
-        $architecture = 'amd64'
-        if ($imageInfo.Output -match 'Architecture : (\S+)') {
-            $arch = $Matches[1]
-            if ($arch -eq 'x64') { $architecture = 'amd64' }
-            elseif ($arch -eq 'ARM64' -or $arch -eq 'arm64') { $architecture = 'arm64' }
+        $imageInfo = Invoke-CoreDism -Arguments @('/English', '/Get-WimInfo', "/wimFile:$installWim", "/index:$wimIndex")
+        # Never assumed: the WinSxS wipe deletes everything that is not on this architecture's list.
+        if ($imageInfo.ExitCode -ne 0 -or $imageInfo.Output -notmatch 'Architecture : (\S+)') {
+            throw "The architecture of the image could not be read (dism /Get-WimInfo, exit $($imageInfo.ExitCode)): $($imageInfo.Output)"
+        }
+        $architecture = switch ($Matches[1]) {
+            'x64'   { 'amd64' }
+            'arm64' { 'arm64' }
             # OOS-9 — fail fast on unknown architecture; upstream silently continues with the unknown string and fails later opaquely.
-            else { throw "Unsupported architecture: $arch (Core mode requires amd64 or arm64)" }
+            default { throw "Unsupported architecture: $_ (Core mode requires amd64 or arm64)" }
         }
 
         # Phase 3.5: best-effort pre-pipeline revert of pending CBS actions.
@@ -1290,25 +1617,33 @@ function Invoke-Tiny11CoreBuildPipeline {
         & $ProgressCallback @{ phase='preflight-revert-pending'; step='Reverting pending CBS actions (best-effort)'; percent=13 }
         $revertResult = Invoke-CoreDism -Arguments @('/English', "/image:$mountDir", '/Cleanup-Image', '/RevertPendingActions')
         if ($revertResult.ExitCode -ne 0) {
-            Write-Warning "DISM /Cleanup-Image /RevertPendingActions returned non-zero (exit $($revertResult.ExitCode)). Best-effort only; SetupComplete.cmd at Phase 18 handles cleanup post-boot."
+            Write-CoreWarning "DISM /Cleanup-Image /RevertPendingActions returned non-zero (exit $($revertResult.ExitCode)). Best-effort only; SetupComplete.cmd at Phase 18 handles cleanup post-boot."
         }
 
         # Phase 4: appx-removal (upstream lines 111-128)
         & $ProgressCallback @{ phase='appx-removal'; step="Removing provisioned apps"; percent=15 }
+        # The apps of the catalog, here and not with its other actions in phase 9: before any hive of
+        # the image is loaded, see Invoke-Tiny11AppRemoval. Then Core's own list.
+        if ($Catalog -and $ResolvedSelections) {
+            Invoke-Tiny11AppRemoval -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $mountDir -ProgressCallback $ProgressCallback -PercentFrom 15 -PercentTo 18
+        }
         $appxPrefixes = Get-Tiny11CoreAppxPrefixes
-        $allAppxOutput = (& $script:Tiny11DismExe '/English' "/image:$mountDir" '/Get-ProvisionedAppxPackages') -join "`n"
+        # A failed listing must stop the build: as an empty list it would remove nothing, and
+        # the ISO would be reported as good.
+        $appxList = Invoke-CoreDism -Arguments @('/English', "/image:$mountDir", '/Get-ProvisionedAppxPackages')
+        if ($appxList.ExitCode -ne 0) { throw "dism /Get-ProvisionedAppxPackages failed (exit $($appxList.ExitCode)): $($appxList.Output)" }
         $allAppxPackages = @()
-        foreach ($line in ($allAppxOutput -split "`n")) {
+        foreach ($line in ($appxList.Output -split "`n")) {
             # D4.1 — \s*:\s* tolerates non-canonical DISM whitespace; intentional widening from upstream's literal " : ".
             if ($line -match 'PackageName\s*:\s*(.+)') { $allAppxPackages += $Matches[1].Trim() }
         }
         foreach ($pkg in $allAppxPackages) {
             foreach ($prefix in $appxPrefixes) {
                 if ($pkg -like "$prefix*") {
-                    & $script:Tiny11DismExe '/English' "/image:$mountDir" '/Remove-ProvisionedAppxPackage' "/PackageName:$pkg" | Out-Null
+                    $appxRemoval = Invoke-CoreDism -Arguments @('/English', "/image:$mountDir", '/Remove-ProvisionedAppxPackage', "/PackageName:$pkg")
                     # D4.3 — surface non-zero so silent removal failures are visible; build continues per upstream tolerance.
-                    if ($LASTEXITCODE -ne 0) {
-                        Write-Warning "dism /Remove-ProvisionedAppxPackage $pkg failed (exit $LASTEXITCODE) — non-fatal, continuing"
+                    if ($appxRemoval.ExitCode -ne 0) {
+                        Write-CoreWarning "dism /Remove-ProvisionedAppxPackage $pkg failed (exit $($appxRemoval.ExitCode)) — non-fatal, continuing"
                     }
                     break
                 }
@@ -1330,7 +1665,7 @@ function Invoke-Tiny11CoreBuildPipeline {
         Invoke-CoreDism -Arguments @('/English', "/image:$mountDir", '/Get-Features', '/Format:Table') | Out-Null
 
         $sysPatterns = Get-Tiny11CoreSystemPackagePatterns -LanguageCode $languageCode
-        Invoke-Tiny11CoreSystemPackageRemoval -ScratchDir $mountDir -Patterns $sysPatterns -LanguageCode $languageCode
+        Invoke-Tiny11CoreSystemPackageRemoval -ScratchDir $mountDir -Patterns $sysPatterns
 
         # Phase 6: net35-enable (conditional, upstream lines 168-181)
         if ($EnableNet35) {
@@ -1344,24 +1679,28 @@ function Invoke-Tiny11CoreBuildPipeline {
         $fsTargets = Get-Tiny11CoreFilesystemTargets
         foreach ($t in $fsTargets) {
             $abs = Join-Path $mountDir $t.RelPath
+            Assert-Tiny11InsideImage -ImageRoot $mountDir -Path $abs
             if (Test-Path -LiteralPath $abs) {
                 # Honour $t.Recurse for takeown/icacls — upstream uses /R only on directories (lines 186-208 + 224-226),
                 # not on the OneDriveSetup.exe file (lines 217-220). takeown rejects `/R` on a file with
                 # "ERROR: The specified path is not a valid directory path." — pass -Recurse:$false for files.
-                Invoke-CoreTakeown -Path $abs -Recurse:$t.Recurse | Out-Null
-                Invoke-CoreIcacls  -Path $abs -Recurse:$t.Recurse | Out-Null
-                if ($t.Recurse) { Remove-Item -Path $abs -Recurse -Force -ErrorAction SilentlyContinue }
-                else             { Remove-Item -Path $abs -Force -ErrorAction SilentlyContinue }
+                Remove-CoreImageItem -Path $abs -Name $t.RelPath -Recurse $t.Recurse -TakeOwnership $true
             }
         }
 
         # WinRE.wim — delete-then-create-empty pattern (upstream lines 212-216)
         $winreWim = Join-Path $mountDir 'Windows\System32\Recovery\winre.wim'
+        Assert-Tiny11InsideImage -ImageRoot $mountDir -Path $winreWim
         if (Test-Path -LiteralPath $winreWim) {
+            Remove-Tiny11FolderLink -Path $winreWim     # when the file itself is a link, only that goes
             $recoveryDir = Join-Path $mountDir 'Windows\System32\Recovery'
-            Invoke-CoreTakeown -Path $recoveryDir -Recurse | Out-Null
-            Invoke-CoreIcacls  -Path $recoveryDir -Recurse | Out-Null
-            Remove-Item -Path $winreWim -Force
+            # The folder and the one file, not the tree: nothing else in there is touched.
+            foreach ($p in $recoveryDir, $winreWim) {
+                if (-not (Test-Path -LiteralPath $p)) { continue }
+                Invoke-CoreTakeown -Path $p | Out-Null
+                Invoke-CoreIcacls  -Path $p | Out-Null
+            }
+            if (Test-Path -LiteralPath $winreWim) { Remove-Item -LiteralPath $winreWim -Force }
             New-Item -Path $winreWim -ItemType File -Force | Out-Null
         }
 
@@ -1371,11 +1710,10 @@ function Invoke-Tiny11CoreBuildPipeline {
 
         # Phase 9: registry-load (upstream lines 334-339)
         & $ProgressCallback @{ phase='registry-load'; step='Loading hives'; percent=66 }
-        foreach ($hive in @('COMPONENTS', 'DEFAULT', 'NTUSER', 'SOFTWARE', 'SYSTEM')) {
-            Mount-Tiny11Hive -Hive $hive -ScratchDir $mountDir
-        }
-
+        # The loads are inside the try: when the third one fails, the first two must go again,
+        # or DISM cannot unmount the image.
         try {
+            Mount-Tiny11AllHives -ScratchDir $mountDir
             $allTweaks = Get-Tiny11CoreRegistryTweaks
             $phaseMap = @{
                 'bypass-sysreqs'   = @{ phase='registry-bypass';            step='Applying system-requirement bypass keys'; percent=68 }
@@ -1388,25 +1726,7 @@ function Invoke-Tiny11CoreBuildPipeline {
             }
             foreach ($cat in @('bypass-sysreqs', 'sponsored-apps', 'telemetry', 'defender-disable', 'update-disable', 'ifeo-block', 'misc')) {
                 & $ProgressCallback $phaseMap[$cat]
-                $catTweaks = $allTweaks | Where-Object Category -eq $cat
-                foreach ($t in $catTweaks) {
-                    $mountKey = "HKLM\$($t.Hive)"
-                    $fullKey  = "$mountKey\$($t.Path)"
-                    if ($t.Op -eq 'add') {
-                        # Pre-escape " for reg.exe -- PS 5.1 legacy native-command
-                        # quoting strips inner quotes otherwise. Same fix as
-                        # Tiny11.Actions.Registry.psm1's Invoke-RegistryAction;
-                        # required here too because Core has its own inline path.
-                        $regValue = ([string]$t.Value) -replace '"', '\"'
-                        & $script:Tiny11RegExe 'add' $fullKey '/v' $t.Name '/t' $t.Type '/d' $regValue '/f' | Out-Null
-                    } elseif ($t.Op -eq 'delete') {
-                        if ($t.PSObject.Properties['Name'] -and $t.Name) {
-                            & $script:Tiny11RegExe 'delete' $fullKey '/v' $t.Name '/f' | Out-Null
-                        } else {
-                            & $script:Tiny11RegExe 'delete' $fullKey '/f' | Out-Null
-                        }
-                    }
-                }
+                foreach ($t in ($allTweaks | Where-Object Category -eq $cat)) { Set-CoreRegistryTweak -Tweak $t }
             }
 
             # A11/v1.0.3: apply user's catalog actions on top of Core's hardcoded
@@ -1429,25 +1749,27 @@ function Invoke-Tiny11CoreBuildPipeline {
                     -Catalog $Catalog `
                     -ResolvedSelections $ResolvedSelections `
                     -ScratchDir $mountDir `
-                    -ProgressCallback $ProgressCallback
+                    -ProgressCallback $ProgressCallback `
+                    -PercentFrom 80 -PercentTo 81
             }
+
+            # The registry half of phase 17, here because it needs the SOFTWARE hive.
+            foreach ($t in Get-Tiny11CoreScheduledTaskTargets) { Remove-Tiny11OfflineTaskRegistration -RelPath $t.RelPath }
+            & $ProgressCallback @{ phase='registry-unload'; step='Unloading hives'; percent=81 }
         }
         finally {
-            & $ProgressCallback @{ phase='registry-unload'; step='Unloading hives'; percent=81 }
-            foreach ($hive in @('SYSTEM', 'SOFTWARE', 'NTUSER', 'DEFAULT', 'COMPONENTS')) {
-                try { Dismount-Tiny11Hive -Hive $hive } catch { Write-Warning "Failed to unload hive ${hive}: $_" }
-            }
+            Dismount-Tiny11AllHives
         }
 
         # Phase 17: scheduled-task-cleanup (upstream lines 420-438)
         # D17.1 — $mountDir is correct here; upstream's hardcoded "C:\scratchdir" only works when scratch root is C: (context-trap CT-2).
-        & $ProgressCallback @{ phase='scheduled-task-cleanup'; step='Removing 5 scheduled task definitions'; percent=82 }
-        $taskTargets = Get-Tiny11CoreScheduledTaskTargets
+        $taskTargets = @(Get-Tiny11CoreScheduledTaskTargets)
+        & $ProgressCallback @{ phase='scheduled-task-cleanup'; step="Removing $($taskTargets.Count) scheduled task definitions"; percent=82 }
         foreach ($t in $taskTargets) {
             $abs = Join-Path $mountDir "Windows\System32\Tasks\$($t.RelPath)"
+            Assert-Tiny11InsideImage -ImageRoot $mountDir -Path $abs
             if (Test-Path -LiteralPath $abs) {
-                if ($t.Recurse) { Remove-Item -Path $abs -Recurse -Force -ErrorAction SilentlyContinue }
-                else             { Remove-Item -Path $abs -Force -ErrorAction SilentlyContinue }
+                Remove-CoreImageItem -Path $abs -Name "Tasks\$($t.RelPath)" -Recurse $t.Recurse -TakeOwnership $false
             }
         }
 
@@ -1471,31 +1793,21 @@ function Invoke-Tiny11CoreBuildPipeline {
             -PostBootCleanupResolvedSelections $ResolvedSelections `
             -PostBootCleanupEnabled $InstallPostBootCleanup
 
+        # Announced here and not in the finally block, see the rule at the top.
+        & $ProgressCallback @{ phase='unmount-install'; step='Unmounting install.wim with /Commit'; percent=86 }
         $pipelineSucceeded = $true
     }
     finally {
         # Phase 19: unmount-install (commit on success, discard on failure; upstream lines 482-483)
         # OOS-7 — /Discard on pipeline failure protects against committing partially-corrupt edits; upstream always /Commits.
-        $unmountFlag = if ($pipelineSucceeded) { '/Commit' } else { '/Discard' }
-        & $ProgressCallback @{ phase='unmount-install'; step="Unmounting install.wim with $unmountFlag"; percent=86 }
-        $installUnmountResult = Invoke-CoreDism -Arguments @('/English', '/Unmount-Image', "/MountDir:$mountDir", $unmountFlag)
-        # mount-state cleared — install.wim is no longer mounted regardless of /Commit or /Discard.
-        # Emitted unconditionally; the cleanup button hides on the next render.
-        & $ProgressCallback @{ phase='mount-state'; step="install.wim unmounted ($unmountFlag)"; percent=86; mountActive=$false }
-        if ($installUnmountResult.ExitCode -ne 0) {
-            # Finally-context: only throw if pipeline succeeded (i.e. no in-flight exception to replace).
-            # On the failure path we Write-Warning so the original cause is preserved.
-            if ($pipelineSucceeded) {
-                throw "DISM /Unmount-Image $unmountFlag (install.wim) failed (exit $($installUnmountResult.ExitCode)): $($installUnmountResult.Output)"
-            } else {
-                Write-Warning "DISM /Unmount-Image /Discard (install.wim) failed during cleanup (exit $($installUnmountResult.ExitCode)): $($installUnmountResult.Output)"
-            }
-        }
+        $unmount = Dismount-CoreImage -MountDir $mountDir -Save $pipelineSucceeded
+        # The UI offers its cleanup button and commands only while mountActive is true, so the
+        # marker says what DISM confirmed and not what was attempted.
+        & $ProgressCallback @{ phase='mount-state'; step="install.wim: saved=$($unmount.Saved), unmounted=$($unmount.Released)"; percent=86; mountActive=(-not $unmount.Released); mountDir=$mountDir; sourceDir=$sourceDir }
+        # Finally-context: a throw would replace the error that ended the build.
+        if (-not $pipelineSucceeded -and $unmount.Message) { Write-CoreWarning "install.wim: $($unmount.Message)" }
     }
-
-    if (-not $pipelineSucceeded) {
-        throw 'Core build pipeline failed mid-flight (see preceding error). install.wim unmounted with /Discard.'
-    }
+    if (-not $unmount.Saved) { throw "install.wim could not be saved: $($unmount.Message)" }
 
     # Phase 20: export-install -> install2.wim, then rename (upstream lines 484-487)
     # Phase 20 does TWO jobs at once: compresses install.wim AND narrows it to the user's
@@ -1509,16 +1821,17 @@ function Invoke-Tiny11CoreBuildPipeline {
     if ($FastBuild) {
         & $ProgressCallback @{ phase='export-install-narrow'; step='Narrowing install.wim to selected edition with /Compress:fast (FastBuild)'; percent=89 }
         $installWim2 = Join-Path $sourceDir 'sources\install2.wim'
-        Invoke-Tiny11CoreImageExport -SourceImageFile $installWim -DestinationImageFile $installWim2 -SourceIndex $ImageIndex -Compress 'fast'
-        Remove-Item -Path $installWim -Force
-        Rename-Item -Path $installWim2 -NewName 'install.wim'
+        Invoke-Tiny11CoreImageExport -SourceImageFile $installWim -DestinationImageFile $installWim2 -SourceIndex $wimIndex -Compress 'fast'
+        Remove-Item -LiteralPath $installWim -Force
+        Rename-Item -LiteralPath $installWim2 -NewName 'install.wim'
     } else {
         & $ProgressCallback @{ phase='export-install'; step='Exporting install.wim with /Compress:max'; percent=89 }
         $installWim2 = Join-Path $sourceDir 'sources\install2.wim'
-        Invoke-Tiny11CoreImageExport -SourceImageFile $installWim -DestinationImageFile $installWim2 -SourceIndex $ImageIndex -Compress 'max'
-        Remove-Item -Path $installWim -Force
-        Rename-Item -Path $installWim2 -NewName 'install.wim'
+        Invoke-Tiny11CoreImageExport -SourceImageFile $installWim -DestinationImageFile $installWim2 -SourceIndex $wimIndex -Compress 'max'
+        Remove-Item -LiteralPath $installWim -Force
+        Rename-Item -LiteralPath $installWim2 -NewName 'install.wim'
     }
+    Remove-UnfitAnswerFile -SourceDir $sourceDir
 
     # Phase 21: boot-wim (upstream lines 491-523)
     # Mount boot.wim index 2, apply bypass-sysreqs subset + CmdLine extra, unmount /commit
@@ -1527,92 +1840,65 @@ function Invoke-Tiny11CoreBuildPipeline {
     Invoke-CoreTakeown -Path $bootWim | Out-Null
     Invoke-CoreIcacls  -Path $bootWim | Out-Null
     # D21.2 — -EA SilentlyContinue: takeown+icacls usually clears RO already; tolerate residual case (upstream halts here without try/catch).
-    Set-ItemProperty -Path $bootWim -Name IsReadOnly -Value $false -ErrorAction SilentlyContinue
+    Set-ItemProperty -LiteralPath $bootWim -Name IsReadOnly -Value $false -ErrorAction SilentlyContinue
     $bootMountResult = Invoke-CoreDism -Arguments @('/English', '/Mount-Image', "/ImageFile:$bootWim", '/Index:2', "/MountDir:$mountDir")
     if ($bootMountResult.ExitCode -ne 0) {
         throw "DISM /Mount-Image (boot.wim index 2) failed (exit $($bootMountResult.ExitCode)): $($bootMountResult.Output)"
     }
-    # Brief second mount window (boot.wim) — cleanup applies to same $mountDir path.
-    & $ProgressCallback @{ phase='mount-state'; step="boot.wim mounted at $mountDir"; percent=93; mountActive=$true; mountDir=$mountDir; sourceDir=$sourceDir }
+    $bootSucceeded = $false
     try {
-        foreach ($hive in @('COMPONENTS', 'DEFAULT', 'NTUSER', 'SOFTWARE', 'SYSTEM')) {
-            Mount-Tiny11Hive -Hive $hive -ScratchDir $mountDir
-        }
+        # Brief second mount window (boot.wim) — cleanup applies to same $mountDir path.
+        & $ProgressCallback @{ phase='mount-state'; step="boot.wim mounted at $mountDir"; percent=93; mountActive=$true; mountDir=$mountDir; sourceDir=$sourceDir }
         try {
+            Mount-Tiny11AllHives -ScratchDir $mountDir
             # Apply only the bypass-sysreqs subset to the setup image
-            $bootTweaks = Get-Tiny11CoreRegistryTweaks | Where-Object Category -eq 'bypass-sysreqs'
-            foreach ($t in $bootTweaks) {
-                $mountKey = "HKLM\$($t.Hive)"
-                $fullKey  = "$mountKey\$($t.Path)"
-                if ($t.Op -eq 'add') {
-                    # Pre-escape " for reg.exe (see Tiny11.Actions.Registry.psm1).
-                    $regValue = ([string]$t.Value) -replace '"', '\"'
-                    & $script:Tiny11RegExe 'add' $fullKey '/v' $t.Name '/t' $t.Type '/d' $regValue '/f' | Out-Null
-                }
-            }
+            foreach ($t in (Get-Tiny11CoreRegistryTweaks | Where-Object Category -eq 'bypass-sysreqs')) { Set-CoreRegistryTweak -Tweak $t }
             # Plus the setup-image-only CmdLine override (upstream tiny11Coremaker.ps1 line 514)
-            & $script:Tiny11RegExe 'add' 'HKLM\zSYSTEM\Setup' '/v' 'CmdLine' '/t' 'REG_SZ' '/d' 'X:\sources\setup.exe' '/f' | Out-Null
+            Set-CoreRegistryTweak -Tweak ([pscustomobject]@{ Op='add'; Hive='zSYSTEM'; Path='Setup'; Name='CmdLine'; Type='REG_SZ'; Value='X:\sources\setup.exe' })
         }
         finally {
-            foreach ($hive in @('SYSTEM', 'SOFTWARE', 'NTUSER', 'DEFAULT', 'COMPONENTS')) {
-                try { Dismount-Tiny11Hive -Hive $hive } catch { Write-Warning "Failed to unload hive ${hive}: $_" }
-            }
+            Dismount-Tiny11AllHives
         }
+        $bootSucceeded = $true
     }
     finally {
-        # D21.3 — finally-context: capture exit code and surface as Write-Warning rather than throw, so any
-        # in-flight pipeline exception (e.g. registry-write failure inside the inner try) isn't replaced.
-        $bootUnmountResult = Invoke-CoreDism -Arguments @('/English', '/Unmount-Image', "/MountDir:$mountDir", '/Commit')
-        & $ProgressCallback @{ phase='mount-state'; step='boot.wim unmounted'; percent=94; mountActive=$false }
-        if ($bootUnmountResult.ExitCode -ne 0) {
-            Write-Warning "dism /Unmount-Image /Commit (boot.wim) failed (exit $($bootUnmountResult.ExitCode)): $($bootUnmountResult.Output)"
-        }
+        # Same rules as for install.wim: commit only a complete image, report only what DISM
+        # confirmed. A boot.wim without the bypass keys would stop Setup with "This PC can't
+        # run Windows 11" on the PCs the bypass exists for.
+        $unmount = Dismount-CoreImage -MountDir $mountDir -Save $bootSucceeded
+        & $ProgressCallback @{ phase='mount-state'; step="boot.wim: saved=$($unmount.Saved), unmounted=$($unmount.Released)"; percent=94; mountActive=(-not $unmount.Released); mountDir=$mountDir; sourceDir=$sourceDir }
+        if (-not $bootSucceeded -and $unmount.Message) { Write-CoreWarning "boot.wim: $($unmount.Message)" }
     }
+    if (-not $unmount.Saved) { throw "boot.wim could not be saved: $($unmount.Message)" }
+    Assert-Tiny11WimIntegrity -ImagePath $bootWim -Index 2
 
     # Phase 22: export-install-esd with /Compress:recovery, then delete install.wim (upstream lines 525-527)
     # FastBuild skips this; install.wim ships as-is and Windows Setup picks it up directly
     # (no .esd is needed — setup.exe accepts either install.wim or install.esd in \sources\).
     if ($FastBuild) {
         & $ProgressCallback @{ phase='export-install-esd-skip'; step='Skipping /Compress:recovery esd export (FastBuild)'; percent=96 }
+        $shippedImage = $installWim
     } else {
         & $ProgressCallback @{ phase='export-install-esd'; step='Exporting install.esd with /Compress:recovery'; percent=96 }
         # After phase 20 rename, install.wim is the exported/compressed one
         $installWimFinal = Join-Path $sourceDir 'sources\install.wim'
         $installEsd = Join-Path $sourceDir 'sources\install.esd'
         Invoke-Tiny11CoreImageExport -SourceImageFile $installWimFinal -DestinationImageFile $installEsd -SourceIndex 1 -Compress 'recovery'
-        Remove-Item -Path $installWimFinal -Force
+        Remove-Item -LiteralPath $installWimFinal -Force
+        $shippedImage = $installEsd
     }
+    Assert-Tiny11WimIntegrity -ImagePath $shippedImage -Index 1
 
     # Phase 23: iso-create (upstream lines 529-559)
-    # Resolve oscdimg via Tiny11.Worker's Resolve-Tiny11Oscdimg helper, then invoke directly.
-    # NOTE: Tiny11.Worker.psm1 does NOT expose a standalone Invoke-OscdimgIsoCreate function;
-    # the oscdimg invocation is inlined inside Invoke-Tiny11BuildPipeline there. We reuse the
-    # Resolve-Tiny11Oscdimg path-resolver (which is exported) and do the invocation ourselves.
+    # Both steps are Tiny11.Worker's: Resolve-Tiny11Oscdimg finds oscdimg.exe, and
+    # Invoke-Tiny11Oscdimg writes the ISO and throws when that fails. Resolved a second time
+    # (see preflight), which checks the file again right before it runs as administrator.
     & $ProgressCallback @{ phase='iso-create'; step='Creating bootable ISO with oscdimg'; percent=98 }
-    Import-Module (Join-Path $PSScriptRoot 'Tiny11.Worker.psm1') -Force
-    $oscdimgCacheDir = Join-Path $ScratchDir 'oscdimg-cache'
-    New-Item -ItemType Directory -Force -Path $oscdimgCacheDir | Out-Null
     $oscdimg = Resolve-Tiny11Oscdimg -CacheDir $oscdimgCacheDir
-    if (-not $oscdimg -or -not (Test-Path $oscdimg)) {
-        throw "oscdimg.exe could not be resolved (ADK not installed and download failed). Cannot create ISO."
-    }
     # D23.2 — $sourceDir resolves to upstream's "$ScratchDisk\tiny11" structurally (Phase 1 Copy-Item mirrors upstream line 61 layout).
-    & $oscdimg '-m' '-o' '-u2' '-udfver102' `
-        "-bootdata:2#p0,e,b$sourceDir\boot\etfsboot.com#pEF,e,b$sourceDir\efi\microsoft\boot\efisys.bin" `
-        $sourceDir $OutputIso | Out-Null
-    # D23.3 — capture exit code; previously a silent | Out-Null could let build-complete fire on a failed ISO write.
-    if ($LASTEXITCODE -ne 0) {
-        throw "oscdimg failed (exit $LASTEXITCODE). ISO not created at $OutputIso."
-    }
+    Invoke-Tiny11Oscdimg -OscdimgPath $oscdimg -SourceDir $sourceDir -OutputPath $OutputIso
 
     & $ProgressCallback @{ phase='complete'; step='Build complete'; percent=100; outputPath=$OutputIso }
-
-    # Optional source-ISO unmount (only if we mounted it — caller passes UnmountSource:$true
-    # when Source is an ISO that the launcher mounted for us)
-    if ($UnmountSource) {
-        Import-Module (Join-Path $PSScriptRoot 'Tiny11.Iso.psm1') -Force
-        try { Dismount-DiskImage -ImagePath $Source -ErrorAction SilentlyContinue } catch { }
-    }
 }
 
 Export-ModuleMember -Function `

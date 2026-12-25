@@ -1,18 +1,14 @@
 # Release signing setup — step by step
 
-> **Status (2026-05-19):** **v1.0.0 through v1.0.24 ALL shipped unsigned; code signing is now scheduled for the v1.1.0 cycle.** This guide is the forward-looking reference for the v1.1.0 signing pass — pick it up when you're ready to land Trusted Signing. The release workflow (`.github/workflows/release.yml`) already gates its two signing steps on `if: env.AZURE_TENANT_ID != ''`, **validated end-to-end across 24 releases** (v1.0.1 through v1.0.24 all skipped the sign steps cleanly with the secrets absent). The moment the 5 secrets in Part 4 are added to the repo, the next tag push produces signed binaries automatically with no workflow edits needed.
->
-> The v1.0.24 release run (`actions/checkout@v6` + `actions/setup-dotnet@v5.2.0` on Node.js 24, runner pinned to `windows-2025-vs2026`, `azure/artifact-signing-action@v2.0.0` per the v1.0.24 rename) confirmed the gate's `if:` syntax still routes correctly through the v1.0.23 baseline hardening (SHA-pinned actions + `sha_pinning_required: true` + Sigstore attestation), so v1.1.0 work is JUST adding secrets — no workflow file edits required.
->
-> v1.1.0 cycle ALSO includes `ci B2` (narrow job-level secret scope → step-level for the 4 non-gating secrets; only `AZURE_TENANT_ID` needs job-level for the gate's `env.AZURE_TENANT_ID != ''` evaluation). That clears the Scorecard `TokenPermissionsID` finding on `release.yml`.
->
-> Until then, all releases through v1.0.24 ship unsigned and rely on Windows SmartScreen click-through for first install. Velopack auto-updates work fine across the unsigned-to-signed transition, so existing installs will pick up the signed v1.1.0 build without manual reinstall.
+> **Status:** every release so far shipped unsigned; signing starts when the Azure account below is ready. Until then the release workflow (`.github/workflows/release.yml`) skips its signing steps, which are gated on `if: env.AZURE_TENANT_ID != ''`, and Windows SmartScreen warns on first install. Once the 5 secrets from Part 4 are in the repo, the next tag push signs. Run the test release in Part 5 first: the signing steps have never run against a real account. Existing installs pick up the first signed build through the normal update.
 
 ---
 
-This is the verbose walkthrough for wiring Microsoft Trusted Signing (a.k.a. Artifact Signing) into the GitHub Actions release workflow. Follow this once; after it's done, every `v*` tag push produces signed binaries automatically.
+This is the verbose walkthrough for wiring Microsoft Trusted Signing (a.k.a. Artifact Signing) into the GitHub Actions release workflow. Follow this once; after it's done, every release tag produces signed binaries automatically.
 
-> **Naming note (2025 rebrand + 2026 action rename):** Microsoft renamed **Trusted Signing** to **Artifact Signing** in their Azure Portal UI in 2025. In 2026 the GitHub Action repo was also renamed: `Azure/trusted-signing-action` → `Azure/artifact-signing-action`. As of v1.0.24, our `release.yml` references the new name (pinned to `azure/artifact-signing-action@c7ab2a863ab5f9a846ddb8265964877ef296ee82 # v2.0.0` — the rename was forced forward by the v1.0.23 transitive-SHA-pinning enforcement, since the old v0.5.1 action's `action.yml` referenced an unpinned `actions/cache@v4`). **Azure Portal screens say "Artifact Signing"; our `release.yml` says `azure/artifact-signing-action`; our secret names still use the older `TRUSTED_SIGNING_*` prefix** to match the action's input parameter names — both `trusted-signing-account-name` and `signing-account-name` are accepted as input keys in v2.0.0 for backward compat. All refer to the same service. Don't worry about the prefix inconsistency on secret names.
+> **Naming note:** Microsoft renamed **Trusted Signing** to **Artifact Signing** in 2025. Azure Portal screens say "Artifact Signing"; the packing tool's option is `--azureTrustedSignFile`, and our secret names keep the older `TRUSTED_SIGNING_*` prefix. All refer to the same service.
+>
+> **How the workflow signs:** it signs in to Azure with GitHub's own identity token (no stored password), and `vpk pack` then signs `tiny11options.exe`, `Update.exe` and `Setup.exe` while it packs. Nothing may sign a package after that: `vpk` records each package's size and hash in `releases.win.json`, and every client refuses an update that no longer matches.
 
 ---
 
@@ -199,7 +195,7 @@ The remaining 2 (`AZURE_TENANT_ID` and `AZURE_CLIENT_ID`) come from creating the
 
 ## Part 2 — Create the App Registration with OIDC federation
 
-This is the GitHub Actions → Azure bridge. GitHub will get a short-lived token (no secrets needed) by proving it's running the workflow in YOUR specific repository on YOUR specific tag.
+This is the GitHub Actions → Azure bridge. GitHub will get a short-lived token (no secrets needed) by proving it's running a job of YOUR repository in the `release` environment.
 
 ### 2a. Create the App Registration
 
@@ -237,7 +233,9 @@ Don't add them to GitHub yet — we need to finish wiring Azure first.
 
 ### 2c. Add the federated credential
 
-This tells Azure: "trust GitHub Actions when it's pushing a `v*` tag in the `bilbospocketses/tiny11options` repo."
+This tells Azure: "trust a GitHub Actions job of the `bilbospocketses/tiny11options` repo that runs in the environment `release`." The release workflow is the only one that names that environment, and it runs only for `v*` tags.
+
+An environment is needed because Azure compares the credential's subject exactly: Microsoft's documentation says "Wildcard characters aren't supported in any federated identity credential property value", so a tag pattern such as `v*` never matches.
 
 1. Still on your App Registration's blade, in the left menu click **"Certificates & secrets"**.
 2. Click the **"Federated credentials"** tab at the top (next to "Client secrets" and "Certificates").
@@ -246,10 +244,9 @@ This tells Azure: "trust GitHub Actions when it's pushing a `v*` tag in the `bil
 5. Fill in the fields that appear:
    - **Organization:** `bilbospocketses`
    - **Repository:** `tiny11options`
-   - **Entity type:** Select **"Tag"** from the dropdown. (NOT "Branch", NOT "Environment", NOT "Pull request".)
-   - **GitHub tag name:** `v*`
-     - The wildcard `*` matches any tag starting with `v` (so `v1.0.0`, `v1.0.1`, `v2.0`, etc.). Azure will accept `v*` here.
-   - **Name:** `github-tag-push` (or any name you'll recognize — this is just a label for you)
+   - **Entity type:** Select **"Environment"** from the dropdown. (NOT "Tag", NOT "Branch", NOT "Pull request".)
+   - **GitHub environment name:** `release` (exactly the name in `release.yml`, in lower case)
+   - **Name:** `github-release-environment` (or any name you'll recognize — this is just a label for you)
    - **Description:** optional, you can leave it blank
 6. **Audience** — leave at the default `api://AzureADTokenExchange`. This is the GitHub Actions standard audience for Azure OIDC.
 7. **Issuer** — leave at the default `https://token.actions.githubusercontent.com`. Also GitHub Actions standard.
@@ -258,10 +255,12 @@ This tells Azure: "trust GitHub Actions when it's pushing a `v*` tag in the `bil
 ### Checkpoint
 
 You should now see one federated credential listed with:
-- **Subject identifier:** something like `repo:bilbospocketses/tiny11options:ref:refs/tags/v*`
+- **Subject identifier:** `repo:bilbospocketses/tiny11options:environment:release`
 - **Issuer:** `https://token.actions.githubusercontent.com`
 
-If the Subject doesn't include `refs/tags/v*`, click the credential and edit it — the entity type may have defaulted to Branch instead of Tag.
+If the Subject reads differently, click the credential and edit it — the entity type may have defaulted to Branch.
+
+GitHub creates the `release` environment by itself the first time the workflow runs. If you want a person to approve each release, or only `v*` tags to be allowed into it, add that under the repo's **Settings → Environments → release**; it is optional.
 
 ---
 
@@ -330,80 +329,74 @@ The "Repository secrets" section should list all 5 names. GitHub does NOT show t
 
 ---
 
-## Part 5 — Verify the wiring with a smoke test
+## Part 5 — Verify the wiring with a test release
 
-Before tagging v1.0.0 (which is a real release), do a smoke test with a throwaway pre-release tag to confirm signing works end-to-end.
+Before the first signed release, run the whole pipeline once with a test tag. A tag with a suffix after the version ends in a **draft prerelease**: only maintainers can see it, and no installed copy is offered it.
 
-### 5a. Push a smoke tag
+### 5a. Push a test tag
 
-From your terminal in `C:\Users\jscha\source\repos\tiny11options`:
+The workflow accepts a tag only if it is `v` plus the `<Version>` in `launcher/tiny11options.Launcher.csproj`, with or without a suffix, on a commit that is on `main`. With `<Version>1.0.32</Version>`, on an up-to-date `main`:
 
 ```powershell
-git checkout feat/path-c-launcher
-git tag v0.99.0-smoketest
-git push origin v0.99.0-smoketest
+git tag v1.0.32-smoketest
+git push origin v1.0.32-smoketest
 ```
+
+The test tag needs no `CHANGELOG.md` section. A real tag does.
 
 ### 5b. Watch the workflow
 
 1. Go to <https://github.com/bilbospocketses/tiny11options/actions>.
 2. You should see a workflow run named **"release"** triggered by the tag push. Click it.
 3. Watch each step. The ones most likely to fail on first run:
-   - **"Sign tiny11options.exe via Trusted Signing"** — fails if any of the 5 secrets is wrong or the role assignment didn't propagate. Error message will tell you which.
-   - **"Velopack pack"** — fails if `vpk` couldn't install or `--releaseNotes` file can't be read.
-   - **"Sign Velopack artifacts via Trusted Signing"** — same as the first sign step but for the .nupkg + Setup.exe.
+   - **"Sign in to Azure for Trusted Signing"** — fails if the tenant or client ID is wrong, or the federated credential doesn't match.
+   - **"Velopack pack"** — signs while it packs, so it fails if the endpoint, account or profile name is wrong, or the role assignment didn't propagate.
+   - **"Check the Trusted Signing signatures"** — fails if the launcher or `Setup.exe` came out unsigned or with a signature Windows does not accept.
 
 ### 5c. If signing fails — common gotchas
 
 | Error | Likely cause |
 |---|---|
-| `AADSTS70021: No matching federated identity record found` | Federated credential subject doesn't match. Edit it and verify the entity type is **Tag** and tag pattern is `v*`. |
+| `AADSTS70021: No matching federated identity record found` (or `AADSTS700213`) | Federated credential subject doesn't match. Edit it and verify the entity type is **Environment** and the name is `release`. |
 | `Forbidden` or `403` from Trusted Signing endpoint | Role assignment hasn't propagated yet (can take a few minutes after assignment), OR the role is assigned to the wrong scope (account-level vs profile-level mismatch). Wait 5-10 minutes and re-run the workflow, or re-check the IAM blade. |
 | `Endpoint URL not found` or DNS error | Endpoint secret value is wrong (missing `https://`, wrong region code, trailing slash). |
 | `Account 'xxx' not found` | `TRUSTED_SIGNING_ACCOUNT` secret doesn't match the account name. Case-insensitive, but typo-sensitive. |
 | `Certificate profile 'xxx' not found` | `TRUSTED_SIGNING_CERT_PROFILE` secret doesn't match. |
 
-### 5d. Clean up after smoke test
+### 5d. Try the result, then clean up
 
-If the workflow succeeded, you'll have a `v0.99.0-smoketest` release listed at <https://github.com/bilbospocketses/tiny11options/releases>. Delete it:
+The draft is at the top of <https://github.com/bilbospocketses/tiny11options/releases>. Download its `Setup.exe`, open **Properties → Digital Signatures** and check the name, then install it on a test PC and check that the app starts.
 
-```powershell
-git push --delete origin v0.99.0-smoketest
-git tag --delete v0.99.0-smoketest
-gh release delete v0.99.0-smoketest --yes
-```
-
-(Or do it from the GitHub Releases UI.)
-
-### 5e. Ready for v1.0.0
-
-Once 5a-5d pass cleanly:
+Then delete the draft:
 
 ```powershell
-git tag v1.0.0
-git push origin v1.0.0
+gh release delete v1.0.32-smoketest --yes
 ```
 
-Workflow runs, signs, packs, releases. You're done.
+The tag stays, and does no harm: the ruleset "Protect release tags" lets nobody delete or move a `v*` tag. For another test, use another suffix, such as `v1.0.32-smoketest2`.
+
+### 5e. Ready for a signed release
+
+Merge the version bump (`<Version>`, `launcher/app.manifest`) with its `CHANGELOG.md` section, then tag that commit on `main`, for example `v1.0.33`, and push the tag. The workflow runs, signs, packs and publishes.
 
 ---
 
 ## Troubleshooting / FAQ
 
 **Q: I see "Trusted Signing" some places and "Artifact Signing" others. Which is right?**
-A: Both. Microsoft rebranded the service in 2025. Azure Portal blades and role names are updated to "Artifact Signing". The GitHub Action repo was also renamed in 2026 from `azure/trusted-signing-action` to `azure/artifact-signing-action` (v2.0.0 onwards); our `release.yml` uses the new name since v1.0.24. Our `release.yml` secret names still use the older "TRUSTED_SIGNING_*" prefix because the action's input parameter `trusted-signing-account-name` is preserved for backward compat alongside the new `signing-account-name` alias.
+A: Both. Microsoft rebranded the service in 2025. Azure Portal blades and role names are updated to "Artifact Signing". Our secret names and the `--azureTrustedSignFile` option of `vpk` still use the older name.
 
 **Q: Can I assign the signing role at the Artifact Signing account level instead of per-profile?**
 A: Yes — the role is inherited downward. Account-level is fine if you only have one certificate profile or use them all from this workflow. Profile-level is tighter (least-privilege) which is why this guide recommends it.
 
 **Q: The federated credential supports a "branch" entity type — could I use that to sign untagged commits too?**
-A: You could, but don't. Tag-scoped signing keeps the signed binary corpus matched to your release process. Untagged signs would create build artifacts that nobody knows the provenance of and don't appear in your Releases page.
+A: You could, but don't. Signing only in the `release` environment, which only release tags reach, keeps the signed binary corpus matched to your release process. Untagged signs would create build artifacts that nobody knows the provenance of and don't appear in your Releases page.
 
 **Q: How much will Trusted Signing cost me?**
 A: About $10/month flat (Basic tier) plus a small per-signature fee that's negligible at our release cadence (a few signs per release × a few releases per month = pennies).
 
 **Q: Do I need to rotate any secrets periodically?**
-A: No — OIDC federation has no rotating client secrets. The federated credential itself is permanent until you delete it. The trust is anchored on the GitHub Actions OIDC issuer + the specific repo + tag pattern, which can't be impersonated without compromising GitHub itself.
+A: No — OIDC federation has no rotating client secrets. The federated credential itself is permanent until you delete it. The trust is anchored on the GitHub Actions OIDC issuer + the specific repo + environment name, which can't be impersonated without compromising GitHub itself.
 
 **Q: What if I want to allow other branches/repos to sign in the future?**
 A: Add additional federated credentials on the same App Registration. Each credential is independently scoped. No need to create a new App Registration per repo unless you want strict per-repo permission boundaries.

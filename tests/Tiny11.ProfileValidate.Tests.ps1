@@ -84,4 +84,69 @@ Describe "tiny11-profile-validate.ps1" {
             Remove-Item $profile -Force -ErrorAction SilentlyContinue
         }
     }
+
+    It "emits ok=false naming every item ID the catalog does not have" {
+        # Before, 'remove-egde' was ignored, so remove-edge kept its default and Edge was removed.
+        $profile = New-TempProfile '{"version": 1, "selections": {"remove-egde": "skip", "remove-clipchamp": "skip", "no-such-item": "apply"}}'
+        try {
+            $r = Invoke-ProfileValidator $profile
+            $r.ExitCode | Should -Be 1
+            $obj = $r.Json | ConvertFrom-Json
+            $obj.ok | Should -BeFalse
+            $obj.message | Should -Match 'no-such-item, remove-egde$'
+            $obj.PSObject.Properties.Name | Should -Not -Contain 'selections'
+        } finally {
+            Remove-Item $profile -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    It "loads a profile whose file name holds brackets" {
+        $path = Join-Path $env:TEMP "tiny11-profile[x64]-$([guid]::NewGuid().ToString('N')).json"
+        [System.IO.File]::WriteAllText($path, '{"version": 1, "selections": {"remove-edge": "skip"}}')
+        try {
+            $r = Invoke-ProfileValidator $path
+            $obj = $r.Json | ConvertFrom-Json
+            $obj.ok | Should -BeTrue
+            $obj.selections.'remove-edge' | Should -Be 'skip'
+        } finally {
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Describe "Replies to the launcher are pure ASCII" {
+    # The two sides use different code pages, so anything else arrives damaged. The names are built from code points,
+    # because this file is ASCII too.
+    It "<script> escapes the name <label>" -ForEach @(
+        foreach ($s in @(@{ script = 'tiny11-profile-validate.ps1'; parameter = '-ProfilePath' }, @{ script = 'tiny11-iso-validate.ps1'; parameter = '-IsoPath' })) {
+            foreach ($n in @(@{ label = 'Jose with an accent'; codes = 0x4A, 0x6F, 0x73, 0xE9 }, @{ label = 'Juergen with an umlaut'; codes = 0x4A, 0xFC, 0x72, 0x67, 0x65, 0x6E },
+                             @{ label = 'Yamada in Japanese'; codes = 0x5C71, 0x7530 }, @{ label = 'an emoji'; codes = 0xD83D, 0xDE00 })) {
+                $s + $n
+            }
+        }
+    ) {
+        $name = -join ($codes | ForEach-Object { [char]$_ })
+        $path = "C:\Users\$name\missing.iso"
+        $stdout = & powershell.exe -ExecutionPolicy Bypass -NoProfile -File (Join-Path $PSScriptRoot "..\$script") $parameter $path 2>&1
+        $line = [string]($stdout | Where-Object { $_ -and $_.ToString().Trim() } | Select-Object -Last 1)
+        $line | Should -Match '^[\x20-\x7E]+$'
+        ($line | ConvertFrom-Json).message | Should -BeExactly "$(if ($script -like '*profile*') { 'Profile' } else { 'ISO' }) not found: $path"
+    }
+}
+
+# The launcher's other validation script. Only its own file check is under test, so the file need not be a real ISO.
+Describe "tiny11-iso-validate.ps1" {
+    It "finds an ISO whose file name holds brackets" {
+        $path = Join-Path $env:TEMP "Win11[x64]-$([guid]::NewGuid().ToString('N')).iso"
+        [System.IO.File]::WriteAllText($path, 'not an ISO')
+        try {
+            $script = Join-Path $PSScriptRoot '..\tiny11-iso-validate.ps1'
+            $stdout = & powershell.exe -ExecutionPolicy Bypass -NoProfile -File $script -IsoPath $path 2>&1
+            $obj = $stdout | Where-Object { $_ -and $_.ToString().Trim() } | Select-Object -Last 1 | ConvertFrom-Json
+            $obj.ok | Should -BeFalse
+            $obj.message | Should -Not -Match 'ISO not found'
+        } finally {
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+    }
 }

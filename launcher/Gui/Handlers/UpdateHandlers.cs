@@ -9,7 +9,15 @@ namespace Tiny11Options.Launcher.Gui.Handlers;
 public class UpdateHandlers : IBridgeHandler
 {
     private readonly UpdateNotifier _notifier;
-    public UpdateHandlers(UpdateNotifier notifier) { _notifier = notifier; }
+    private readonly Bridge.Bridge _bridge;
+    private readonly ActivityGate _gate;
+
+    public UpdateHandlers(UpdateNotifier notifier, Bridge.Bridge bridge, ActivityGate gate)
+    {
+        _notifier = notifier;
+        _bridge = bridge;
+        _gate = gate;
+    }
 
     // request-update-check is the JS-initiated handshake that fires CheckAsync.
     // We need this because PostWebMessageAsString from C# can race with the JS
@@ -33,26 +41,36 @@ public class UpdateHandlers : IBridgeHandler
             }
             catch (System.Exception ex)
             {
-                return new BridgeMessage
-                {
-                    Type = "update-error",
-                    Payload = new JsonObject { ["message"] = ex.Message },
-                };
+                return UpdateError(type, ex.Message);
             }
         }
 
+        switch (_gate.TryBeginUpdate())
+        {
+            case UpdateStart.AlreadyRunning: return null;
+            case UpdateStart.JobRunning: return UpdateError(type, ActivityGate.JobRunning);
+        }
         try
         {
+            // Sent before the download, because a successful ApplyAsync ends the app and never returns.
+            _bridge.SendToJs(new BridgeMessage { Type = "update-applying", Payload = new JsonObject() });
             await _notifier.ApplyAsync();
-            return new BridgeMessage { Type = "update-applying", Payload = new JsonObject() };
+            return UpdateError(type, "The update is no longer available.");
         }
         catch (System.Exception ex)
         {
-            return new BridgeMessage
-            {
-                Type = "update-error",
-                Payload = new JsonObject { ["message"] = ex.Message },
-            };
+            return UpdateError(type, ex.Message);
+        }
+        finally
+        {
+            _gate.EndUpdate();
         }
     }
+
+    // requestType lets the page show a failed install and stay quiet about a failed check, such as one made offline.
+    private static BridgeMessage UpdateError(string requestType, string message) => new()
+    {
+        Type = "update-error",
+        Payload = new JsonObject { ["message"] = message, ["requestType"] = requestType },
+    };
 }

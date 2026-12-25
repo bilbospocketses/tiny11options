@@ -9,6 +9,17 @@ Describe 'Get-Tiny11CoreAppxPrefixes' {
         $prefixes.Count | Should -Be 32
     }
 
+    It 'ends every entry with the underscore after the package name, so a longer name is not matched' {
+        @(Get-Tiny11CoreAppxPrefixes | Where-Object { $_ -notmatch '^[A-Za-z0-9.]+_$' }) | Should -BeNullOrEmpty
+    }
+
+    It 'names no app that the catalog does not name: only there does the build look again whether an app is gone' {
+        $catalog = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../catalog/catalog.json') -Raw | ConvertFrom-Json
+        $names = @($catalog.items.actions | Where-Object type -eq 'provisioned-appx' | ForEach-Object packagePrefix)
+        $names.Count | Should -BeGreaterThan 0
+        @(Get-Tiny11CoreAppxPrefixes | Where-Object { $_.TrimEnd('_') -notin $names }) | Should -BeNullOrEmpty
+    }
+
     It 'contains known consumer-app entries' {
         $prefixes = Get-Tiny11CoreAppxPrefixes
         $prefixes | Should -Contain 'Microsoft.BingNews_'
@@ -183,18 +194,19 @@ Describe 'Get-Tiny11CoreRegistryTweaks' {
         $bypass | Where-Object { $_.Name -eq 'BypassSecureBootCheck' } | Should -Not -BeNullOrEmpty
         $bypass | Where-Object { $_.Name -eq 'BypassRAMCheck' } | Should -Not -BeNullOrEmpty
     }
-    It 'Core reg.exe call sites pre-escape embedded " for PS 5.1 quoting (regression guard for Finding 2)' {
-        # P4 smoke surfaced: the Finding-2 fix applied to Tiny11.Actions.Registry
-        # did NOT cover Core, which has its own inline reg.exe write loops at
-        # lines ~1294 and ~1415. Both sites must pre-escape value-side double
-        # quotes via -replace '"', '\"' before invoking reg.exe; otherwise
-        # ConfigureStartPins (value contains " ") lands as '{pinnedList: [{}]}'
-        # in the offline SOFTWARE hive instead of '{"pinnedList": [{}]}'.
-        $coreSource = Get-Content (Join-Path $PSScriptRoot '..' 'src' 'Tiny11.Core.psm1') -Raw
-        # No reg.exe 'add' call should pass $t.Value directly without escape;
-        # all such call sites must use $regValue (the escaped variant).
-        $coreSource | Should -Not -Match "'add'[^|]*'/d' \`$t\.Value '/f'"
-        # ConfigureStartPins (with embedded ") must be in the tweaks table.
+    It 'gives reg.exe the value of ConfigureStartPins so that its quotes arrive (escaped by us: <Legacy>)' -ForEach @(
+        @{ Legacy = $true;  Expected = '{\"pinnedList\": [{}]}' }
+        @{ Legacy = $false; Expected = '{"pinnedList": [{}]}' }
+    ) {
+        # Windows PowerShell 5.1 passes a quote inside an argument on without escaping it, and
+        # {pinnedList: [{}]} would land in the hive. PowerShell 7.3 and later escape it themselves.
+        # This test once searched the source text for a variable name, and went blind with a rename.
+        Mock -ModuleName Tiny11.Hives Test-Tiny11LegacyQuoting { $Legacy }
+        $script:sent = $null
+        Mock -ModuleName Tiny11.Core Invoke-RegCommand { $script:sent = $RegArgs }
+        & (Get-Module Tiny11.Core) { param($Tweak) Set-CoreRegistryTweak -Tweak $Tweak } ($script:tweaks | Where-Object Name -eq 'ConfigureStartPins')
+        $script:sent[0] | Should -Be 'add'
+        $script:sent[[array]::IndexOf($script:sent, '/d') + 1] | Should -BeExactly $Expected
         ($script:tweaks | Where-Object Name -eq 'ConfigureStartPins').Value | Should -Match '"pinnedList"'
     }
 
@@ -299,22 +311,22 @@ Describe 'External-command wrapper shims' {
         }
     }
 
-    It 'Invoke-CoreTakeown passes args to takeown.exe' {
+    It 'Invoke-CoreTakeown passes args to takeown.exe, with the yes letter of this Windows' {
         InModuleScope 'Tiny11.Core' {
-            Mock Start-CoreProcess { @{ ExitCode = 0 } }
+            Mock Start-CoreProcess { @{ ExitCode = 0 } }; Mock Get-Tiny11TakeownYes { 'J' }
             Invoke-CoreTakeown -Path 'C:\some\dir' -Recurse
             Should -Invoke Start-CoreProcess -Exactly 1 -ParameterFilter {
                 $FileName -eq 'takeown.exe' -and
                 $Arguments -contains '/F' -and
                 $Arguments -contains 'C:\some\dir' -and
-                $Arguments -contains '/R' -and
+                $Arguments -contains '/A' -and $Arguments -contains '/R' -and
                 $Arguments -contains '/D' -and
-                $Arguments -contains 'Y'
+                $Arguments -contains 'J'
             }
         }
     }
 
-    It 'Invoke-CoreIcacls passes args to icacls.exe with grant Administrators:F' {
+    It 'Invoke-CoreIcacls passes args to icacls.exe with a grant to the Administrators group by SID' {
         InModuleScope 'Tiny11.Core' {
             Mock Start-CoreProcess { @{ ExitCode = 0 } }
             Invoke-CoreIcacls -Path 'C:\some\dir' -Recurse
@@ -322,7 +334,7 @@ Describe 'External-command wrapper shims' {
                 $FileName -eq 'icacls.exe' -and
                 $Arguments -contains 'C:\some\dir' -and
                 $Arguments -contains '/grant' -and
-                ($Arguments -join ' ') -match 'Administrators:F' -and
+                $Arguments -contains '*S-1-5-32-544:F' -and
                 $Arguments -contains '/T' -and
                 $Arguments -contains '/C'
             }
@@ -354,8 +366,7 @@ Describe 'Invoke-Tiny11CoreSystemPackageRemoval' {
 
             Invoke-Tiny11CoreSystemPackageRemoval `
                 -ScratchDir 'C:\mount' `
-                -Patterns @('Microsoft-Windows-MediaPlayer-Package~31bf3856ad364e35') `
-                -LanguageCode 'en-US'
+                -Patterns @('Microsoft-Windows-MediaPlayer-Package~31bf3856ad364e35')
 
             # First call enumerates; second call removes the matching one
             $script:dismCalls.Count | Should -BeGreaterOrEqual 2
@@ -375,8 +386,7 @@ Describe 'Invoke-Tiny11CoreSystemPackageRemoval' {
 
             { Invoke-Tiny11CoreSystemPackageRemoval `
                 -ScratchDir 'C:\mount' `
-                -Patterns @('Definitely-Does-Not-Exist-Package~') `
-                -LanguageCode 'en-US' } | Should -Not -Throw
+                -Patterns @('Definitely-Does-Not-Exist-Package~') } | Should -Not -Throw
         }
     }
 
@@ -391,8 +401,7 @@ Describe 'Invoke-Tiny11CoreSystemPackageRemoval' {
 
             { Invoke-Tiny11CoreSystemPackageRemoval `
                 -ScratchDir 'C:\mount' `
-                -Patterns @('foo') `
-                -LanguageCode 'en-US' } | Should -Throw -ExpectedMessage '*Get-Packages*'
+                -Patterns @('foo') } | Should -Throw -ExpectedMessage '*Get-Packages*'
         }
     }
 }
@@ -450,34 +459,43 @@ Describe 'Invoke-Tiny11CoreWinSxsWipe' {
     It 'orchestrates takeown -> copy retained -> delete WinSxS -> rename WinSxS_edit' {
         InModuleScope 'Tiny11.Core' {
             $script:callOrder = @()
+            Mock Remove-Tiny11FolderLink { $script:callOrder += "links:$Path" }
             Mock Invoke-CoreTakeown { $script:callOrder += "takeown:$Path"; @{ ExitCode = 0 } }
             Mock Invoke-CoreIcacls  { $script:callOrder += "icacls:$Path";  @{ ExitCode = 0 } }
             Mock Get-ChildItem {
-                @([pscustomobject]@{ Name = "$Filter-fake"; FullName = "$Path\$Filter-fake" })
+                @([pscustomobject]@{ Name = "$Filter-fake"; FullName = "$LiteralPath/$Filter-fake" })
             }
             Mock New-Item { }
-            Mock Copy-Item { $script:callOrder += "copy:$Path->$Destination" }
-            Mock Remove-Item { $script:callOrder += "remove:$Path" }
-            Mock Rename-Item { $script:callOrder += "rename:$Path->$NewName" }
+            Mock Copy-WinSxsFolder { $script:callOrder += "copy:$From->$To" }
+            Mock Remove-Item { $script:callOrder += "remove:$LiteralPath" }
+            Mock Rename-Item { $script:callOrder += "rename:$LiteralPath->$NewName" }
 
-            Invoke-Tiny11CoreWinSxsWipe -ScratchDir 'C:\mount' -Architecture 'amd64'
+            Invoke-Tiny11CoreWinSxsWipe -ScratchDir '/mount' -Architecture 'amd64'
 
-            # Sanity: takeown happens before any copies
-            $script:callOrder[0] | Should -Match '^takeown:'
-            # Find the deletion of WinSxS itself (not WinSxS_edit)
-            ($script:callOrder -join '|') | Should -Match 'remove:.*\\WinSxS'
-            ($script:callOrder -join '|') | Should -Match 'rename:.*WinSxS_edit'
+            # Links go before the first recursive step, and takeown happens before any copies
+            $script:callOrder[0] | Should -Match '^links:.*[\\/]WinSxS$'
+            $script:callOrder[1] | Should -Match '^takeown:'
+            # The original may go only after the last copy out of it, and the new folder takes
+            # its name only after that.
+            $calls = [string[]]$script:callOrder
+            $lastCopy = [array]::FindLastIndex($calls, [Predicate[string]]{ param($c) $c -like 'copy:*' })
+            $remove   = [array]::FindIndex($calls, [Predicate[string]]{ param($c) $c -match '^remove:.*[\\/]WinSxS$' })
+            $rename   = [array]::FindIndex($calls, [Predicate[string]]{ param($c) $c -match '^rename:.*[\\/]WinSxS_edit->WinSxS$' })
+            $lastCopy | Should -BeGreaterThan 0
+            $remove   | Should -BeGreaterThan $lastCopy
+            $rename   | Should -BeGreaterThan $remove
         }
     }
 
     It 'throws when zero keep-list patterns match (architecture mismatch)' {
         InModuleScope 'Tiny11.Core' {
+            Mock Remove-Tiny11FolderLink { }
             Mock Invoke-CoreTakeown { @{ ExitCode = 0 } }
             Mock Invoke-CoreIcacls  { @{ ExitCode = 0 } }
             Mock New-Item { }
             Mock Get-ChildItem { @() }   # nothing matches anywhere
 
-            { Invoke-Tiny11CoreWinSxsWipe -ScratchDir 'C:\mount' -Architecture 'amd64' } |
+            { Invoke-Tiny11CoreWinSxsWipe -ScratchDir '/mount' -Architecture 'amd64' } |
                 Should -Throw -ExpectedMessage '*WinSxS*amd64*'
         }
     }
@@ -485,22 +503,23 @@ Describe 'Invoke-Tiny11CoreWinSxsWipe' {
     It 'uses arm64 keep-list when -Architecture arm64' {
         InModuleScope 'Tiny11.Core' {
             $script:filterCalls = @()
+            Mock Remove-Tiny11FolderLink { }
             Mock Invoke-CoreTakeown { @{ ExitCode = 0 } }
             Mock Invoke-CoreIcacls  { @{ ExitCode = 0 } }
             Mock New-Item { }
             Mock Get-ChildItem {
                 $script:filterCalls += $Filter
-                @([pscustomobject]@{ Name = "$Filter-fake"; FullName = "$Path\$Filter-fake" })
+                @([pscustomobject]@{ Name = "$Filter-fake"; FullName = "$LiteralPath/$Filter-fake" })
             }
-            Mock Copy-Item { }
+            Mock Copy-WinSxsFolder { }
             Mock Remove-Item { }
             Mock Rename-Item { }
 
-            Invoke-Tiny11CoreWinSxsWipe -ScratchDir 'C:\mount' -Architecture 'arm64'
+            Invoke-Tiny11CoreWinSxsWipe -ScratchDir '/mount' -Architecture 'arm64'
 
             # arm64 list contains specific patterns that amd64 doesn't
             ($script:filterCalls -join '|') | Should -Match 'arm64_microsoft.vc80.crt'
-            ($script:filterCalls -join '|') | Should -Not -Match '^amd64_'
+            $script:filterCalls | Where-Object { $_ -like 'amd64_*' } | Should -BeNullOrEmpty
         }
     }
 }
@@ -657,7 +676,7 @@ Describe 'New-Tiny11CorePostBootCleanupScript' {
 
     It 'runs tiny11-wu-enforce.ps1 once immediately after registering the task' {
         $script = New-Tiny11CorePostBootCleanupScript
-        $script | Should -Match 'powershell\.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ".*tiny11-wu-enforce\.ps1"'
+        $script | Should -Match 'powershell\.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ".*tiny11-wu-enforce\.ps1"'
     }
 }
 
@@ -1163,5 +1182,17 @@ Describe 'Invoke-Tiny11CoreBuildPipeline catalog-application gate (v1.0.8 audit 
     It 'Invoke-Tiny11ApplyActions is called inside the catalog gate with renamed $Catalog/$ResolvedSelections' {
         # The call inside the gate must pass the renamed vars, not the old PostBootCleanup names.
         $script:coreSource | Should -Match 'Invoke-Tiny11ApplyActions[\s\S]*?-Catalog \$Catalog[\s\S]*?-ResolvedSelections \$ResolvedSelections'
+    }
+}
+
+Describe 'Invoke-Tiny11CoreBuildPipeline image index' {
+    It 'converts an install.esd source and services the index that returns, never the source index' {
+        $source = Get-Content (Join-Path $PSScriptRoot '..' 'src' 'Tiny11.Core.psm1') -Raw
+        $source | Should -Match "Import-Module \(Join-Path \`$PSScriptRoot 'Tiny11\.Wim\.psm1'\)"
+        $source | Should -Match '\$wimIndex = Convert-Tiny11InstallEsd '
+        $source | Should -Match '"/ImageFile:\$installWim", "/Index:\$wimIndex"'
+        $source | Should -Match '"/wimFile:\$installWim", "/index:\$wimIndex"'
+        ([regex]::Matches($source, '-SourceIndex \$wimIndex -Compress')).Count | Should -Be 2
+        $source | Should -Not -Match '-SourceIndex \$ImageIndex'
     }
 }

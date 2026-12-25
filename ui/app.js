@@ -21,15 +21,11 @@ function showUpdateConfirmModal(pending, onInstall) {
     const trail = pending.changelog && pending.changelog.length > 400 ? '\n...' : '';
     notesEl.textContent = notes + trail;
 
-    const hide = () => {
-        modal.hidden = true;
-        cancelBtn.onclick = null;
-        installBtn.onclick = null;
-    };
-    cancelBtn.onclick = hide;
-    installBtn.onclick = () => { hide(); onInstall(); };
+    cancelBtn.onclick = () => modal.close();
+    installBtn.onclick = () => { modal.close(); onInstall(); };
 
-    modal.hidden = false;
+    // A modal <dialog> closes on Escape and keeps the page behind it out of reach of the keyboard.
+    modal.showModal();
     installBtn.focus();
 }
 
@@ -66,9 +62,15 @@ function initTheme() {
     });
 }
 
+// True while renderStep swaps the content. Taking the focused field out of the page makes the browser fire its change and
+// blur events in the middle of the swap; they must not save a half-typed value or start another render.
+let swapping = false;
+
 // DOM construction helper. children may be strings (textContent) or DOM nodes.
 function el(tag, attrs, ...children) {
     const e = document.createElement(tag);
+    // `committed` is the value the app knows. A field whose value differs from it holds text the user is still typing.
+    if (tag === 'input') e.addEventListener('change', () => { if (!swapping) e.committed = e.value; });
     if (attrs) {
         for (const [k, v] of Object.entries(attrs)) {
             if (v == null || v === false) continue;
@@ -77,7 +79,7 @@ function el(tag, attrs, ...children) {
             else if (k === 'checked')    e.checked = !!v;
             else if (k === 'disabled')   e.disabled = !!v;
             else if (k === 'value')      e.value = v;
-            else if (k.startsWith('on')) e.addEventListener(k.slice(2).toLowerCase(), v);
+            else if (k.startsWith('on')) e.addEventListener(k.slice(2).toLowerCase(), ev => { if (!swapping) v(ev); });
             else                          e.setAttribute(k, v);
         }
     }
@@ -89,11 +91,8 @@ function el(tag, attrs, ...children) {
             e.appendChild(c);
         }
     }
+    if (tag === 'input') e.committed = e.value;
     return e;
-}
-
-function clear(parent) {
-    while (parent.firstChild) parent.removeChild(parent.firstChild);
 }
 
 const state = {
@@ -106,10 +105,9 @@ const state = {
     scratchDir: window.__autoScratchPath || null,
     outputPath: null,
     // v1.0.9: tracks whether outputPath is still the auto-derived value
-    // (<scratchDir>\tiny11.iso or tiny11core.iso) vs a user-customized one.
+    // (see buildAutoOutputPath) vs a user-customized one.
     // autofillOutputPath + syncOutputFilenameToMode only write to outputPath
-    // when this is true. User input or Browse-result flips it false; profile
-    // load also flips false (profile values are explicit user choices).
+    // when this is true. User input or Browse-result flips it false.
     outputPathIsAuto: true,
     unmountSource: true,
     fastBuild: true,
@@ -126,6 +124,8 @@ const state = {
     enableNet35: false,
     drilledCategory: null,
     search: '',
+    profileStatus: null,       // { kind: 'progress' | 'success' | 'error', message } of the last profile save or load
+    openFolderError: '',
     building: false,
     validating: false,         // true while we're awaiting iso-validated / iso-error
     // v1.0.9 smoke 2: path validation (parallels iso-validated pattern).
@@ -136,11 +136,18 @@ const state = {
     sourceError: '',
     scratchError: '',
     outputError: '',
+    outputExists: false,       // the output ISO is there already, so the build will replace it
     validatingScratch: false,
     validatingOutput: false,
     validatingStart: 0,        // Date.now() when validation kicked off — drives the elapsed counter
     completed: null,
+    // The ISO of the last finished build. Every cleanup names it, so the cleanup script can refuse to delete it.
+    // state.outputPath will not do: it can be edited after the build.
+    lastBuiltIso: '',
     progress: null,
+    buildWarnings: [],         // what the running or last build warned about
+    canceling: false,          // from the Cancel click until the launcher answers, which is when the build has ended
+    cancelError: '',
     buildError: null,
     buildDetailsOpen: false,
     // mount-state tracking for the cancel-cleanup button. PS pipeline emits
@@ -150,6 +157,9 @@ const state = {
     // are carried in the marker so JS doesn't have to derive them (Core
     // and Worker use different scratch-layout conventions).
     mountActive: false,
+    // The last build left work folders behind: the launcher looks when a build ends. Also true without a mount, as after
+    // a cancel during the copy, when gigabytes are there already.
+    leftover: false,
     mountDir: null,
     sourceDir: null,
     // Cleanup spinner flow (2026-05-11 redesign): when the user invokes
@@ -161,7 +171,10 @@ const state = {
     // script doesn't race a still-mounted DISM in the build subprocess.
     cleaning: false,
     cleanupStatus: null,
+    beforeBuild: {},  // mountActive, leftover and cleanupStatus, as they were when Build ISO was clicked
     pendingCleanupAfterCancel: false,
+    updateApplying: false,     // from the Install click until the app restarts or the update fails
+    updateError: '',
 };
 
 // Snapshot of selections taken when "Save profile..." is clicked, used after the
@@ -219,6 +232,23 @@ function stopValidationSpinner() {
     if (validationTimerId) { clearInterval(validationTimerId); validationTimerId = null; }
 }
 
+// The one way to set the source. Whatever was read from the previous ISO goes with it, so a build can never pair a new
+// ISO with an edition of the old one.
+function setSource(path) {
+    state.source = path.trim();
+    state.editions = null;
+    state.edition = null;
+    if (!state.source) {
+        stopValidationSpinner();
+        state.sourceError = 'Source is required.';
+        renderStep();
+        return;
+    }
+    state.sourceError = '';
+    ps({ type: 'validate-iso', payload: { path: state.source } });
+    startValidationSpinner();
+}
+
 function dispatchScratchValidation(path) {
     state.validatingScratch = true;
     ps({ type: 'validate-scratch', payload: { path } });
@@ -227,6 +257,12 @@ function dispatchScratchValidation(path) {
 function dispatchOutputValidation(path) {
     state.validatingOutput = true;
     ps({ type: 'validate-output', payload: { path } });
+}
+
+// The path may never have been checked (the prefilled one is not), and an ISO may have appeared there since.
+function checkOutputForBuildStep() {
+    state.outputExists = false;
+    dispatchOutputValidation(state.outputPath);
 }
 
 function updateValidationSpinnerText() {
@@ -239,17 +275,14 @@ function updateValidationSpinnerText() {
 // scratchDir + coreMode. Returns null when scratchDir is empty (caller
 // should handle / skip). Used by autofillOutputPath + syncOutputFilenameToMode.
 //
-// v1.0.11: output now lands in the PARENT of scratchDir, not inside it. This
-// pairs with AutoScratchPath.Generate() — the default scratch
-// "<Documents>\tiny11_outputs\tiny11-<hex>" yields output
-// "<Documents>\tiny11_outputs\tiny11.iso" (or tiny11core.iso). Customized scratch
-// "<X>\my-scratch" yields "<X>\tiny11.iso". The scratch parent is the durable
-// "outputs folder" the user thinks in; the hex-suffixed leaf is build-instance
-// scratch that gets cleaned up post-build.
+// The default scratch folder is a hidden place under %LOCALAPPDATA%, so its ISO goes to the user's own
+// "<Documents>\tiny11_outputs". With a scratch folder the user picked, "<X>\my-scratch", it goes beside that folder:
+// "<X>\tiny11.iso".
 function buildAutoOutputPath() {
     if (!state.scratchDir) return null;
     const trimmed = state.scratchDir.replace(/[\\/]+$/, '');
     const filename = state.coreMode ? 'tiny11core.iso' : 'tiny11.iso';
+    if (state.scratchDir === window.__autoScratchPath && window.__defaultOutputFolder) return `${window.__defaultOutputFolder}\\${filename}`;
     // Use whichever separator the scratchDir already uses; default to backslash on Windows.
     const sep = (trimmed.includes('/') && !trimmed.includes('\\')) ? '/' : '\\';
     const lastSep = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'));
@@ -264,12 +297,9 @@ function buildAutoOutputPath() {
     return parent + sep + filename;
 }
 
-// When the user picks or types a scratch directory, fill the output ISO path with
-// "<parent-of-scratchDir>\tiny11.iso" (or tiny11core.iso in Core mode) — but only
-// when outputPathIsAuto is true so we never clobber a custom value. v1.0.11: output
-// is in scratchDir's PARENT (the durable outputs folder), not inside scratchDir
-// (which is a per-build temp). The build pipeline writes via oscdimg using the
-// resolved output path, so this relocation is transparent to packing.
+// When the user picks or types a scratch directory, the output ISO path follows (see
+// buildAutoOutputPath) — but only when outputPathIsAuto is true so we never clobber a
+// custom value.
 // v1.0.9: renamed from prefillOutputIfEmpty (post-Task-2 the guard is
 // state.outputPathIsAuto, not state.outputPath emptiness — name now matches).
 function autofillOutputPath() {
@@ -285,13 +315,66 @@ function syncOutputFilenameToMode() {
     if (next !== null) state.outputPath = next;
 }
 
+// A click needs its mousedown and mouseup on the same element. Leaving an edited field saves it between the two, and a
+// render at that moment would replace the control under the mouse and lose the click. So renders wait for the release.
+// mouseup can go missing (a <select> popup or a native dialog takes it), hence the other signs that the button is up.
+let mouseDown = false;
+let renderWaiting = false;
+function mouseReleased() {
+    if (!mouseDown) return;
+    mouseDown = false;
+    // The click event follows mouseup in the same task, so the timer runs after it.
+    setTimeout(() => { if (renderWaiting) renderStep(); }, 0);
+}
+window.addEventListener('mousedown', ev => { mouseDown = ev.button === 0; }, true);
+window.addEventListener('mouseup', mouseReleased, true);
+window.addEventListener('mousemove', ev => { if (!(ev.buttons & 1)) mouseReleased(); }, true);
+window.addEventListener('keydown', mouseReleased, true);
+window.addEventListener('blur', ev => { if (ev.target === window) mouseReleased(); });
+
+function controlsLike(root, tag, text) {
+    return [...root.querySelectorAll(tag)].filter(node => node.textContent === text);
+}
+
+// Remembers which control has the focus, and what is typed in it, so a render does not take either away.
+function captureFocus(root) {
+    const node = document.activeElement;
+    if (!node || node === root || !root.contains(node)) return null;
+    const isText = node.matches('input[type="text"]');
+    return {
+        id: node.id,
+        tag: node.tagName,
+        text: node.textContent,
+        nth: controlsLike(root, node.tagName, node.textContent).indexOf(node),
+        draft: isText && node.value !== node.committed ? node.value : null,
+        selection: isText ? [node.selectionStart, node.selectionEnd, node.selectionDirection] : null,
+    };
+}
+
+function restoreFocus(root, focus) {
+    if (!focus) return;
+    const node = focus.id
+        ? document.getElementById(focus.id)
+        : controlsLike(root, focus.tag, focus.text)[focus.nth];
+    if (!node) return;
+    if (focus.draft !== null) {
+        node.value = focus.draft;
+        // The browser fires no change event for a value that a script put there, so leaving the field must save it.
+        node.addEventListener('blur', () => {
+            if (!swapping && node.value !== node.committed) node.dispatchEvent(new Event('change'));
+        });
+    }
+    node.focus({ preventScroll: true });
+    if (focus.selection) node.setSelectionRange(...focus.selection);
+}
+
 function renderStep() {
-    // Preserve focus + cursor position on the search input across re-renders, so typing isn't disrupted.
-    const wasFocusedSearch = document.activeElement && document.activeElement.id === 'search';
-    const cursorPos = wasFocusedSearch ? document.activeElement.selectionStart : 0;
+    renderUpdateBadge();
+    renderWaiting = mouseDown;
+    if (mouseDown) return;
 
     const root = document.getElementById('content');
-    clear(root);
+    const focus = captureFocus(root);
     // v1.0.9: breadcrumb steps are now <button> elements; query .crumb-btn class.
     // Three gate sources for the disabled state:
     //   (a) forward navigation from source step before canMoveForward is true
@@ -324,18 +407,13 @@ function renderStep() {
             btn.removeAttribute('aria-describedby');
         }
     });
-    if (state.step === 'source')    root.appendChild(renderSourceStep());
-    if (state.step === 'customize') root.appendChild(renderCustomizeStep());
-    if (state.step === 'build')     root.appendChild(renderBuildStep());
+    const content = state.step === 'source' ? renderSourceStep()
+        : state.step === 'customize' ? renderCustomizeStep()
+        : renderBuildStep();
+    swapping = true;
+    try { root.replaceChildren(content); } finally { swapping = false; }
     updateNav();
-
-    if (wasFocusedSearch) {
-        const restored = document.getElementById('search');
-        if (restored) {
-            restored.focus();
-            restored.setSelectionRange(cursorPos, cursorPos);
-        }
-    }
+    restoreFocus(root, focus);
 }
 
 // v1.0.9: forward-nav predicate. Shared between Next button (canAdvance) and
@@ -347,14 +425,15 @@ function canMoveForward() {
     const editionFilled = state.edition !== null;
     const scratchFilled = !!(state.scratchDir && state.scratchDir.trim());
     const outputFilled  = !!(state.outputPath  && state.outputPath.trim());
+    const sourceClean   = !state.sourceError && !state.validating;
     const scratchClean  = !state.scratchError && !state.validatingScratch;
     const outputClean   = !state.outputError && !state.validatingOutput;
-    return sourceFilled && editionFilled && scratchFilled && outputFilled && scratchClean && outputClean;
+    return sourceFilled && editionFilled && scratchFilled && outputFilled && sourceClean && scratchClean && outputClean;
 }
 
 function updateNav() {
-    document.getElementById('back-btn').disabled = state.step === 'source' || state.building || !!state.completed;
-    document.getElementById('next-btn').disabled = !canAdvance() || state.building || !!state.completed;
+    document.getElementById('back-btn').disabled = state.step === 'source' || state.building;
+    document.getElementById('next-btn').disabled = !canAdvance() || state.building;
 }
 
 function canAdvance() {
@@ -372,6 +451,7 @@ function goToStep(target, opts) {
     if (target === 'customize' && state.coreMode) return; // Customize is skipped in Core mode
     state.step = target;
     state.drilledCategory = null;
+    if (target === 'build') checkOutputForBuildStep();
     renderStep();
     if (opts && opts.focusSelector) {
         // After render commits, focus the target field for edit-link UX (Task 5).
@@ -457,35 +537,47 @@ function renderStep3SummaryCards() {
     const customCard = el('div', { class: 'step3-card' },
         el('div', { class: 'step3-card-header' },
             el('h4', null, 'Customizations'),
-            editLink('Edit in Step 2', 'customize', '#search')
+            state.coreMode ? null : editLink('Edit in Step 2', 'customize', '#search')  // Core has no Step 2
         ),
         state.coreMode
             ? el('div', { class: 'step3-row' }, el('span', { class: 'lbl' }, 'Note'), el('span', { class: 'val' }, "Customizations don't apply to Core builds — Core builds a fixed minimal image."))
-            : el('div', { class: 'step3-row' }, el('span', { class: 'lbl' }, 'Applied'), el('span', { class: 'val' }, `${totalApplied} items (out of ${state.catalog.items.length})`))
+            : el('div', { class: 'step3-row' }, el('span', { class: 'lbl' }, 'Applied'), el('span', { class: 'val' }, `${totalApplied} items (out of ${state.catalog.items.length})`)),
+        // A load that failed, or has not finished, means these are not the profile's items.
+        state.profileStatus && state.profileStatus.kind !== 'success' ? renderProfileStatus() : null
     );
 
     return [pathsCard, modeCard, customCard];
 }
 
 function renderIdleCtaCard() {
-    const buildDisabled = state.cleaning || (state.cleanupStatus && state.cleanupStatus.kind === 'error');
+    // After a failed cleanup only while the image is still mounted: the next build clears mere leftovers by itself.
+    const buildDisabled = state.cleaning || (state.cleanupStatus && state.cleanupStatus.kind === 'error') && state.mountActive || state.updateApplying;
     const buildMode = state.coreMode
         ? (state.fastBuild ? 'Core + Fast build' : 'Core')
         : (state.fastBuild ? 'Standard + Fast build' : 'Standard');
     const estHint = `Estimated 20–40 min for a ${buildMode} build.`;
     return el('div', { class: 'step3-card step3-cta-card' },
         el('p', { class: 'step3-cta-hint' }, estHint),
+        state.outputExists ? el('p', { class: 'step3-cta-warning', role: 'status' }, '⚠ The output ISO already exists. This build will replace it.') : null,
+        state.outputError ? el('div', { class: 'error', role: 'alert' }, state.outputError) : null,
         el('button', {
             class: 'primary step3-cta-button',
             disabled: buildDisabled,
             onclick: () => {
                 if (buildDisabled) return;
+                // What the last build and its cleanup left. The launcher can still refuse this one, and then it is still there.
+                state.beforeBuild = { mountActive: state.mountActive, leftover: state.leftover, cleanupStatus: state.cleanupStatus };
                 state.building = true;
                 state.buildError = null;
+                state.progress = null;
+                state.buildWarnings = [];
+                state.canceling = false;
+                state.cancelError = '';
                 state.cleaning = false;
                 state.cleanupStatus = null;
                 state.pendingCleanupAfterCancel = false;
                 state.mountActive = false;
+                state.leftover = false;
                 renderStep();
                 ps({
                     type: 'start-build',
@@ -510,50 +602,113 @@ function renderIdleCtaCard() {
     );
 }
 
-// Common cleanup command list, surfaced both in the recipe block (in-progress
-// details panel) and the cancel/error screen's cleanup section.
-//
-// Order is load-bearing and mirrors tiny11-cancel-cleanup.ps1 (step 1 + step 2):
-// the build pipeline `reg load`s the offline image's hives into HKLM\z* via
-// Mount-Tiny11AllHives, and those stay loaded in the HOST OS even after the
-// build process is Process.Kill-ed -- the System process holds NTUSER.DAT /
-// SOFTWARE / SYSTEM / DEFAULT / COMPONENTS open INSIDE the mount dir until
-// `reg unload` is called. If users skip these and jump straight to
-// dism /Unmount-Image, DISM marches to 100% then errors with 0xc1420117
-// ("directory could not be completely unmounted") because the hive files are
-// still in use. C5h-iteration regression: 2026-05-12.
+// The commands that do by hand what tiny11-cancel-cleanup.ps1 does, shown in the in-progress details panel and on the
+// cancel/error card. They are one script block, so that `return` stops everything after it, and their order matters:
+//   0. Like the script, they take the lock of the builds, or they would pull the hives and the image out from under one
+//      that runs, and they leave alone a folder without the marker file the build puts beside its own.
+//   1. The build loads the image's registry hives into this PC's HKLM\z* keys, where they stay when the build is killed.
+//      While they are loaded, files inside the mount folder are open and DISM cannot unmount the image.
+//   2. DISM unmounts while the source folder with the install.wim is still there; without it the mount stays Invalid.
+//   3. Nothing is touched while DISM still lists a mount there or in a folder below, where a later build may have had its
+//      scratch folder. A mounted Windows image has links that lead to this PC's own
+//      C:\Users and C:\ProgramData, and takeown and icacls would change the permissions there. In what is left after
+//      the unmount, every link goes before anything recursive runs, in the order of Remove-Tiny11FolderLink
+//      (src/Tiny11.Actions.Filesystem.psm1): walk without entering a link, take over a folder that cannot be listed, that
+//      one only, and stop if it still cannot be. /SKIPSL and /L are the second line of defense.
+//      Windows PowerShell, takeown and icacls stop at 260 characters, which folders of the image pass below the default
+//      scratch folder. So all of it goes by a short link to the scratch folder, as in Use-Tiny11ShortPath
+//      (src/Tiny11.Hives.psm1). Whoever can change that link decides what is deleted, hence the folder around it, which is
+//      created with rights for administrators only. The tools never get the link itself, only the folder below it. A drive
+//      letter from subst will not do: takeown refuses it. New-Item can read [ ] in a target as a wildcard, so the link
+//      counts only when it leads to the right folder. Without a link, the real path has to do. A whole image can be
+//      too deep even so; the scripts then delete it folder by folder, which is too much for a block to paste.
+//   4. The source folder goes only after the mount folder has gone. A marker goes only after its folder, or a later
+//      folder of the user's with that name would count as the build's.
+// takeown wants the letter for "yes" of the display language, which choice.exe shows in its prompt. *S-1-5-32-544 is the
+// Administrators group, whose name is translated too.
+function psQuote(text) {
+    // PowerShell also ends a single-quoted string at a typographic quote.
+    return "'" + text.replace(/['\u2018-\u201B]/g, '$&$&') + "'";
+}
 function buildCleanupCommands(mount, source) {
     return [
-        '# Recovery sequence -- run ALL commands in order, top to bottom. Individual',
-        '# lines may report errors; that is expected (the build was interrupted at',
-        '# some unknown point, so some teardown steps will find "nothing to do").',
-        '# The cumulative effect is recovery. Two specific quirks to expect:',
-        '#',
-        '#   reg unload  -- "ERROR: The parameter is incorrect."',
-        '#       Windows quirk: reg.exe misreports "hive not loaded" as a parameter',
-        '#       error. Means the build was cancelled before the hive-load phase --',
-        '#       fine, nothing to unload. Keep going.',
-        '#',
-        '#   dism /Unmount-Image  -- "The request is not supported." or 0xc1420117',
-        '#       Mount is in NeedsRemount/Invalid state, or files are still open',
-        '#       inside it. The next command (/Cleanup-Mountpoints) clears stale',
-        '#       registrations regardless. Keep going.',
-        '#',
-        '# Only the final two Remove-Item lines must succeed for recovery to be',
-        '# complete; if they leave dirs on disk, reboot and retry.',
-        '',
+        '# Copy all of this and paste it into Windows PowerShell, opened with "Run as administrator".',
+        '# It stops by itself, with a warning, when it is not safe to go on.',
+        '# Only the reg and dism lines may report errors without harm: a registry hive that is not loaded',
+        '# ("ERROR: The parameter is incorrect.") and an image that is not mounted need nothing done.',
+        '& {',
+        `$mount  = ${psQuote(mount)}`,
+        `$source = ${psQuote(source)}`,
+        '$lock = $null; $held = $false',
+        'try {',
+        'try { $lock = New-Object Threading.Mutex($false, "Global\\tiny11options-build"); $held = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true } catch { }',
+        'if (-not $held) { Write-Warning "STOPPED: a build or a cleanup of tiny11options is running on this PC. Nothing was changed. Wait until it has ended, or cancel it, and paste this again."; return }',
+        'foreach ($folder in $mount, $source) {',
+        '    if ((Test-Path -LiteralPath $folder) -and -not (Test-Path -LiteralPath "$folder.tiny11" -PathType Leaf)) { Write-Warning "STOPPED: $folder was not created by this version of tiny11options. Nothing was changed. Look into it, and delete it yourself if you do not need it."; return }',
+        '}',
         'reg unload HKLM\\zCOMPONENTS',
         'reg unload HKLM\\zDEFAULT',
         'reg unload HKLM\\zNTUSER',
         'reg unload HKLM\\zSOFTWARE',
         'reg unload HKLM\\zSYSTEM',
-        '',
-        `dism /unmount-image /mountdir:"${mount}" /discard`,
-        `dism /cleanup-mountpoints`,
-        `takeown /F "${mount}" /R /D Y`,
-        `icacls "${mount}" /grant Administrators:F /T /C`,
-        `Remove-Item -Path "${mount}" -Recurse -Force -ErrorAction SilentlyContinue`,
-        `Remove-Item -Path "${source}" -Recurse -Force -ErrorAction SilentlyContinue`,
+        'dism /unmount-image "/mountdir:$mount" /discard',
+        'dism /cleanup-mountpoints',
+        '$plain = { [IO.Path]::GetFullPath("$args".Replace("/", "\\")).TrimEnd("\\") + "\\" }',
+        '$ours = @((& $plain $mount), (& $plain $source))',
+        'try { $mounted = @(Get-WindowsImage -Mounted -ErrorAction Stop | ForEach-Object { & $plain $_.Path } | Where-Object { $_.StartsWith($ours[0], "OrdinalIgnoreCase") -or $_.StartsWith($ours[1], "OrdinalIgnoreCase") }) }',
+        'catch { Write-Warning "STOPPED: DISM does not say what is mounted. Nothing was deleted. Restart the PC and paste this again. $_"; return }',
+        'foreach ($at in $mounted) { if ($at -ine $ours[0]) { Write-Warning "STOPPED: DISM still lists an image mounted at $at which belongs to another build. Nothing was deleted. Clean up that build first, and paste this again."; return } }',
+        'if ($mounted) { Write-Warning "STOPPED: DISM still lists an image mounted at $mount. Nothing was deleted. Restart the PC and paste this again."; return }',
+        "$own = { takeown /F $folder /A; icacls $folder /grant '*S-1-5-32-544:F' }",
+        '$list = { try { Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop } catch { Get-ChildItem -LiteralPath "\\\\?\\$folder" -Force -ErrorAction Stop } }',
+        '$root = Get-Item -LiteralPath $mount -Force -ErrorAction SilentlyContinue',
+        'if ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) {',
+        '    try { if ($root.Attributes -band 1) { $root.Attributes = $root.Attributes -band -bnot 1 }; $root.Delete() }',
+        '    catch { Write-Warning "STOPPED: $mount is a link to another folder, and it could not be removed. Nothing was deleted. Restart the PC and paste this again. $_"; return }',
+        '}',
+        'if (Test-Path -LiteralPath $mount) {',
+        '    $at = $mount; $dir = $null; $up = Split-Path -Parent $mount; $leaf = Split-Path -Leaf $mount',
+        '    try {',
+        '        try {',
+        '            $new = Join-Path $env:ProgramData ("t11-" + [guid]::NewGuid().ToString("N").Substring(0, 8))',
+        '            if (Test-Path -LiteralPath $new) { throw "taken" }',
+        '            $rights = New-Object Security.AccessControl.DirectorySecurity; $rights.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)")',
+        '            [IO.Directory]::CreateDirectory($new, $rights) | Out-Null; $dir = $new',
+        '            foreach ($target in $up, [WildcardPattern]::Escape($up)) {',
+        '                if ($at -ne $mount) { break }',
+        '                try { New-Item -ItemType Junction -Path "$dir\\l" -Target $target -ErrorAction Stop | Out-Null } catch { }',
+        '                $leads = @((Get-Item -LiteralPath "$dir\\l" -Force -ErrorAction SilentlyContinue).Target)[0] -replace "^\\\\(\\?\\?|\\\\\\?)\\\\", ""',
+        '                if ($leads -and (& $plain $leads) -ieq (& $plain $up) -and (Test-Path -LiteralPath "$dir\\l\\$leaf")) { $at = "$dir\\l\\$leaf" } else { Get-ChildItem -LiteralPath $dir -Force | ForEach-Object { $_.Delete() } }',
+        '            }',
+        '        } catch { }',
+        '        $folders = New-Object System.Collections.Stack; $folders.Push($at)',
+        '        while ($folders.Count) {',
+        '            $folder = $folders.Pop()',
+        '            try { $items = @(. $list) } catch { . $own; $items = @(. $list) }',
+        '            foreach ($i in $items) {',
+        '                $isFolder = $i -is [IO.DirectoryInfo]; $path = $i.FullName.Replace("\\\\?\\", "")',
+        '                if (($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -and ($isFolder -or $i.LinkType -eq "SymbolicLink")) {',
+        '                    try { $i.Delete() } catch { . $own; if ($i.Attributes -band 1) { $i.Attributes = $i.Attributes -band -bnot 1 }; $i.Delete() }',
+        '                } elseif ($path.Length + 12 * $isFolder -ge 260) {',
+        '                    Write-Warning "STOPPED: a path in $mount is too long for these commands. $source was kept. The cleanup button in tiny11options can delete both, and so can the next build with the same scratch folder."; return',
+        '                } elseif ($isFolder) { $folders.Push($path) }',
+        '            }',
+        '        }',
+        "        $yes = if (((cmd /d /c 'choice <nul 2>nul') -join ' ') -match '\\[(\\w),') { $Matches[1] } else { 'Y' }",
+        '        takeown /F $at /A /R /SKIPSL /D $yes',
+        "        icacls $at /grant '*S-1-5-32-544:F' /T /C /L",
+        '        Remove-Item -LiteralPath $at -Recurse -Force -ErrorAction SilentlyContinue',
+        '    } catch { Write-Warning "STOPPED: $($folder.Replace($at, $mount)) may hold a link to a folder of this PC, and it could not be checked or removed. Nothing else was deleted. Restart the PC and paste this again. $_"; return',
+        '    } finally { if ($dir) { Get-ChildItem -LiteralPath $dir -Force | ForEach-Object { $_.Delete() }; [IO.Directory]::Delete($dir) } }',
+        '}',
+        'if (Test-Path -LiteralPath $mount) { Write-Warning "STOPPED: $mount is still in use. $source was kept, because DISM may need it. Restart the PC and paste this again."; return }',
+        'if (Test-Path -LiteralPath "$mount.tiny11") { Remove-Item -LiteralPath "$mount.tiny11" -Force }',
+        'if (Test-Path -LiteralPath $source) { Remove-Item -LiteralPath $source -Recurse -Force }',
+        'if (Test-Path -LiteralPath $source) { Write-Warning "$source could not be deleted completely. Restart the PC and paste this again."; return }',
+        'if (Test-Path -LiteralPath "$source.tiny11") { Remove-Item -LiteralPath "$source.tiny11" -Force }',
+        '"Cleanup complete."',
+        '} finally { if ($held) { $lock.ReleaseMutex() }; if ($lock) { $lock.Dispose() } }',
+        '}',
     ];
 }
 
@@ -566,10 +721,25 @@ function startCleanupFlow() {
     state.cleaning = true;
     state.cleanupStatus = { kind: 'progress', message: 'Starting cleanup…' };
     state.building = false;
-    state.completed = null;
+    state.buildError = null;
+    // state.completed stays: a retry of the cleanup after a finished build must not take its "Build complete" card away.
     state.step = 'build';
     renderStep();
-    ps({ type: 'start-cleanup', payload: { mountDir: state.mountDir, sourceDir: state.sourceDir } });
+    ps({ type: 'start-cleanup', payload: { mountDir: state.mountDir, sourceDir: state.sourceDir, outputIso: state.lastBuiltIso } });
+}
+
+// Leaves the result of the last build, so another one can start.
+function backToBuild() {
+    // The cleanup after a finished build is optional, and this is the user's no.
+    if (state.completed) state.leftover = false;
+    state.buildError = null;
+    state.completed = null;
+    state.openFolderError = '';
+    // A failed cleanup keeps Build ISO disabled. That is right while the image is still mounted, but not after a
+    // finished build, where only leftover folders remain.
+    if (!state.mountActive && !state.cleaning) state.cleanupStatus = null;
+    checkOutputForBuildStep();
+    renderStep();
 }
 
 // Two-step flow for mid-build "Cancel build & clean up": send cancel-build now,
@@ -578,12 +748,30 @@ function startCleanupFlow() {
 // the mount). Without this two-step, the cleanup script races a live DISM
 // session and silently fails to delete the locked mount dir.
 function cancelBuildAndCleanup() {
-    if (state.cleaning || state.pendingCleanupAfterCancel) return;
+    if (state.canceling || state.cleaning || state.pendingCleanupAfterCancel) return;
+    state.canceling = true;
+    state.cancelError = '';
     state.cleaning = true;
     state.pendingCleanupAfterCancel = true;
     state.cleanupStatus = { kind: 'progress', message: 'Cancelling build…' };
     renderStep();
     ps({ type: 'cancel-build', payload: {} });
+}
+
+function cancelBuild() {
+    state.canceling = true;
+    state.cancelError = '';
+    renderStep();
+    ps({ type: 'cancel-build', payload: {} });
+}
+
+function renderBuildWarnings() {
+    const warnings = state.buildWarnings;
+    if (warnings.length === 0) return null;
+    return el('div', { class: 'build-warnings' },
+        el('p', null, warnings.length === 1 ? 'The build gave a warning:' : `The build gave ${warnings.length} warnings:`),
+        el('ul', null, warnings.map(text => el('li', null, text)))
+    );
 }
 
 // Recipe-only block (no button, no status) used in the in-progress details
@@ -603,7 +791,7 @@ function renderCleanupRecipe() {
     const cmds = buildCleanupCommands(mount, source);
     return el('div', { class: 'core-cleanup' },
         el('p', { class: 'core-cleanup-intro' },
-            '⚠ install.wim is currently mounted at the path below. If something goes wrong, click "Cancel build & clean up" above (preferred), or run these commands manually in an elevated PowerShell window:'
+            '⚠ install.wim is currently mounted at the path below. If something goes wrong, click "Cancel build & clean up" above (preferred). If the build has ended without cleaning up, run these commands in an elevated PowerShell window. They change nothing while a build is running:'
         ),
         el('pre', { class: 'cleanup-cmd' }, cmds.join('\n'))
     );
@@ -614,13 +802,13 @@ function renderCleanupRecipe() {
 // PS script). Status is rendered in Step 3, not here — the user follows the
 // spinner there.
 function renderCleanupBlock() {
-    if (!state.mountActive) return null;
+    if (!state.mountActive && !state.leftover) return null;
     const mount  = state.mountDir  || '';
     const source = state.sourceDir || '';
     if (!mount || !source) return null;
 
     const cmds = buildCleanupCommands(mount, source);
-    const tooltip = 'Runs the six cleanup commands automatically. WARNING: dism /cleanup-mountpoints clears the system-wide DISM mount-point cache — only click this if no other DISM operations are running on this machine.';
+    const tooltip = 'Runs the cleanup commands below automatically. WARNING: dism /cleanup-mountpoints clears the system-wide DISM mount-point cache — only click this if no other DISM operations are running on this machine.';
 
     const cleanupButton = el('button', {
         class: 'cleanup-warn-button',
@@ -631,7 +819,10 @@ function renderCleanupBlock() {
 
     return el('div', { class: 'core-cleanup' },
         el('p', { class: 'core-cleanup-intro' },
-            '⚠ install.wim is currently mounted at the path below. Click the button to run cleanup automatically (you will be returned to the Build step where a spinner tracks progress), or run the commands in an elevated PowerShell window manually:'
+            (state.mountActive
+                ? '⚠ install.wim is currently mounted at the path below. '
+                : '⚠ The build left its work folders in the scratch directory, where they can take up several gigabytes. ')
+            + 'Click the button to run cleanup automatically (you will be returned to the Build step where a spinner tracks progress), or run the commands in an elevated PowerShell window manually:'
         ),
         cleanupButton,
         el('p', { style: 'margin-top: 12px; font-size: 0.9em;' }, 'Manual fallback (run in elevated PowerShell):'),
@@ -715,15 +906,14 @@ function renderProgressCard() {
         el('p', null, `Phase: ${p.phase || '—'}`),
         el('p', null, `Step: ${p.step || '—'}`),
         el('div', { class: 'row cancel-row' },
-            el('button', { onclick: () => ps({ type: 'cancel-build', payload: {} }) }, 'Cancel build'),
+            el('button', { disabled: state.canceling, onclick: cancelBuild }, 'Cancel build'),
             el('button', {
-                disabled: state.cleaning || !state.mountActive,
-                title: state.mountActive
-                    ? 'Cancel the in-progress build and then automatically clean the scratch mount + source directories.'
-                    : 'Cleanup is only available once install.wim is mounted.',
+                disabled: state.canceling || state.cleaning,
+                title: 'Cancel the in-progress build and then automatically delete the folders it made in the scratch directory.',
                 onclick: cancelBuildAndCleanup
             }, 'Cancel build & clean up'),
         ),
+        state.cancelError ? el('div', { class: 'error', role: 'alert' }, state.cancelError) : null,
         el('details', {
             class: 'build-details',
             open: state.buildDetailsOpen,
@@ -743,7 +933,8 @@ function renderProgressCard() {
 function renderCompletionCleanupBlock() {
     const mount  = state.mountDir  || '';
     const source = state.sourceDir || '';
-    if (!mount || !source) return null;
+    // A Standard build clears its folders itself. The block stays after a cleanup, for its result.
+    if (!mount || !source || (!state.leftover && !state.cleanupStatus)) return null;
 
     const tooltip = 'Deletes the temporary directories created during the build. The output ISO at the path above is preserved -- the script refuses to run if the ISO falls inside one of the cleanup targets.';
 
@@ -753,8 +944,8 @@ function renderCompletionCleanupBlock() {
         // v1.0.8 audit WARNING ui B3: use state.cleaning instead of the dead
         // state.cleanupRequested latch (never declared in state initializer;
         // never reset). state.cleaning is already managed by the cleanup flow.
-        disabled: state.cleaning,
-        style: 'padding: 8px 16px; border-radius: 4px; cursor: ' + (state.cleaning ? 'not-allowed' : 'pointer') + ';' + (state.cleaning ? ' opacity: 0.55;' : ''),
+        disabled: state.cleaning || !state.leftover,
+        style: 'padding: 8px 16px; border-radius: 4px; cursor: ' + (state.cleaning || !state.leftover ? 'not-allowed' : 'pointer') + ';' + (state.cleaning || !state.leftover ? ' opacity: 0.55;' : ''),
         onclick: () => {
             if (state.cleaning) return;
             state.cleaning = true;
@@ -762,7 +953,7 @@ function renderCompletionCleanupBlock() {
             ps({ type: 'start-cleanup', payload: {
                 mountDir: mount,
                 sourceDir: source,
-                outputIso: state.outputPath || '',
+                outputIso: state.lastBuiltIso,
             } });
             renderStep();
         },
@@ -786,7 +977,7 @@ function renderCompletionCleanupBlock() {
     return el('div', { class: 'completion-cleanup' },
         el('p', { style: 'margin: 0 0 8px 0;' },
             'Optional: remove temporary scratch directories used during the build. The output ISO at ',
-            el('code', null, state.outputPath || '—'),
+            el('code', null, state.lastBuiltIso),
             ' will NOT be touched -- only the work subdirectories under the scratch root.'
         ),
         cleanupButton,
@@ -800,9 +991,16 @@ function renderCompleteCard() {
         el('h2', null, 'Build complete'),
         el('p', null, `Output: ${c.outputPath}`),
         el('div', { class: 'row' },
-            el('button', { onclick: () => ps({ type: 'open-folder', payload: { path: c.outputPath } }) }, 'Open output folder'),
+            el('button', { onclick: () => {
+                state.openFolderError = '';
+                renderStep();
+                ps({ type: 'open-folder', payload: { path: c.outputPath } });
+            } }, 'Open output folder'),
+            el('button', { onclick: backToBuild }, 'Back to build'),
             el('button', { onclick: () => ps({ type: 'close', payload: {} }) }, 'Close')
         ),
+        state.openFolderError ? el('div', { class: 'error', role: 'alert' }, state.openFolderError) : null,
+        renderBuildWarnings(),
         renderCompletionCleanupBlock()
     );
 }
@@ -819,8 +1017,12 @@ function renderErrorCard() {
     if (e.logPath) {
         children.push(el('p', { class: 'log-hint' }, 'Full build log: ', el('code', null, e.logPath)));
     }
+    children.push(renderBuildWarnings());
     if (cleanupBlock) children.push(cleanupBlock);
-    children.push(el('button', { onclick: () => { state.buildError = null; ps({ type: 'close', payload: {} }); } }, 'Close'));
+    children.push(el('div', { class: 'row' },
+        el('button', { onclick: backToBuild }, 'Back to build'),
+        el('button', { onclick: () => ps({ type: 'close', payload: {} }) }, 'Close')
+    ));
     return el('div', { class: 'step3-card error' }, ...children);
 }
 
@@ -829,6 +1031,7 @@ function renderBuildStep() {
     const [pathsCard, modeCard, customCard] = renderStep3SummaryCards();
 
     let card4;
+    let leftover = null;
     if (state.building) {
         card4 = renderProgressCard();
     } else if (state.completed) {
@@ -837,6 +1040,8 @@ function renderBuildStep() {
         card4 = renderErrorCard();
     } else {
         card4 = renderIdleCtaCard();
+        // Still offered here while the last build's image is mounted, for a user who went back or whose cleanup failed.
+        if (!state.cleaning) leftover = renderCleanupBlock();
     }
 
     return el('section', { class: 'build step3-stack' },
@@ -844,13 +1049,15 @@ function renderBuildStep() {
         pathsCard,
         modeCard,
         customCard,
-        card4
+        card4,
+        leftover
     );
 }
 
-function buildSelectionsIfEmpty() {
-    if (Object.keys(state.selections).length > 0) return;
-    state.catalog.items.forEach(it => state.selections[it.id] = it.default);
+// state.selections names every catalog item from boot on: the build applies the default of an item it does not find there,
+// so the page must never show or send an incomplete list.
+function resetSelections() {
+    state.selections = Object.fromEntries(state.catalog.items.map(it => [it.id, it.default]));
 }
 
 function reconcile() {
@@ -885,24 +1092,48 @@ function bulkSelectButton(items, resolved) {
     const label = allChecked ? 'Uncheck all' : 'Check all';
     const target = allChecked ? 'skip' : 'apply';
     return el('button', {
+        id: 'bulk-select',
         disabled: unlocked.length === 0,
         onclick: () => {
             unlocked.forEach(it => state.selections[it.id] = target);
+            state.profileStatus = null;
             renderStep();
         }
     }, label);
 }
 
-// Handler for clicking anywhere on a non-locked item row. Toggles the row's checkbox
-// unless the click landed on the checkbox itself (in which case the native handler
-// already fired) or on a link/button.
-function rowClickHandler(ev) {
-    const tag = ev.target.tagName;
-    if (tag === 'INPUT' || tag === 'A' || tag === 'BUTTON') return;
-    const cb = ev.currentTarget.querySelector('input[type="checkbox"]');
-    if (!cb || cb.disabled) return;
-    cb.checked = !cb.checked;
-    cb.dispatchEvent(new Event('change'));
+// One catalog item. The label makes the whole row a click target, and the checkbox keeps its own keyboard handling.
+function renderItemRow(it, r, badge) {
+    return el('li', { class: r.locked ? 'locked' : 'clickable' },
+        el('label', { class: 'item-row' },
+            el('input', {
+                id: `item-${it.id}`,
+                type: 'checkbox',
+                checked: r.effective === 'apply',
+                disabled: r.locked,
+                // Without these, the name read out would be all the text in the row.
+                'aria-labelledby': `item-name-${it.id}`,
+                'aria-describedby': `item-desc-${it.id}`,
+                onchange: ev => {
+                    state.selections[it.id] = ev.target.checked ? 'apply' : 'skip';
+                    state.profileStatus = null;
+                    renderStep();
+                }
+            }),
+            el('span', { id: `item-name-${it.id}`, class: 'item-name' }, it.displayName),
+            badge,
+            el('span', { id: `item-desc-${it.id}`, class: 'item-desc' }, it.description),
+            r.locked ? el('span', { class: 'lock' }, `🔒 Locked — kept because: ${r.lockedBy.join(', ')}`) : null
+        )
+    );
+}
+
+function renderProfileStatus() {
+    const s = state.profileStatus;
+    if (!s) return null;
+    return s.kind === 'error'
+        ? el('div', { class: 'error', role: 'alert' }, s.message)
+        : el('div', { class: 'profile-status', role: 'status' }, s.message);
 }
 
 function countsByCategory(resolved) {
@@ -918,7 +1149,6 @@ function countsByCategory(resolved) {
 }
 
 function renderCustomizeStep() {
-    buildSelectionsIfEmpty();
     const resolved = reconcile();
     if (state.drilledCategory) return renderDrillin(state.drilledCategory, resolved);
 
@@ -956,7 +1186,7 @@ function renderCustomizeStep() {
         el('div', { class: 'row' },
             el('input', {
                 id: 'search', type: 'text', value: state.search || '',
-                placeholder: 'Search across all items...',
+                placeholder: 'Search across all items...', 'aria-label': 'Search across all items',
                 oninput: ev => { state.search = ev.target.value; renderStep(); },
                 onkeydown: ev => { if (ev.key === 'Escape') { state.search = ''; renderStep(); } }
             }),
@@ -968,8 +1198,9 @@ function renderCustomizeStep() {
                 ps({ type: 'browse-save-file', payload: { context: 'profile-save', title: 'Save profile as...', filter: 'JSON|*.json', defaultName: 'profile.json' } });
             } }, 'Save profile...'),
             el('button', { onclick: () => ps({ type: 'browse-file', payload: { context: 'profile-load', title: 'Load profile...', filter: 'JSON|*.json|All files|*.*' } }) }, 'Load profile...'),
-            el('button', { onclick: () => { state.selections = {}; renderStep(); } }, 'Reset to defaults')
+            el('button', { onclick: () => { resetSelections(); state.profileStatus = null; renderStep(); } }, 'Reset to defaults')
         ),
+        renderProfileStatus(),
         el('div', { class: 'card-grid' }, cards)
     );
 }
@@ -981,43 +1212,8 @@ function renderSearchResults(term, resolved) {
     const totalApplied = matchingItems.filter(it => resolved[it.id].effective === 'apply').length;
 
     const itemElements = matchingItems.map(it => {
-        const r = resolved[it.id];
         const cat = state.catalog.categories.find(c => c.id === it.category);
-        const liChildren = [
-            el('input', {
-                type: 'checkbox',
-                checked: r.effective === 'apply',
-                disabled: r.locked,
-                data: { id: it.id },
-                onchange: ev => {
-                    state.selections[it.id] = ev.target.checked ? 'apply' : 'skip';
-                    renderStep();
-                }
-            }),
-            el('span', { class: 'item-name' }, it.displayName),
-            el('span', { class: 'cat-badge' }, cat ? cat.displayName : it.category),
-            el('p', { class: 'item-desc' }, it.description)
-        ];
-        if (r.locked) {
-            liChildren.push(el('p', { class: 'lock' }, `🔒 Locked — kept because: ${r.lockedBy.join(', ')}`));
-        }
-        // v1.0.8 audit WARNING ui B1: keyboard accessibility for clickable rows.
-        // Locked rows remain mouse-only (no interaction anyway -- checkbox is
-        // disabled). Clickable rows get tabindex/role/onkeydown to mirror the
-        // existing onclick behavior under Enter/Space activation.
-        const liOpts = r.locked ? { class: 'locked' } : {
-            class: 'clickable',
-            tabindex: '0',
-            role: 'button',
-            onclick: rowClickHandler,
-            onkeydown: (ev) => {
-                if (ev.key === 'Enter' || ev.key === ' ') {
-                    ev.preventDefault();
-                    rowClickHandler();
-                }
-            }
-        };
-        return el('li', liOpts, ...liChildren);
+        return renderItemRow(it, resolved[it.id], el('span', { class: 'cat-badge' }, cat ? cat.displayName : it.category));
     });
 
     return el('section', { class: 'customize' },
@@ -1025,7 +1221,7 @@ function renderSearchResults(term, resolved) {
             el('div', { class: 'row' },
                 el('input', {
                     id: 'search', type: 'text', value: state.search || '',
-                    placeholder: 'Search across all items...',
+                    placeholder: 'Search across all items...', 'aria-label': 'Search across all items',
                     oninput: ev => { state.search = ev.target.value; renderStep(); },
                     onkeydown: ev => { if (ev.key === 'Escape') { state.search = ''; renderStep(); } }
                 }),
@@ -1039,8 +1235,9 @@ function renderSearchResults(term, resolved) {
                     ps({ type: 'browse-save-file', payload: { context: 'profile-save', title: 'Save profile as...', filter: 'JSON|*.json', defaultName: 'profile.json' } });
                 } }, 'Save profile...'),
                 el('button', { onclick: () => ps({ type: 'browse-file', payload: { context: 'profile-load', title: 'Load profile...', filter: 'JSON|*.json|All files|*.*' } }) }, 'Load profile...'),
-                el('button', { onclick: () => { state.selections = {}; renderStep(); } }, 'Reset to defaults')
-            )
+                el('button', { onclick: () => { resetSelections(); state.profileStatus = null; renderStep(); } }, 'Reset to defaults')
+            ),
+            renderProfileStatus()
         ),
         matchingItems.length === 0
             ? el('p', { class: 'hint' }, `No items match "${state.search}".`)
@@ -1052,43 +1249,7 @@ function renderDrillin(catId, resolved) {
     const cat = state.catalog.categories.find(c => c.id === catId);
     const items = state.catalog.items.filter(i => i.category === catId);
 
-    const itemElements = items.map(it => {
-        const r = resolved[it.id];
-        const liChildren = [
-            el('input', {
-                type: 'checkbox',
-                checked: r.effective === 'apply',
-                disabled: r.locked,
-                data: { id: it.id },
-                onchange: ev => {
-                    state.selections[it.id] = ev.target.checked ? 'apply' : 'skip';
-                    renderStep();
-                }
-            }),
-            el('span', { class: 'item-name' }, it.displayName),
-            el('p', { class: 'item-desc' }, it.description)
-        ];
-        if (r.locked) {
-            liChildren.push(el('p', { class: 'lock' }, `🔒 Locked — kept because: ${r.lockedBy.join(', ')}`));
-        }
-        // v1.0.8 audit WARNING ui B1: keyboard accessibility for clickable rows.
-        // Locked rows remain mouse-only (no interaction anyway -- checkbox is
-        // disabled). Clickable rows get tabindex/role/onkeydown to mirror the
-        // existing onclick behavior under Enter/Space activation.
-        const liOpts = r.locked ? { class: 'locked' } : {
-            class: 'clickable',
-            tabindex: '0',
-            role: 'button',
-            onclick: rowClickHandler,
-            onkeydown: (ev) => {
-                if (ev.key === 'Enter' || ev.key === ' ') {
-                    ev.preventDefault();
-                    rowClickHandler();
-                }
-            }
-        };
-        return el('li', liOpts, ...liChildren);
-    });
+    const itemElements = items.map(it => renderItemRow(it, resolved[it.id]));
 
     return el('section', { class: 'drill' },
         el('div', { class: 'sticky-header' },
@@ -1162,14 +1323,7 @@ function renderSourceStep() {
                 id: 'src-input', type: 'text', value: state.source || '',
                 'aria-required': 'true',
                 placeholder: 'ISO or drive letter where Windows 11 media is located (ex - E: or C:\\path\\win11.iso)',
-                onchange: e => {
-                    state.source = e.target.value;
-                    state.editions = null;
-                    state.edition = null;
-                    state.sourceError = '';   // v1.0.9 smoke 5: clear stale error while new validation runs
-                    ps({ type: 'validate-iso', payload: { path: state.source } });
-                    startValidationSpinner();
-                }
+                onchange: e => setSource(e.target.value)
             }),
             el('button', { id: 'src-browse', onclick: () => ps({ type: 'browse-file', payload: { context: 'source', title: 'Select Win11 ISO', filter: 'ISO files|*.iso|All files|*.*' } }) }, 'Browse...')
         ),
@@ -1208,6 +1362,7 @@ function renderSourceStep() {
                         // Auto-restore: empty field -> default. No validation needed (boot path is trusted).
                         state.scratchDir = window.__autoScratchPath;
                         state.scratchError = '';
+                        state.validatingScratch = false;  // a check still running is for the path just cleared
                         autofillOutputPath();
                         renderStep();
                         return;
@@ -1275,8 +1430,8 @@ function renderSourceStep() {
         ),
         el('p', { class: 'hint' },
             'Re-removes apps and re-applies tweaks if Windows Update brings them back. ' +
-            'Adds a scheduled task that fires 10 minutes after boot, daily at 03:00, ' +
-            'and on every CU install. Tailored to your catalog selections; idempotent.'
+            'Adds a scheduled task that runs 10 minutes after boot, 1 minute after every sign-in, ' +
+            'daily at 03:00, and when Windows Update has installed an update. Tailored to your catalog selections; idempotent.'
         ),
 
         el('label', { class: 'checkbox-label' },
@@ -1341,6 +1496,7 @@ onPs(msg => {
         state.sourceError = '';
         renderStep();
     } else if (msg.type === 'iso-error') {
+        if (p.path && p.path !== state.source) return;  // stale response
         stopValidationSpinner();
         // v1.0.9 smoke 5: stash error in state so it survives re-renders triggered
         // by unrelated field validations. renderSourceStep reads state.sourceError
@@ -1356,10 +1512,11 @@ onPs(msg => {
         if (p.path && p.path !== state.outputPath) return;  // stale response
         state.validatingOutput = false;
         state.outputError = p.valid ? '' : (p.message || 'Validation failed.');
+        state.outputExists = p.exists === true;
         renderStep();
     } else if (msg.type === 'browse-result') {
         if (!p.path) return; // user cancelled the dialog
-        if (p.context === 'source')  { state.source = p.path; state.sourceError = ''; ps({ type: 'validate-iso', payload: { path: p.path } }); startValidationSpinner(); }
+        if (p.context === 'source') setSource(p.path);
         else if (p.context === 'scratch') {
             state.scratchDir = p.path;
             state.scratchError = '';
@@ -1377,29 +1534,43 @@ onPs(msg => {
         else if (p.context === 'profile-save') {
             ps({ type: 'save-profile', payload: { path: p.path, selections: pendingSaveProfileSelections } });
             pendingSaveProfileSelections = null;
+            state.profileStatus = { kind: 'progress', message: 'Saving profile…' };
+            renderStep();
         }
         else if (p.context === 'profile-load') {
             ps({ type: 'load-profile', payload: { path: p.path } });
+            state.profileStatus = { kind: 'progress', message: 'Loading profile…' };
+            renderStep();
         }
     } else if (msg.type === 'profile-loaded') {
-        state.selections = {};
+        resetSelections();
         for (const [k, v] of Object.entries(p.selections || {})) state.selections[k] = v;
         // v1.0.8 audit WARNING ui B5: reset drill + search so the loaded
         // profile shows the category overview, not a stale drilled-in/search
         // view from before the load.
         state.search = '';
         state.drilledCategory = null;
-        // v1.0.9: profile values for paths are explicit user choices —
-        // future mode/scratch changes must NOT overwrite them.
-        state.outputPathIsAuto = false;
+        state.profileStatus = { kind: 'success', message: `Profile loaded: ${p.path}` };
         renderStep();
     }
 });
 
+// The result of a build names the work folders that are still there, if any.
+function noteLeftover(result) {
+    state.leftover = !!result.leftover;
+    if (!result.leftover) return;
+    state.mountDir = result.leftover.mountDir;
+    state.sourceDir = result.leftover.sourceDir;
+}
+
 // Extended onPs handler — Task 22 build-progress/complete/error + profile-saved + handler-error.
 onPs(msg => {
     const p = msg.payload || {};
-    if (msg.type === 'build-progress') {
+    if (msg.type === 'build-progress' && (p.phase === 'warning' || p.phase === 'cleanup-warn')) {
+        // Kept for the result card: the next marker would replace it within moments. cleanup-warn is the Standard
+        // pipeline's word that it could not delete its work folders.
+        state.buildWarnings.push(p.step || '');
+    } else if (msg.type === 'build-progress') {
         // mount-state markers carry mountActive / mountDir / sourceDir. They
         // also flow through state.progress so any UI element that watches
         // progress still works, but the dedicated fields are what
@@ -1415,17 +1586,28 @@ onPs(msg => {
         renderStep();
     } else if (msg.type === 'build-complete') {
         state.building = false;
+        state.canceling = false;
+        noteLeftover(p);
         state.completed = p;
+        state.lastBuiltIso = p.outputPath || '';
         renderStep();
     } else if (msg.type === 'build-error') {
         state.building = false;
+        state.canceling = false;
+        noteLeftover(p);
+        if (state.pendingCleanupAfterCancel && !state.leftover && !state.mountActive) {
+            // Canceled before anything was copied.
+            state.pendingCleanupAfterCancel = false;
+            state.cleaning = false;
+            state.cleanupStatus = null;
+        }
         if (state.pendingCleanupAfterCancel) {
             state.pendingCleanupAfterCancel = false;
             state.cleanupStatus = { kind: 'progress', message: 'Starting cleanup…' };
             state.step = 'build';
             state.completed = null;
             renderStep();
-            ps({ type: 'start-cleanup', payload: { mountDir: state.mountDir, sourceDir: state.sourceDir } });
+            ps({ type: 'start-cleanup', payload: { mountDir: state.mountDir, sourceDir: state.sourceDir, outputIso: state.lastBuiltIso } });
             return;
         }
         // v1.0.9: stash the error info on state and re-render Step 3 so Cards 1-3
@@ -1438,12 +1620,14 @@ onPs(msg => {
         state.step = 'build';
         renderStep();
     } else if (msg.type === 'cleanup-progress') {
+        state.cleaning = true;  // also when the launcher started it, to close the window during a build
         state.cleanupStatus = { kind: 'progress', message: `(${p.percent || 0}%) ${p.step || ''}` };
         renderStep();
     } else if (msg.type === 'cleanup-complete') {
         state.cleaning = false;
         state.cleanupStatus = { kind: 'success', message: p.message || 'Cleanup complete.' };
         state.mountActive = false;
+        state.leftover = false;
         renderStep();
     } else if (msg.type === 'cleanup-error') {
         state.cleaning = false;
@@ -1454,30 +1638,48 @@ onPs(msg => {
         // pwsh. No UI change needed — cleanup-progress markers carry the
         // narrative from here.
     } else if (msg.type === 'profile-saved') {
-        // v1: log only; future: transient toast.
-        console.log('Profile saved:', p.path);
+        state.profileStatus = { kind: 'success', message: `Profile saved: ${p.path}` };
+        renderStep();
     } else if (msg.type === 'handler-error') {
         console.error('Handler error:', p.message);
-        // If a cleanup or cancel-and-cleanup was in flight, surface to the UI
-        // — otherwise a thrown handler (e.g. Process.Start) leaves the user
-        // stuck on a "Starting cleanup…" spinner forever. The Retry cleanup
-        // button on the error status row gives them a way out.
-        if (state.cleaning || state.pendingCleanupAfterCancel) {
+        // requestType names the request that failed. Only that request's state changes: a profile that is rejected while
+        // a build runs says nothing about the build.
+        const request = p.requestType;
+        const message = p.message || 'unknown error';
+        if (state.cleaning && request === 'start-cleanup') {
+            // Without this the user is stuck on a "Starting cleanup…" spinner. The Retry cleanup button on the error
+            // row gives them a way out.
             state.cleaning = false;
             state.pendingCleanupAfterCancel = false;
-            state.cleanupStatus = { kind: 'error', message: 'Cleanup handler failed: ' + (p.message || 'unknown') };
+            state.cleanupStatus = { kind: 'error', message: 'Cleanup handler failed: ' + message };
             renderStep();
-        } else if (state.building) {
-            // start-build was rejected by C# server-side guards (empty outputIso /
-            // source, or some other handler-level failure) before the subprocess
-            // spawned. The Build ISO onclick had already set state.building=true,
-            // so we'd otherwise hang on the progress screen forever. Reset and
-            // surface the message; client-side gates make this rare in practice
-            // (defense in depth), so an alert is acceptable for v1.0.0 rather
-            // than building a dedicated inline banner.
+        } else if (state.building && request === 'start-build') {
+            // The launcher refused before it started a build process, and the Build ISO click had already set
+            // state.building, so the progress screen would stay forever. The client-side gates make this rare, so an
+            // alert will do.
             state.building = false;
+            Object.assign(state, state.beforeBuild);
             renderStep();
-            window.alert('Build could not start: ' + (p.message || 'unknown error'));
+            window.alert('Build could not start: ' + message);
+        } else if (state.building && request === 'cancel-build') {
+            // The build still runs, so nothing may be cleaned up under it.
+            state.canceling = false;
+            state.cancelError = message;
+            state.pendingCleanupAfterCancel = false;
+            state.cleaning = false;
+            state.cleanupStatus = null;
+            renderStep();
+        } else if (state.validating && request === 'validate-iso') {
+            stopValidationSpinner();
+            state.sourceError = message;
+            renderStep();
+        } else if (request === 'save-profile' || request === 'load-profile') {
+            const verb = request === 'save-profile' ? 'saved' : 'loaded';
+            state.profileStatus = { kind: 'error', message: `Profile not ${verb}: ${message}` };
+            renderStep();
+        } else if (request === 'open-folder') {
+            state.openFolderError = message;
+            renderStep();
         }
     }
 });
@@ -1485,8 +1687,8 @@ onPs(msg => {
 // Velopack update indicator — Task 25.
 // update-available -> stash {version, changelog}, un-hide pulsing dot.
 // Click -> showUpdateConfirmModal() (v1.0.8 B9: replaces confirm()) -> ps({type:'apply-update'}).
-// update-applying -> log + disable badge while Velopack downloads.
-// update-error    -> log + re-show badge so the user can retry.
+// The badge is disabled from the Install click until the app restarts or update-error arrives, and while a build or
+// cleanup runs: installing ends the app. The launcher refuses an update then as well.
 //
 // v1.0.13: re-check on window focus (was launch-only). The browser fires
 // `focus` on the window only when the WHOLE WINDOW gains focus (alt-tab back
@@ -1498,25 +1700,45 @@ onPs(msg => {
 const UPDATE_CHECK_MIN_INTERVAL_MS = 5 * 60 * 1000;
 let lastUpdateCheckMs = 0;
 let pendingUpdate = null;
+
+function canInstallUpdate() {
+    return !state.building && !state.cleaning && !state.updateApplying;
+}
+
+function renderUpdateBadge() {
+    const badge = document.getElementById('update-badge');
+    const status = document.getElementById('update-status');
+    if (!badge || !status || !pendingUpdate) return;
+    const text = state.updateApplying ? `Downloading update v${pendingUpdate.version}...`
+        : canInstallUpdate() ? `Update available: v${pendingUpdate.version} — click to install`
+        : `Update available: v${pendingUpdate.version} — it can be installed when the build or cleanup has finished`;
+    badge.classList.remove('hidden');
+    badge.disabled = !canInstallUpdate();
+    badge.title = text;
+    badge.dataset.tooltip = text;
+    badge.setAttribute('aria-label', text);
+
+    status.textContent = state.updateApplying ? `Downloading update v${pendingUpdate.version}. The app restarts when it is done.`
+        : state.updateError ? `Update not installed: ${state.updateError}`
+        : '';
+    status.hidden = !status.textContent;
+    status.classList.toggle('error', !!state.updateError);
+}
+
 onPs(msg => {
     const p = msg.payload || {};
-    const badge = document.getElementById('update-badge');
-    if (!badge) return;
     if (msg.type === 'update-available') {
         pendingUpdate = { version: p.version || '', changelog: p.changelog || '' };
-        badge.classList.remove('hidden');
-        badge.disabled = false;
-        badge.title = `Update available: v${pendingUpdate.version} — click to install`;
+        renderUpdateBadge();
     } else if (msg.type === 'update-applying') {
-        // v1: log only; future: transient toast. UpdateHandlers ApplyAndRestartAsync
-        // will tear down the process, so this state is brief.
-        console.info('Update applying — process will restart.');
-        badge.disabled = true;
-        badge.title = 'Update downloading...';
+        state.updateApplying = true;
+        renderStep();
     } else if (msg.type === 'update-error') {
         console.error('Update error:', p.message);
-        if (pendingUpdate) badge.classList.remove('hidden');
-        badge.disabled = false;
+        if (p.requestType !== 'apply-update') return;  // a failed check, for example without a network
+        state.updateApplying = false;
+        state.updateError = p.message || 'unknown error';
+        renderStep();
     }
 });
 
@@ -1531,6 +1753,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // outputPath via the existing helper so the required-field gate is satisfied
     // out of the box.
     autofillOutputPath();
+    resetSelections();
 
     // Wire update-badge click. Defensive: if the badge element is missing
     // (HTML refactor), skip badge wiring but still continue with renderStep
@@ -1542,6 +1765,10 @@ document.addEventListener('DOMContentLoaded', () => {
             // v1.0.8 audit WARNING ui B9: in-app modal replaces window.confirm
             // (which paused the WebView2 message pump for the modal's lifetime).
             showUpdateConfirmModal(pendingUpdate, () => {
+                if (!canInstallUpdate()) return;
+                state.updateApplying = true;
+                state.updateError = '';
+                renderStep();
                 ps({ type: 'apply-update', payload: {} });
             });
         });
@@ -1568,8 +1795,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // UPDATE_CHECK_MIN_INTERVAL_MS comment block above for the rationale +
     // throttle design + why this is strictly lighter than a setInterval timer.
     window.addEventListener('focus', () => {
-        // Skip while a previously-detected update is mid-download/apply
-        // (badge.disabled === true while update-applying). UpdateNotifier +
+        // Skip while a previously-detected update is mid-download/apply, or
+        // cannot be installed yet (badge.disabled). UpdateNotifier +
         // UpdateManager share a single Velopack instance; racing CheckAsync
         // against an in-flight ApplyAndRestartAsync could cause spurious
         // HTTP traffic or transient errors during the brief window before

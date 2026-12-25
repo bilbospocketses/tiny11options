@@ -7,14 +7,153 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+## [1.0.32] - 2026-12-25
 
-- **American-spelling gate in CI.** `build-and-test` now runs the pinned gate from `bilbospocketses/american-spelling` (v1.0.2) before the build, so a pull request that adds British spelling in its lines or commit messages fails the required check. Exceptions take the inline `spelling: allow` marker or the gate's central allow list; none are kept in this repo.
+Builds remove the apps you select. In our test, a Standard build made with 1.0.31 left them all in the ISO and still said it had finished; earlier versions probably do the same. Build such ISOs again with this version.
+
+Known problem: a build that fails or is canceled while it writes the ISO can destroy an earlier ISO of the same name. Give each build a new file name.
+
+Builds are safer: tiny11options no longer deletes folders of your own, says so when a build fails, and cleans up after a cancel or a failure. ISOs built with this version also set up the cleanup task on PCs that came with Windows, and builds work on a Windows that is not in English.
+
+**A Windows you have already installed is not changed by updating the app:** its cleanup task was written into the ISO. Build a new ISO to get the fixes under "In the installed Windows".
 
 ### Changed
 
-- **Tests no longer fail on slow-but-correct code.** `DismountSourceIsoIfApplicable_EarlyReturnsCompletedTask_WhenActiveSourceEmpty` dropped its `< 250 ms` Stopwatch ceiling and now asserts the early-return path hands back `Task.CompletedTask` itself rather than the `Task.Run` shell-out task. `verify-p7.ps1` replaced its fixed `Start-Sleep 30` after triggering the Post-Boot Cleanup task with a poll that waits until that run has started (`LastRunTime`) and left `Running`/`Queued`. `verify-p4.ps1` and `verify-p9.ps1` use the same poll, which also closes a race where a task that had not started within 2 s read as already finished. The wait's guard is 1860 s (`-TriggerTimeoutSeconds` on p7 and p9, was 120 s on p4 and p9), past the task's own 30-minute `ExecutionTimeLimit`, so a slow-but-correct run never counts as hung. When the guard does run out, the scripts no longer go on silently: p7 and p9 record a `HUNG` failure (exit 1) naming what they waited on, and p4 writes a `HUNG` line marking the following value check as invalid. `verify-p9.ps1` also formats `LastTaskResult` without an `[int]` cast, which threw on result codes of `0x80000000` and above.
-- **Pester pinned at 6.1.0 through `tests/Run-Tests.ps1`** (was `#Requires` 5.3.1 <= Pester < 6, which capped below 6.x "until validated"; the suite is validated on 6.1.0 now, 527/527). The pin moved from the `#Requires` line to a `-PesterVersion` parameter tagged `PESTER_PIN`, the only place the version lives: `ci.yml` and `release.yml` read it from there and `Install-Module` exactly that version before running the script (the runner image's Pester is no longer what runs). The runner re-launches itself in a fresh `pwsh -NoProfile -NonInteractive` so an already-loaded Pester cannot win over `-RequiredVersion`, keeps `-Tag` / `-ExcludeTag`, keeps the v1.0.10 `[System.Environment]::Exit` exit-code contract, and now also fails when Pester returns no result object. CONTRIBUTING and README updated.
+- **The suggested scratch folder is now `%LOCALAPPDATA%\tiny11options-scratch\tiny11-<random>`.** It was under Documents, which OneDrive often syncs: that uploads the mounted Windows image and can hold its files open. The suggested ISO stays `Documents\tiny11_outputs\tiny11.iso`. With a scratch folder of your own choice, the ISO is still suggested beside it. Nothing that already exists is moved.
+- **A scratch folder that already holds a `tiny11`, `scratchdir`, `source` or `mount` folder with files in it is refused, unless the build itself made that folder.** A Standard build uses the first two names and a Core build the last two, for folders it empties and deletes. The wizard checks all four, a build from the command line the two it uses. In a hand-picked scratch folder, for example `C:\Users\me` with a `tiny11` or `source` folder, a Standard build deleted your files in `tiny11`, and a Core build packed those in `source` into the ISO and let its cleanup delete them. Each work folder now gets a marker file beside it (`source.tiny11`), and only marked folders are deleted. A work folder left by an older version has no marker, so it is refused too: look into it and delete it, or choose another scratch folder. A source or output ISO inside a work folder is refused as well, because the build would delete it, also when its path goes through a mapped drive or a network path that leads back to this PC.
+- **A profile that names an unknown item is rejected.** A mistyped or renamed item ID was ignored, so an item the profile meant to keep was removed. Loading such a profile, in the app or with `-Config`, now fails with a message that names every unknown ID.
+- **A second build at the same time is refused at once.** The registry hives a build loads have fixed, machine-wide names, so two builds broke each other. One machine-wide lock now covers both modes, and the cleanup too.
+- **Closing the window during a build asks first.** The build used to go on without a window, as administrator, and the next build then collided with it. "Yes" cancels the build, cleans up its folders, unmounts the source ISO and closes; if the cleanup fails or cannot start, the window stays open with the reason. If the app itself is killed or crashes, Windows ends the build with it.
+- **"Disable sponsored / OEM pre-installed apps" now says what else it does.** It also stops automatic updates of all Microsoft Store apps, the monthly malware removal tool and apps sent to the PC from the Store on the web or another device. It turns off Windows Spotlight, the lock screen slideshow, the default Start pins and content from Microsoft's cloud in Windows features. The wizard did not say so. What the item does is unchanged.
+- **Five more catalog items are named after what they remove.** "Disable OneDrive folder backup" turns OneDrive off completely; "Xbox Game Bar (Microsoft.549981C3F5F10)" is Cortana; "Groove Music" is the Windows 11 Media Player; "MS Paint (legacy provisioning)" is Paint 3D; and the "consumer" Teams item is also the client for work or school. Item IDs and actions are unchanged, so saved profiles work as before.
+- **Step 3 points out when the output ISO already exists** and will be replaced by the build.
+- **`tiny11maker.ps1` opens no window anymore.** Its wizard had stopped working when `tiny11options.exe` got its own. Started without `-Source` and an edition, the script now names the app, shows how to build with options, and exits with 1. Building with options works as before, and needs neither `-Config` nor `-NonInteractive`.
+- **`tiny11Coremaker.ps1` refuses to run.** It could not build a working ISO and reported success. It stays as a reference, and names `tiny11options.exe` and `tiny11Coremaker-from-config.ps1`.
+
+### Fixed
+
+#### Building an ISO
+
+- **A Standard build removes the apps you selected from the ISO.** In 1.0.31, and by its code in every version before it, it left all of them in and still ended as complete. They went only after the installation, through the post-boot cleanup task, if the ISO had it. The build now removes the apps before it opens the registry of the image, then lists the apps again, and stops with their names if one is still there. It also stops when it cannot get the list, when the image has no app at all to begin with, or when the second list lacks an app that was to stay. With "Fast build", a Standard build changes only the edition you choose: every other edition in the ISO keeps all its apps.
+- **A build can no longer overwrite the ISO it is made from.** In 1.0.31, a Core build whose output ISO had the same path as the source ISO could replace your Windows ISO with the new one, without a warning. Every way to start a build now refuses that before the build mounts or copies anything, also when the output path is another name for the same file, such as a short name, a link or a mapped drive. The message names both paths.
+- **A Standard build no longer reports "Build complete" when the ISO was not written,** for example because the disk was full. Both modes now fail when `oscdimg.exe` fails, or when there is no file at the end.
+- **A build canceled while it copies the ISO no longer leaves gigabytes behind.** "Cancel build & clean up" was available only once the image was mounted, although the copy is already on disk. The cleanup is now offered whenever the build has left its work folders, and closing the window during a build runs it.
+- **Builds work on a Windows that is not in English.** `takeown` was always answered with `Y`, a letter German (`J`), Spanish (`S`) and other systems reject, so protected folders such as WebView stayed in the image without a word. The letter now comes from Windows itself, the Administrators group is named by its SID, a failed `takeown` or `icacls` is reported, and an absent registry key is no longer recognized by an English error text.
+- **Sources that carry `install.esd` build for every edition.** In Standard mode every edition except the first failed, and Core could not open the image at all.
+- **`autounattend.xml` names the right image on a normal (non-FastBuild) Standard build.** The finished ISO holds one edition, at index 1, but the answer file still named the edition's index on the source (6 for Pro on a consumer ISO).
+- **A Standard build can start from an ISO that already has an `autounattend.xml`,** such as one this app made in Standard mode. That file is read-only on an ISO, so the build failed near its end. It is now replaced.
+- **The answer file of a Standard build is written for the image's architecture**, instead of always for x64. Windows Setup skips the parts written for another one, so on arm64 none of them took effect.
+- **The setting that stops the Teams chat app from being installed is where Windows Setup reads it.** It sat outside every section of `autounattend.xml`, so Setup ignored it.
+- **"Cross Device" is removed.** The catalog looked for `Microsoft.Windows.CrossDevice`; the package is `MicrosoftWindows.CrossDevice`, so the item did nothing, in the build and after it.
+- **Removing Windows Terminal no longer also removes Windows Terminal Preview.** The build, and the cleanup task in the installed Windows, took every app whose name begins the same. Both now remove an app only when its whole name matches.
+- **Removed scheduled tasks are also unregistered in the image, if it has them.** Only their XML files were deleted, but Task Scheduler reads its tasks from the registry. A current Windows 11 image does not have the five telemetry tasks yet; Windows adds them later, and the post-boot cleanup task removes them.
+- **Paths of more than 260 characters no longer stop a build.** Windows limits most programs to that length, and a Windows image has deep folders: with the default scratch folder and a user name of 20 characters, the longest path in `WinSxS` has 303. The build now reaches such a folder through a short, temporary folder link in `C:\ProgramData\t11-...` that only administrators can change, and checks where the link leads before it uses it. A link that a killed build left behind is removed by the cleanup and by the next build.
+- **Builds also work when the app is started from PowerShell 7.** Windows PowerShell, which runs the builds, the checks and the cleanup, inherited the module folders of PowerShell 7 and could not load what it found there. It now always uses its own modules.
+- **An unreadable file on the source ends the build.** robocopy's default is a million retries, 30 seconds apart, so the app stayed on "Copying ISO contents" for good. It now tries twice more, and the error shows what robocopy said.
+- **A build with nothing selected no longer fails** with "The property 'Count' cannot be found on this object".
+- **An image index the source does not have is refused before the copy,** with the list of editions.
+- **An ISO from an arm64 source without a BIOS boot file can be written.** It starts by UEFI alone. An image that is neither x64 nor arm64 ends the build with a clear error.
+- **A build from the command line creates the folder of the output ISO when it does not exist.** The wizard creates only the one it suggests, `Documents\tiny11_outputs`, and refuses any other folder that is missing. Both refuse an output path that is itself a folder before the build starts.
+- **Files and folders with `[` or `]` in their name work**, for example `Win11[x64].iso`, a profile, or the scratch folder. A scratch folder that ends in a backslash works too, and no longer swallows the options after it.
+- **Paths with accented or other non-English letters arrive intact.** The scripts wrote their messages in the console's code page and the app read them in another, so `C:\Users\José` arrived damaged, and a cleanup could say "complete" after looking in the wrong place. All messages are plain ASCII now, with every other character escaped.
+- **The catalog is checked when it is loaded.** A mistake in it, such as an unknown action or an item id used twice, was noticed in the middle of a build, if at all.
+- **When the bundled answer-file template is missing, the built-in copy is used,** as intended.
+
+#### Building in Core mode
+
+- **Core fails when `boot.wim` cannot be saved.** It reported "Build complete" with an ISO that refuses the PCs the hardware bypass is for. A `boot.wim` whose tweaks failed is no longer saved either, and Core checks both images before it writes the ISO, as Standard does.
+- **Core checks its registry writes.** A refused write, for a Defender or Windows Update service for example, was ignored; now it stops the build.
+- **Core accepts a drive letter as the source.** It failed after the copy with "Cannot bind argument to parameter 'IsoPath'".
+- **Core never guesses the architecture of an image.** When it could not be read, an arm64 image was treated as x64, which breaks it. Before Core deletes the old `WinSxS`, it also checks that the servicing stack of the right architecture was kept, and that every folder it keeps was copied completely.
+- **Core stops when the image already has a `Windows\WinSxS_edit` folder.** The build makes that folder itself, and a link in an existing one could have led it to a folder of your PC. No plain Windows image has this folder.
+- **Core stops at the first failed file operation when it is run from a console,** as it already did in the app. A half-deleted `WinSxS` could be saved as a good image.
+- **"Unmount source ISO/DVD when build finishes" works in Core.** It unmounted the ISO whatever the box said.
+- **A second Core build in the same scratch folder starts clean.** It copied the new source over the old one, so an `install.esd` of the previous build could end up in the new ISO.
+- **A Core build removes the apps of the catalog from the ISO, and not only those on its own list.** In 1.0.31 it removed the 32 apps of that list, left in up to 20 others, and still ended as complete. Among the 20 are Paint, Windows Terminal, Camera, Sticky Notes, Dev Home and Cross Device. Most of them went only after the installation, through the post-boot cleanup task, if the ISO had it. They are now gone from the ISO, also when you leave that task out. As in a Standard build, the apps are listed again afterwards.
+- **Core leaves out an `autounattend.xml` that asks for an edition number the new ISO does not have.** A Core ISO holds one edition, as number 1. An ISO this app made in Standard mode has an answer file that can name another number, such as 6 for Pro, and Core took it over. The build now leaves that file out and says so. Any other answer file stays as it is, and the source is not changed.
+
+#### Canceling, failing and cleaning up
+
+- **A failed build leaves no registry hives and no mounted image behind, and says so when it does.** The app was told "unmounted" whatever DISM had answered, which hid the cleanup button exactly when it was needed. A failed save is tried three times and then discarded, and Standard keeps its scratch files while an image is still mounted, because the recovery needs them. An image that a crashed build left mounted is discarded by the next build in the same scratch folder. A registry hive that another program has open for a moment is unloaded on the second or third try.
+- **Ctrl+C cleans up when you run the build scripts yourself in a console.** The first progress line after Ctrl+C ended the cleanup, so registry hives could stay loaded and the image mounted, and a Standard build kept its scratch files. The build now cleans up first and reports afterwards.
+- **Cleaning up never reaches out of the work folder.** A Windows image holds folder links with fixed targets, such as `Users\All Users` to `C:\ProgramData`, and on the PC that builds, those are its own folders. Links are now removed before anything recursive runs. When one cannot be removed, the build or the cleanup stops with an error that names it. A build also stops when a folder that leads to a file in the image is such a link itself. Work folders are not deleted while an image is still mounted anywhere inside them, for example by another build.
+- **The cleanup says "complete" only when it is.** It reported success when it found neither folder, and when the source folder could not be deleted. It now stops with "REBOOT REQUIRED", keeping both folders, while DISM still lists the image as mounted.
+- **"Retry cleanup" can no longer delete the finished ISO, or spin forever.** The cleanup refuses to run when the ISO is inside a folder it would delete, but Retry left the ISO's path out. Every cleanup now names the ISO that was built. A second cleanup is refused while one runs.
+- **The manual cleanup commands are safe to paste as a whole.** They told you to ignore every error, could delete the source folder while the image was still mounted, which makes the mount permanent until a restart, and could change permissions on the PC's own `C:\Users` and `C:\ProgramData`. They now stop, and change nothing, while a build or another cleanup runs, and when a folder was not created by the app. They delete nothing while DISM still lists an image there. They also work in every display language, for paths with `[`, `]`, `$` or a quote, and for folders whose path is too long for Windows PowerShell. If a path is too long even so, they say what can delete the folder instead.
+- **"Cancel build" answers when the build has really stopped**, and says so if it cannot be stopped. The cleanup used to start while the build could still be running.
+- **Another build can start after one has failed, was canceled or finished.** The app had to be restarted and everything entered again. The result card now has "Back to build", and Back and Next work after a finished build.
+- **A build started right after a canceled one no longer loses its source.** The canceled build's ISO was still being unmounted in the background; the next build now waits for that.
+- **A build no longer hangs when a tool writes a lot of error text, and its real result is not lost.** A finished build could stay on "Building...", or show a generic error or "no output" instead of the real one, also because a program it had started was still running. A build that ends without saying how is now always reported as an error.
+- **Warnings of a build reach you.** The wizard shows them on the card with the result, a build from the command line shows them while it runs, and they are in the build log. `tiny11build.log` holds everything the build printed; only progress messages went in before.
+- **A full drive no longer keeps `tiny11build.log` locked.** The file could not be deleted while the app ran, and the next build in the same scratch folder went without a log.
+
+#### In the wizard
+
+- **Step 3 no longer says "0 items" when every item will be removed.** Going from Step 1 straight to "3. Build", or choosing "Reset to defaults", showed that nothing would be removed, but the build then applied the catalog defaults, which remove everything.
+- **A second ISO no longer keeps the first one's edition.** The old edition stayed selected after browsing to another ISO, also when the new one was rejected, so a build could pair the new ISO with the wrong edition number. Next now waits until the new source has been checked without an error.
+- **Typing in a path field is no longer cut short,** and a click on an option or button right after editing a path counts. The page was redrawn under your hands, which saved half a path or lost the click.
+- **A rejected profile or a failed profile save is reported.** Both left the page unchanged, so it was easy to believe a profile had loaded and to build with the old choices. A failed "Open output folder" is reported too, and the button now works for an ISO in the root of a drive.
+- **An unrelated error no longer takes the page out of a running build.** When a profile was rejected while a build ran, the page said "Build could not start" and removed Cancel, while the build went on.
+- **Step 3 no longer offers "Edit in Step 2" for a Core build,** which has no Step 2.
+- **Step 2 works from the keyboard, and with a screen reader.** Items could be changed only with the mouse. The update dialog closes on Escape, and Tab no longer leaves it for the page behind it.
+- **The prefilled output ISO can be renamed before the first build.** Any change was rejected with "Output directory does not exist", because only the first build creates `Documents\tiny11_outputs`.
+- **Clearing the Source field says "Source is required."** instead of showing a check that never ends. An error for an ISO you have already replaced is no longer shown against the new one.
+- **Loading a profile no longer freezes the output path.** The automatic output path keeps following Core mode and the scratch directory.
+- **An ISO you mounted yourself stays mounted while its editions are read.** An ISO that gets no drive letter is detached again.
+- **An unreachable network path no longer freezes the window while it is checked.**
+- **The progress bar of a Standard build no longer fills up and then jumps back to 70%.**
+- **F5, a dropped file or the right-click menu can no longer take the page away during a build**, which lost the Cancel button. Copy and paste still work, by keyboard and by right-click.
+
+#### Starting and updating the app
+
+- **An update can no longer end a running build.** The app restarted when the download finished, leaving the build running with no progress and no Cancel. An update is now refused while a build or cleanup runs, and a build or cleanup while an update is being installed.
+- **Installing an update shows what it is doing,** and why it was not installed if it fails. Before, nothing changed after Install. An update could also show the old page from the browser cache; the page's address now carries the app version.
+- **A script that was damaged or removed, by a virus scanner for example, comes back at the next start.** One bad file broke every start from then on.
+- **A failed start names its cause.** Every failure was reported as a missing WebView2 Runtime. A window size saved on a larger monitor is reduced to fit, and a settings file that cannot be written no longer keeps the window from closing.
+- **On an ARM PC, the message that the app cannot run there also appears in a terminal.**
+
+#### From the command line
+
+- **A headless build keeps its ISO.** In 1.0.31, `tiny11options.exe -NonInteractive` without `-OutputPath` and `-ScratchDir`, or with a relative `-OutputPath` such as `tiny11.iso`, built the ISO in a temporary folder of its own, deleted that folder with the ISO in it, and exited with 0 as if all was well. Without both, the ISO now goes to `Documents\tiny11_outputs\tiny11.iso`, and relative `-Source`, `-Config`, `-ScratchDir` and `-OutputPath` values start at the folder you ran the command in.
+- **A headless build shows what it does, and Ctrl+C ends it.** Without `--log`, nothing at all was printed, errors included, and Ctrl+C ended only the launcher, while the build went on with administrator rights. The output now always reaches the terminal, and Ctrl+C ends the build with everything it started, runs the same cleanup as the wizard, unmounts the source ISO and exits with 14. If the cleanup fails, it says so. A second Ctrl+C leaves at once.
+- **Closing the terminal ends a headless build.** It used to go on unseen, as administrator, and the next build then collided with it. There is no cleanup then: the README says what can be left and how to clear it.
+- **A full log drive no longer changes the exit code of a headless build,** and an unexpected error is shown and logged, with exit code 1.
+- **`tiny11options.exe` with build options but without `-NonInteractive` builds.** The launcher adds the switch when it is missing.
+- **`tiny11maker.ps1` started without administrator rights passes its arguments on correctly.** Relative paths, a path that ended in a backslash and the execution policy were lost when it restarted itself as administrator. A relative `-Source` now also works when you start it as administrator, and in `tiny11maker-from-config.ps1` and `tiny11Coremaker-from-config.ps1`.
+- **The pinned-apps setting is valid JSON when `tiny11maker.ps1` runs under PowerShell 7.3 or later.**
+- **The README matches the program again:** the headless examples run as written, and it says which terminal and options a scripted run needs, how to read the exit code and how much free space a build takes.
+
+#### In the installed Windows
+
+These need a new ISO.
+
+- **The post-boot tasks are set up on PCs with a Windows product key in the firmware,** as laptops and brand-name PCs usually have. Windows does not run `SetupComplete.cmd` there (except on Enterprise editions), so "Post-Boot Cleanup" was never registered, and a Core install never registered "Keep WU Disabled". The same script now starts at the first sign-in; where Setup already ran it, that does nothing.
+- **Users who were signed out during a cleanup run get their settings corrected.** The task also runs 1 minute after every sign-in. It now covers Entra ID (work or school) accounts too.
+- **An interrupted cleanup run no longer keeps `C:\Users\Default\NTUSER.DAT` locked, which stops Windows from creating new profiles.**
+- **The cleanup task works in every display language when it has to take ownership of a folder, and changes permissions only on what it removes.** To delete `OneDriveSetup.exe`, it searched all of `System32` and gave administrators full access to every file of that name. For a folder, it could follow a link out of it.
+- **The cleanup task reacts to installed updates on whichever log Windows uses.** It listened on one log only, and sources differ on which one Windows writes to.
+- **The cleanup log and result tell the truth about failures.** A query that failed was logged as "absent (no-op)", and the task always ended with exit code 0. A failed step now says `FAILED` and the run ends with 1.
+- **The cleanup task writes to the control set Windows is using**, not always to `ControlSet001`. It also corrects a value stored with the wrong type.
+- **A `SetupComplete.cmd` that the source image already has is kept.** It was overwritten, or deleted with `-NoPostBootCleanup`. It now runs first, as `SetupComplete.orig.cmd`.
+- **Core removes Windows Update tasks that Windows registers again.** Only their files were deleted, but Task Scheduler keeps its tasks in the registry, so Windows could still run them. They are now unregistered.
+- **The Core update-blocking script reports its failures, and its log covers days, not hours.** It always ended with exit code 0; it now ends with 1 when something failed, which Task Scheduler shows as the last result. It runs every minute and wrote at least 23 lines each time. A run that finds nothing to correct now writes one, and a failure that comes back in every run is written once per log file and after that only counted.
+
+### Security
+
+- **The app's scripts are kept where other programs cannot change them:** `%ProgramData%\tiny11options`, writable by administrators only, instead of the user's own `%LOCALAPPDATA%` (or `%TEMP%` for headless runs). They run as administrator.
+- **`oscdimg.exe` is checked before it runs as administrator.** The download is compared with a pinned SHA-256, and the copy in the scratch folder is checked again on every use. It is fetched before the long work, so a PC without internet fails in the first minute and not after half an hour.
+- **The app starts Windows tools by their full path.** With the bare name, a `powershell.exe` or `explorer.exe` beside the app or in the current folder would have run as administrator.
+- **A file name can no longer inject a command into the ISO dismount.** A typographic quote in the ISO's name ended the quoted path in a command that runs as administrator.
+
+### For contributors
+
+- **The wizard has behavior tests.** `launcher/Tests/Ui` opens the shipped `ui/` folder in a headless browser with a stand-in for the launcher, as part of the xUnit project. The tests use the Edge that Windows already has; `TINY11_UI_BROWSER` names another Chromium executable. The generated post-boot scripts are tested too, in part with the real Windows PowerShell 5.1, registry and `cmd.exe`.
+- **A test that did not run now fails CI.** `tests/Run-Tests.ps1` counts skipped and inconclusive tests as failures; with `-Tag` or `-ExcludeTag`, only the tests the filter left out do not count. Both workflows check the xUnit results the same way. `Tiny11.Worker.PostBootImport.Integration.Tests.ps1` had a file name Pester ignores and never ran; it does now. Tests run with long paths switched off, as on a user's PC.
+- **Checks before a release is published.** `release.yml` stops when the tag does not match the version in the project file and `app.manifest`, when the tagged commit is not on `main`, or when a release file is missing. A tag with a suffix, such as `v1.0.33-smoketest`, runs everything and ends in a draft prerelease.
+- **`vpk` is installed at the version of the Velopack library**, read from the project file. Velopack `1.2.0` -> `1.2.161`, WebView2 SDK `1.0.2535.41` -> `1.0.4402.50`. The signing steps, still off, now sign inside `vpk pack`.
+- **American-spelling gate in CI,** pinned from `bilbospocketses/american-spelling` (v1.0.2). Exceptions take the inline `spelling: allow` marker or the gate's central allow list.
+- **Pester is pinned at 6.1.0 through `tests/Run-Tests.ps1`,** the only place its version lives; the runner starts in a fresh PowerShell so that an already-loaded Pester cannot win. `xunit.runner.visualstudio` `3.1.5` -> `4.0.2`.
+- **Tests and smoke scripts no longer fail on slow but correct code.** They wait for the event, not for a fixed time, and `verify-p4`, `p7` and `p9` report a cleanup run that does not end as `HUNG`.
 
 ## [1.0.31] - 2026-06-04
 

@@ -1,3 +1,63 @@
+$script:defaultHiveOwnedByThisRun = $false
+
+function Mount-DefaultUserHive {
+    # Loads the default-user registry hive (C:\Users\Default\NTUSER.DAT) into HKU\tiny11_default
+    # so the *ForAllUsers helpers also reach profiles created AFTER this run. Windows copies that
+    # file to make a new profile and cannot while it is loaded, so the generated script loads it
+    # right before the first per-user command and unloads it right after the last one.
+    $defaultHivePath = "$env:SystemDrive\Users\Default\NTUSER.DAT"
+    if (Test-Path -LiteralPath 'HKU:\tiny11_default') {
+        # This run holds the run lock, so the run that loaded it is dead: the hive is ours to unload.
+        $script:defaultHiveOwnedByThisRun = $true
+        Write-CleanupLog '  default-user hive was left in HKU:\tiny11_default by an earlier run; using it, then unloading it'
+        return
+    }
+    if (-not (Test-Path -LiteralPath $defaultHivePath)) {
+        Write-CleanupFailure "  default-user hive file not found at $defaultHivePath -- new profiles will NOT inherit changes"
+        return
+    }
+    & reg.exe load 'HKU\tiny11_default' $defaultHivePath 2>&1 | Out-Null
+    if ($LASTEXITCODE -eq 0) {
+        $script:defaultHiveOwnedByThisRun = $true
+        Write-CleanupLog '  default-user hive loaded into HKU:\tiny11_default'
+    } else {
+        Write-CleanupFailure "  default-user hive load FAILED (reg.exe rc=$LASTEXITCODE) -- new profiles will NOT inherit changes from this run"
+    }
+}
+
+function Dismount-DefaultUserHive {
+    # The registry cmdlets can keep a key handle open for a moment, and reg.exe unload fails while
+    # one is open. Collect them and try again before giving up.
+    if (-not $script:defaultHiveOwnedByThisRun) { return }
+    for ($attempt = 1; $attempt -le 10; $attempt++) {
+        if ($attempt -gt 1) { Start-Sleep -Milliseconds 500 }
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers()
+        & reg.exe unload 'HKU\tiny11_default' 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            $script:defaultHiveOwnedByThisRun = $false
+            Write-CleanupLog '  default-user hive unloaded'
+            return
+        }
+    }
+    $script:defaultHiveOwnedByThisRun = $false
+    Write-CleanupFailure "  default-user hive unload FAILED after 10 attempts (reg.exe rc=$LASTEXITCODE) -- the next run will unload it"
+}
+
+function Get-UserHiveName {
+    # The HKU subkeys that hold a person's settings: local and domain accounts (S-1-5-21-...),
+    # Entra ID accounts (S-1-12-1-...), and the default-user hive while it is loaded, so new
+    # profiles inherit. NOT .DEFAULT: that is the LocalSystem account's own hive, not the
+    # new-user template. The end anchor keeps the ..._Classes hives out.
+    # NB: Select-Object -ExpandProperty (not (...).PSChildName). The trailing
+    # property accessor on an empty pipeline returns $null, which @() then wraps
+    # as a single-null-element array -- iterating it yields one bogus
+    # HKU:\\<path> write with sid="". -ExpandProperty preserves empty-when-empty.
+    Get-ChildItem 'HKU:\' -ErrorAction SilentlyContinue |
+        Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-\d+-\d+-\d+-\d+$' } |
+        Select-Object -ExpandProperty PSChildName
+    if (Test-Path -LiteralPath 'HKU:\tiny11_default') { 'tiny11_default' }
+}
+
 function Set-RegistryValue {
     param([string]$KeyPath, [string]$Name, [string]$Type, $Value)
     if (-not (Test-Path -LiteralPath $KeyPath)) {
@@ -5,13 +65,28 @@ function Set-RegistryValue {
         # key names but PS would treat them as glob patterns. Pre-escape so any
         # `[` / `]` / `?` / `*` in the path is treated literally.
         try { New-Item -Path ([WildcardPattern]::Escape($KeyPath)) -Force -ErrorAction Stop | Out-Null }
-        catch { Write-CleanupLog "  $KeyPath key-create FAILED: $($_.Exception.Message)"; return }
+        catch { Write-CleanupFailure "  $KeyPath key-create FAILED: $($_.Exception.Message)"; return }
     }
-    $current = (Get-ItemProperty -LiteralPath $KeyPath -Name $Name -ErrorAction SilentlyContinue).$Name
-    # REG_MULTI_SZ ($current/$Value are [string[]]): PS `-eq` between arrays
-    # returns an elementwise filter, NOT a scalar bool. Compare-Object yields
-    # an empty result when arrays are semantically equal.
-    $alreadyEqual = if ($null -eq $current) {
+    # Read the raw value and its type. Get-ItemProperty would expand a REG_EXPAND_SZ, which then
+    # never equals what we write, and would hide a value stored with the wrong type.
+    $current = $null
+    $currentType = $null
+    $key = $null
+    try {
+        $key = Get-Item -LiteralPath $KeyPath -ErrorAction Stop
+        if ($key.GetValueNames() -contains $Name) {
+            $current     = $key.GetValue($Name, $null, 'DoNotExpandEnvironmentNames')
+            $currentType = [string]$key.GetValueKind($Name)
+        }
+    } catch {
+        # Unreadable: fall through to the write, which logs its own failure.
+    } finally {
+        if ($null -ne $key) { $key.Close() }
+    }
+    # REG_MULTI_SZ and REG_BINARY are arrays: PS `-eq` between arrays returns an
+    # elementwise filter, NOT a scalar bool. Compare-Object yields an empty
+    # result when arrays are semantically equal.
+    $alreadyEqual = if ($null -eq $current -or $currentType -ne $Type) {
         $false
     } elseif ($current -is [array] -or $Value -is [array]) {
         $diffs = @(Compare-Object @($current) @($Value) -SyncWindow 0)
@@ -25,26 +100,16 @@ function Set-RegistryValue {
     }
     try {
         Set-ItemProperty -LiteralPath $KeyPath -Name $Name -Value $Value -Type $Type -ErrorAction Stop
-        Write-CleanupLog "  $KeyPath!$Name CORRECTED: '$current' -> '$Value'"
+        $typeNote = if ($currentType -and $currentType -ne $Type) { " (type $currentType -> $Type)" } else { '' }
+        Write-CleanupLog "  $KeyPath!$Name CORRECTED: '$current' -> '$Value'$typeNote"
     } catch {
-        Write-CleanupLog "  $KeyPath!$Name correction FAILED: $($_.Exception.Message)"
+        Write-CleanupFailure "  $KeyPath!$Name correction FAILED: $($_.Exception.Message)"
     }
 }
 
 function Set-RegistryValueForAllUsers {
     param([string]$RelativeKeyPath, [string]$Name, [string]$Type, $Value)
-    # NB: Select-Object -ExpandProperty (not (...).PSChildName). The trailing
-    # property accessor on an empty pipeline returns $null, which @() then wraps
-    # as a single-null-element array -- iterating it yields one bogus
-    # HKU:\\<path> write with sid="". -ExpandProperty preserves empty-when-empty.
-    $sids = @(Get-ChildItem 'HKU:\' -ErrorAction SilentlyContinue |
-              Where-Object { $_.PSChildName -match '^S-1-5-21-\d+-\d+-\d+-\d+$' } |
-              Select-Object -ExpandProperty PSChildName)
-    # Append the loaded default-user hive (so new profiles inherit) instead of
-    # .DEFAULT (which is the LOCAL_SERVICE/NETWORK_SERVICE hive, not the
-    # new-user template). The hive is loaded once in the header.
-    if (Test-Path -LiteralPath 'HKU:\tiny11_default') { $sids += 'tiny11_default' }
-    foreach ($sid in $sids) {
+    foreach ($sid in @(Get-UserHiveName)) {
         Set-RegistryValue -KeyPath "HKU:\$sid\$RelativeKeyPath" -Name $Name -Type $Type -Value $Value
     }
 }
@@ -59,18 +124,13 @@ function Remove-RegistryKey {
         Remove-Item -LiteralPath $KeyPath -Recurse -Force -ErrorAction Stop
         Write-CleanupLog "  $KeyPath REMOVED"
     } catch {
-        Write-CleanupLog "  $KeyPath remove FAILED: $($_.Exception.Message)"
+        Write-CleanupFailure "  $KeyPath remove FAILED: $($_.Exception.Message)"
     }
 }
 
 function Remove-RegistryKeyForAllUsers {
     param([string]$RelativeKeyPath)
-    # See Set-RegistryValueForAllUsers for why -ExpandProperty (not .PSChildName).
-    $sids = @(Get-ChildItem 'HKU:\' -ErrorAction SilentlyContinue |
-              Where-Object { $_.PSChildName -match '^S-1-5-21-\d+-\d+-\d+-\d+$' } |
-              Select-Object -ExpandProperty PSChildName)
-    if (Test-Path -LiteralPath 'HKU:\tiny11_default') { $sids += 'tiny11_default' }
-    foreach ($sid in $sids) {
+    foreach ($sid in @(Get-UserHiveName)) {
         Remove-RegistryKey -KeyPath "HKU:\$sid\$RelativeKeyPath"
     }
 }
@@ -86,8 +146,15 @@ function Remove-PathIfPresent {
         else          { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop }
         Write-CleanupLog "  $Path REMOVED"
     } catch {
-        Write-CleanupLog "  $Path remove FAILED: $($_.Exception.Message)"
+        Write-CleanupFailure "  $Path remove FAILED: $($_.Exception.Message)"
     }
+}
+
+function Get-TakeownYesLetter {
+    # takeown /r /d wants "yes" in the language of this Windows: Y in English, J in German, S in
+    # Spanish, and it rejects any other letter. choice.exe prints the same localized pair, "[Y,N]?".
+    $prompt = (& "$env:SystemRoot\System32\cmd.exe" /d /c 'choice <nul 2>nul') -join ''
+    if ($prompt -match '^\[(\w),') { $Matches[1] } else { 'Y' }
 }
 
 function Remove-PathWithOwnership {
@@ -96,52 +163,74 @@ function Remove-PathWithOwnership {
         Write-CleanupLog "  $Path absent (no-op)"
         return
     }
-    $adminSid = New-Object System.Security.Principal.SecurityIdentifier 'S-1-5-32-544'
-    $admin    = $adminSid.Translate([System.Security.Principal.NTAccount]).Value
-    $takeownArgs = @('/f', $Path)
-    if ($Recurse) { $takeownArgs += '/r','/d','Y' }
+    # The recursive options are for folders only, and with /skipsl and /L they do not follow links.
+    # On a single file, /T makes icacls change every file of that name in all folders below its
+    # own: for OneDriveSetup.exe, all of System32.
+    # The Administrators group by SID: its name is localized.
+    $takeownArgs = @('/f', $Path, '/a')
+    $icaclsArgs  = @($Path, '/grant', '*S-1-5-32-544:(F)')
+    if ($Recurse) {
+        $takeownArgs += '/r', '/skipsl', '/d', (Get-TakeownYesLetter)
+        $icaclsArgs  += '/T', '/L'
+    }
+    $icaclsArgs += '/C'
     try {
         & takeown.exe @takeownArgs | Out-Null
-        & icacls.exe $Path '/grant' "$admin`:(F)" '/T' '/C' | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-CleanupLog "  $Path takeown rc=$LASTEXITCODE" }
+        & icacls.exe @icaclsArgs | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-CleanupLog "  $Path icacls rc=$LASTEXITCODE" }
         if ($Recurse) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop }
         else          { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop }
         Write-CleanupLog "  $Path REMOVED (with takeown)"
     } catch {
-        Write-CleanupLog "  $Path takeown-remove FAILED: $($_.Exception.Message)"
+        Write-CleanupFailure "  $Path takeown-remove FAILED: $($_.Exception.Message)"
     }
 }
 
 function Remove-AppxByPackagePrefix {
+    # $Prefix is the full package name (the part before the first underscore), and it is matched
+    # exactly: 'Microsoft.WindowsTerminal' must not take 'Microsoft.WindowsTerminalPreview' too.
     param([string]$Prefix)
     # B8: explicit Appx module load -- defensive against debloated images and
     # SYSTEM-context PS 5.1 sessions (which is what the scheduled task gets)
     # where module auto-discovery may not find Appx and the cmdlets below would
     # throw "not recognized". Idempotent: subsequent calls are no-ops.
     Import-Module Appx -ErrorAction SilentlyContinue
-    $provMatches = @(Get-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue |
-                    Where-Object DisplayName -like "$Prefix*")
-    if ($provMatches.Count -eq 0) {
-        Write-CleanupLog "  appx provisioned '$Prefix*' absent (no-op)"
-    } else {
+    # A query that fails (servicing is busy right after an update) must not read as "absent".
+    $provMatches = $null
+    try {
+        $provMatches = @(Get-AppxProvisionedPackage -Online -ErrorAction Stop |
+                        Where-Object { $_.DisplayName -eq $Prefix })
+    } catch {
+        Write-CleanupFailure "  appx provisioned '$Prefix' query FAILED: $($_.Exception.Message)"
+    }
+    if ($null -ne $provMatches -and $provMatches.Count -eq 0) {
+        Write-CleanupLog "  appx provisioned '$Prefix' absent (no-op)"
+    } elseif ($null -ne $provMatches) {
         foreach ($p in $provMatches) {
             try {
                 Remove-AppxProvisionedPackage -Online -PackageName $p.PackageName -ErrorAction Stop | Out-Null
                 Write-CleanupLog "  appx provisioned $($p.PackageName) REMOVED"
             } catch {
-                Write-CleanupLog "  appx provisioned $($p.PackageName) remove FAILED: $($_.Exception.Message)"
+                Write-CleanupFailure "  appx provisioned $($p.PackageName) remove FAILED: $($_.Exception.Message)"
             }
         }
     }
-    $userMatches = @(Get-AppxPackage -AllUsers -Name "$Prefix*" -ErrorAction SilentlyContinue)
-    if ($userMatches.Count -eq 0) {
-        Write-CleanupLog "  appx per-user '$Prefix*' absent (no-op)"
-    } else {
+    $userMatches = $null
+    try {
+        $userMatches = @(Get-AppxPackage -AllUsers -Name $Prefix -ErrorAction Stop)
+    } catch {
+        Write-CleanupFailure "  appx per-user '$Prefix' query FAILED: $($_.Exception.Message)"
+    }
+    if ($null -ne $userMatches -and $userMatches.Count -eq 0) {
+        Write-CleanupLog "  appx per-user '$Prefix' absent (no-op)"
+    } elseif ($null -ne $userMatches) {
         foreach ($p in $userMatches) {
             try {
                 Remove-AppxPackage -AllUsers -Package $p.PackageFullName -ErrorAction Stop
                 Write-CleanupLog "  appx per-user $($p.PackageFullName) REMOVED"
             } catch {
-                Write-CleanupLog "  appx per-user $($p.PackageFullName) remove FAILED: $($_.Exception.Message)"
+                Write-CleanupFailure "  appx per-user $($p.PackageFullName) remove FAILED: $($_.Exception.Message)"
             }
         }
     }
@@ -149,13 +238,18 @@ function Remove-AppxByPackagePrefix {
 
 function Unregister-ScheduledTaskIfPresent {
     param([string]$TaskPath, [string]$TaskName)
-    # Probe via Get-ScheduledTask. Catches the CimException ("No matching
-    # MSFT_ScheduledTask objects found ...") that fires when the task is absent
-    # at both the XML and registry-cache layers. Absence is a clean no-op.
+    # Probe via Get-ScheduledTask. Only a not-found error ("No MSFT_ScheduledTask
+    # objects found ...") means the task is absent at both the XML and
+    # registry-cache layers, which is a clean no-op. Any other error is a failure, also a
+    # Windows without the Get-ScheduledTask command, which has the same error category.
     try {
         $null = Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction Stop
     } catch {
-        Write-CleanupLog "  task $TaskPath$TaskName absent (no-op)"
+        if ($_.CategoryInfo.Category -eq 'ObjectNotFound' -and $_.Exception -isnot [System.Management.Automation.CommandNotFoundException]) {
+            Write-CleanupLog "  task $TaskPath$TaskName absent (no-op)"
+        } else {
+            Write-CleanupFailure "  task $TaskPath$TaskName query FAILED: $($_.Exception.Message)"
+        }
         return
     }
     # P8 finding: deleting only the C:\Windows\System32\Tasks\... XML file leaves
@@ -167,7 +261,7 @@ function Unregister-ScheduledTaskIfPresent {
         Unregister-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -Confirm:$false -ErrorAction Stop
         Write-CleanupLog "  task $TaskPath$TaskName UNREGISTERED"
     } catch {
-        Write-CleanupLog "  task $TaskPath$TaskName unregister FAILED: $($_.Exception.Message)"
+        Write-CleanupFailure "  task $TaskPath$TaskName unregister FAILED: $($_.Exception.Message)"
     }
 }
 
@@ -175,9 +269,16 @@ function Unregister-ScheduledTaskFolder {
     param([string]$TaskPathPrefix)
     # Folder-recurse removal: unregister every task at or under the prefix.
     # The Get-ScheduledTask -TaskPath '...\*' form returns nothing (no exception)
-    # for empty/absent folders, so SilentlyContinue + array-count check is the
-    # right idiom -- no try/catch around the probe.
-    $tasks = @(Get-ScheduledTask -TaskPath "${TaskPathPrefix}*" -ErrorAction SilentlyContinue)
+    # for empty/absent folders; not-found is tolerated too, anything else is a failure.
+    $tasks = @()
+    try {
+        $tasks = @(Get-ScheduledTask -TaskPath "${TaskPathPrefix}*" -ErrorAction Stop)
+    } catch {
+        if ($_.CategoryInfo.Category -ne 'ObjectNotFound' -or $_.Exception -is [System.Management.Automation.CommandNotFoundException]) {
+            Write-CleanupFailure "  task folder $TaskPathPrefix query FAILED: $($_.Exception.Message)"
+            return
+        }
+    }
     if ($tasks.Count -eq 0) {
         Write-CleanupLog "  task folder $TaskPathPrefix empty (no-op)"
         return
@@ -187,7 +288,7 @@ function Unregister-ScheduledTaskFolder {
             Unregister-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName -Confirm:$false -ErrorAction Stop
             Write-CleanupLog "  task $($t.TaskPath)$($t.TaskName) UNREGISTERED (folder recurse)"
         } catch {
-            Write-CleanupLog "  task $($t.TaskPath)$($t.TaskName) unregister FAILED: $($_.Exception.Message)"
+            Write-CleanupFailure "  task $($t.TaskPath)$($t.TaskName) unregister FAILED: $($_.Exception.Message)"
         }
     }
 }
@@ -198,11 +299,7 @@ function Set-RegistryValuePatternToZeroForAllUsers {
     # SubscribedContent-NNNNNNEnabled ID Microsoft pushes through CUs -- one
     # call enumerates whatever currently exists and zeros each match.
     param([string]$RelativeKeyPath, [string]$NamePattern, [string]$Type)
-    $sids = @(Get-ChildItem 'HKU:\' -ErrorAction SilentlyContinue |
-              Where-Object { $_.PSChildName -match '^S-1-5-21-\d+-\d+-\d+-\d+$' } |
-              Select-Object -ExpandProperty PSChildName)
-    if (Test-Path -LiteralPath 'HKU:\tiny11_default') { $sids += 'tiny11_default' }
-    foreach ($sid in $sids) {
+    foreach ($sid in @(Get-UserHiveName)) {
         $userKey = "HKU:\$sid\$RelativeKeyPath"
         if (-not (Test-Path -LiteralPath $userKey)) {
             Write-CleanupLog "  $userKey absent (pattern-zero no-op for sid=$sid)"
