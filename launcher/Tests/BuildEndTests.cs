@@ -79,6 +79,7 @@ public sealed class BuildEndTests : IDisposable
         while (!condition())
         {
             Assert.True(waited.Elapsed < TimeSpan.FromMinutes(2), "it never came");
+            // timing: allow -- only the pace of this poll: the loop ends as soon as the condition holds.
             await Task.Delay(10);
         }
     }
