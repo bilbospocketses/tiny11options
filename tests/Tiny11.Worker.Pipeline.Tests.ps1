@@ -200,6 +200,21 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         @(Get-ChildItem -LiteralPath (Join-Path $script:scratch 'isos')) | Should -BeNullOrEmpty
         Join-Path $script:scratch 'new' | Should -Not -Exist
     }
+    It 'builds from a source whose answer file is read-only, and replaces it: <Place>' -ForEach @(@{ Place = 'in the image' }, @{ Place = 'at the root, as on every ISO of this app' }) {
+        $script:readOnly = if ($Place -eq 'in the image') { Join-Path $script:mount 'Windows/System32/Sysprep/autounattend.xml' } else { Join-Path $script:tiny 'autounattend.xml' }
+        Mock -ModuleName Tiny11.Worker Mount-WindowsImage {
+            if ($script:sim.mounted) { throw 'already mounted' }
+            $script:sim.mounted = Split-Path -Leaf ($ImagePath -replace '\\', '/')
+            if ($script:sim.mounted -ne 'install.wim') { return }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:readOnly) | Out-Null
+            [System.IO.File]::WriteAllText($script:readOnly, '<the answers of the source/>')
+            (Get-Item -LiteralPath $script:readOnly).IsReadOnly = $true
+        }
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11ApplyActions { $script:sim.answerInImage = [System.IO.File]::ReadAllText((Join-Path $script:mount 'Windows/System32/Sysprep/autounattend.xml')) }
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.answer, $script:sim.answerInImage | ForEach-Object { $_.Trim([char]0xFEFF).Trim() | Should -Be '<x/>' }
+    }
     It 'refuses an output path inside a folder it is going to delete' {
         Invoke-Sim -With @{ OutputPath = (Join-Path $script:tiny 'my.iso') }
         $script:sim.error | Should -Match 'my\.iso.*a folder the build deletes'

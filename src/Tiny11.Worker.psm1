@@ -133,7 +133,8 @@ function Invoke-Tiny11BuildPipeline {
             $sysprepDir = Join-Path $scratchImg 'Windows\System32\Sysprep'
             Assert-Tiny11InsideImage -ImageRoot $scratchImg -Path (Join-Path $sysprepDir 'autounattend.xml') -IncludeTarget
             New-Item -ItemType Directory -Force -Path $sysprepDir | Out-Null
-            Set-Content -LiteralPath (Join-Path $sysprepDir 'autounattend.xml') -Value $renderedAutounattend -Encoding UTF8
+            # -Force, here and at the root of the ISO: a source can have an answer file, and it is read-only then.
+            Set-Content -LiteralPath (Join-Path $sysprepDir 'autounattend.xml') -Value $renderedAutounattend -Encoding UTF8 -Force
 
             # The apps first, before any hive of the image is loaded, see Invoke-Tiny11AppRemoval.
             Invoke-Tiny11AppRemoval -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $scratchImg -ProgressCallback $ProgressCallback -PercentFrom 20 -PercentTo 55
@@ -232,7 +233,7 @@ function Invoke-Tiny11BuildPipeline {
         Assert-Tiny11WimIntegrity -ImagePath $bootWim -Index 2
 
         & $progress @{ phase='autounattend-iso'; step='Writing autounattend.xml to ISO root'; percent=92 }
-        Set-Content -LiteralPath "$tinyDir\autounattend.xml" -Value $renderedAutounattend -Encoding UTF8
+        Set-Content -LiteralPath "$tinyDir\autounattend.xml" -Value $renderedAutounattend -Encoding UTF8 -Force
 
         & $progress @{ phase='iso'; step='Building ISO'; percent=96 }
         # Resolved again, which checks the file again: it ran no step yet, and any program of
