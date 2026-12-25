@@ -192,6 +192,32 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real links, roboco
             New-Item -ItemType Directory -Path $mount | Out-Null
             $mount
         }
+        function Get-RightsText {
+            param([string]$Path, [switch]$Link)
+            # The rights of one item as icacls prints them, one text for each entry. -Link: of a link itself.
+            $say = @($Path) + $(if ($Link) { '/L' })
+            $said = @(& (Join-Path $env:SystemRoot 'System32\icacls.exe') @say 2>&1 | ForEach-Object { "$_" })
+            $code = $LASTEXITCODE
+            # The first entry stands on the line of the path, the others below it.
+            $entries = @($said | ForEach-Object { if ($_.StartsWith($Path, [System.StringComparison]::OrdinalIgnoreCase)) { $_.Substring($Path.Length) } else { $_ } } |
+                Where-Object { $_ -match ':(\([A-Z,]+\))+\s*$' } | ForEach-Object { $_.Trim() })
+            if ($code -ne 0 -or -not $entries) { throw "icacls did not show the rights of '$Path' (exit $code): $said" }
+            $entries
+        }
+        function Get-LockReport {
+            param([string]$File)
+            # For the message when the control deletes a locked file: what could have let it.
+            $try = { param($Script) try { "$(& $Script)" } catch { "unknown, $($_.Exception.Message)" } }
+            $drive = (Split-Path -Qualifier $File) + '\'
+            @(
+                "File still there: $([System.IO.File]::Exists($File))."
+                "Its rights: $(& $try { (Get-RightsText -Path $File) -join ', ' })."
+                "Rights of its folder: $(& $try { (Get-RightsText -Path (Split-Path -Parent $File)) -join ', ' })."
+                "$drive is $(& $try { [System.IO.DriveInfo]::new($drive).DriveFormat }), $(& $try { [System.IO.FileSystemAclExtensions]::GetAccessControl([System.IO.DirectoryInfo]::new($drive), 'Owner, Access').GetSecurityDescriptorSddlForm('Owner, Access') })."
+                # A child process gets the privileges as they are in this process now. One that was on for a moment only does not show.
+                "Privileges: $(& $try { @(& (Join-Path $env:SystemRoot 'System32\whoami.exe') '/priv' '/fo' 'csv' '/nh') -match 'SeRestore|SeBackup|SeTakeOwnership' -join ' ' })."
+            ) -join ' '
+        }
         function New-LockedTree {
             param([string]$At, [int]$FileLength, [string]$LinkTo)
             # Puts a folder at $At with a read-only file whose whole path has $FileLength characters, in
@@ -210,16 +236,50 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real links, roboco
             if ($LinkTo) { New-Item -ItemType Junction -Path (Join-Path $stage 'link') -Target $LinkTo | Out-Null }
 
             $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+            $system, $admins = foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') { [System.Security.Principal.SecurityIdentifier]::new($sid).Translate([System.Security.Principal.NTAccount]).Value }
+            $items = @(Get-ChildItem -LiteralPath $stage -Recurse -Force | Sort-Object { $_.FullName.Length } -Descending) + (Get-Item -LiteralPath $stage -Force)
+            # The top folder, the folders in it, the file and the link. One that is not listed would not be locked.
+            $items.Count | Should -Be ($file.Substring($stage.Length).Split('\').Count + [int][bool]$LinkTo) -Because "all of '$stage' must be locked, and these were found: $($items.FullName -join ', ')"
+
+            # What a new item gets from its folder is not always marked as inherited: that depends on the drive
+            # (actions/runner-images#15256). /inheritance:r leaves entries without the mark, and /grant:r replaces
+            # only those of the two accounts it names, so "Authenticated Users: modify" could stay and let the
+            # control delete the file. /reset takes such entries away, from the top down. The line in the log
+            # tells that this drive was such a case.
+            $extra = @(Get-RightsText -Path $file | Where-Object { $_ -notmatch '\(I\)' -and $_ -notlike "$($system):*" -and $_ -notlike "$($admins):*" })
+            if ($extra) { Write-Host "New-LockedTree: /inheritance:r alone would have left these rights on a file on $(Split-Path -Qualifier $At): $($extra -join ', ')" }
+            for ($i = $items.Count - 1; $i -ge 0; $i--) {
+                $said = @(& $icacls $items[$i].FullName '/reset' '/L' 2>&1)
+                $LASTEXITCODE | Should -Be 0 -Because "$said"
+            }
+
             $said = @(& $icacls $stage '/setowner' '*S-1-5-18' '/T' '/L' '/C' 2>&1)
             $LASTEXITCODE | Should -Be 0 -Because "$said"
+            $ownerSaid = "$said"
             # Each item by itself, the deepest first: icacls does not pass the rights of a folder on to what is in it.
-            $items = @(Get-ChildItem -LiteralPath $stage -Recurse -Force | Sort-Object { $_.FullName.Length } -Descending) + (Get-Item -LiteralPath $stage -Force)
+            $lockSaid = @{}
             foreach ($item in $items) {
                 $said = @(& $icacls $item.FullName '/inheritance:r' '/grant:r' '*S-1-5-18:F' '*S-1-5-32-544:RX' '/L' 2>&1)
                 $LASTEXITCODE | Should -Be 0 -Because "$said"
+                $lockSaid[$item.FullName] = "$said"
             }
-            # The control: without taking it over, it does not go.
-            { Remove-Item -LiteralPath $file -Force -ErrorAction Stop } | Should -Throw
+            # An exit code of 0 is no proof, so every item is read back: these two entries and no other.
+            foreach ($item in $items) {
+                $isLink = [bool]($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)
+                $rights = (Get-RightsText -Path $item.FullName -Link:$isLink | Sort-Object) -join ', '
+                $rights | Should -Be ((@("$($system):(F)", "$($admins):(RX)") | Sort-Object) -join ', ') -Because "'$($item.FullName)' was locked and has '$rights', and icacls said: $($lockSaid[$item.FullName])"
+                # Not for the link: this could read the owner of the folder it leads to.
+                if (-not $isLink) {
+                    [System.IO.FileSystemAclExtensions]::GetAccessControl($item, 'Owner').GetOwner([System.Security.Principal.SecurityIdentifier]).Value |
+                        Should -Be 'S-1-5-18' -Because "SYSTEM was made the owner of '$($item.FullName)', and icacls said: $ownerSaid"
+                }
+            }
+
+            # The control: without taking it over, it does not go, and the reason is the missing right.
+            $refused = $null
+            try { Remove-Item -LiteralPath $file -Force -ErrorAction Stop } catch { $refused = $_ }
+            if (-not $refused) { throw "The control: '$file' was locked, and an ordinary delete of it raised no error. $(Get-LockReport -File $file)" }
+            "$($refused.CategoryInfo.Category)" | Should -Be 'PermissionDenied' -Because "the delete failed with: $refused"
             $file | Should -Exist
 
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $At) | Out-Null
