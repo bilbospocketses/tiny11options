@@ -20,6 +20,9 @@ public sealed class UiPage
     public const string MountDir = @"C:\s\mount";
     public const string SourceDir = @"C:\s\source";
 
+    /// What the launcher adds to the result of a build that left its work folders behind.
+    public static readonly object Leftover = new { mountDir = MountDir, sourceDir = SourceDir };
+
     private const string Origin = "http://app.local/";
     private readonly List<string> _errors = new();
 
@@ -161,7 +164,7 @@ public sealed class UiPage
         await StartBuildAsync();
         await MountedAsync();
         await UnmountedAsync();
-        await SendAsync("build-complete", new { outputPath });
+        await SendAsync("build-complete", new { outputPath, leftover = Leftover });
     }
 }
 

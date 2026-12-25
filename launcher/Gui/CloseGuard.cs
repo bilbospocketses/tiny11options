@@ -57,12 +57,18 @@ internal sealed class CloseGuard
         var canceled = await _build.HandleAsync("cancel-build", null);
         _bridge.SendToJs(canceled!);
         if (_build.IsBuilding) return false;
-        if (_build.LastMount is not { } mount) return true;
+        if (_build.Leftover is not { } left) return true;
 
+        // The script can wait up to 15 seconds for the build lock before it reports anything.
+        _bridge.SendToJs(new Bridge.BridgeMessage
+        {
+            Type = "cleanup-progress",
+            Payload = new JsonObject { ["step"] = "Starting cleanup", ["percent"] = 0 },
+        });
         var started = await _cleanup.HandleAsync("start-cleanup", new JsonObject
         {
-            ["mountDir"] = mount.MountDir,
-            ["sourceDir"] = mount.SourceDir,
+            ["mountDir"] = left.MountDir,
+            ["sourceDir"] = left.SourceDir,
         });
         if (started!.Type == "cleanup-started") return await _cleanup.Running;
         _bridge.SendToJs(started);

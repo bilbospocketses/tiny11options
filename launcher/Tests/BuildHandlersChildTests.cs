@@ -154,17 +154,60 @@ public sealed class BuildHandlersChildTests : IAsyncLifetime
         Assert.Equal("disk full", LastMessage);
     }
 
-    [Fact]
-    public async Task TheWorkFolders_AreKnownForACleanup_UntilTheNextBuild()
+    private (string Mount, string Source) MakeWorkFolders(bool core)
     {
-        await StartBuildAsync();
-        Assert.Null(_build.LastMount);
-        _starter.Child.Stdout("""{"type":"build-progress","payload":{"phase":"mount-state","mountActive":true,"mountDir":"D:\\s\\mount","sourceDir":"D:\\s\\source"}}""");
-        _starter.Child.Stdout("""{"type":"build-progress","payload":{"phase":"mount-state","mountActive":false}}""");
-        Assert.Equal((@"D:\s\mount", @"D:\s\source"), _build.LastMount);
+        var (mount, source) = core ? ("mount", "source") : ("scratchdir", "tiny11");
+        foreach (var name in new[] { mount, source })
+        {
+            Directory.CreateDirectory(Path.Combine(_dir, name));
+            File.WriteAllText(Path.Combine(_dir, name + ".tiny11"), "");
+        }
+        return (Path.Combine(_dir, mount), Path.Combine(_dir, source));
+    }
+
+    private static (string?, string?) LeftoverIn(JsonNode? payload) => (payload?["leftover"]?["mountDir"]?.ToString(), payload?["leftover"]?["sourceDir"]?.ToString());
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACancelDuringTheCopy_NamesTheFoldersThatAreLeft(bool core)
+    {
+        // Nothing has been mounted yet, so the build itself has never mentioned them.
+        await StartBuildAsync(core);
+        Assert.Null(_build.Leftover);
+        var folders = MakeWorkFolders(core);
+        _starter.Child.Stdout("""{"type":"build-progress","payload":{"phase":"copy","step":"Copying","percent":5}}""");
+
+        var reply = await _build.HandleAsync("cancel-build", null);
+        Assert.Equal(folders, LeftoverIn(reply!.Payload));
+        Assert.Equal(folders, _build.Leftover);
+    }
+
+    [Theory]
+    [InlineData("build-error", false)]
+    [InlineData("build-complete", false)]
+    [InlineData(null, true)]
+    public async Task EveryResultOfABuild_SaysWhatIsLeft(string? marker, bool core)
+    {
+        await StartBuildAsync(core);
+        var folders = MakeWorkFolders(core);
+        if (marker is not null) _starter.Child.Stdout($$$"""{"type":"{{{marker}}}","payload":{"message":"x"}}""");
         _starter.Child.Exit(1);
+        Assert.Equal(folders, LeftoverIn(_sent[^1]["payload"]));
+    }
+
+    [Fact]
+    public async Task WithoutAMarkerOrWithoutTheFolder_NothingIsLeft()
+    {
+        // The cleanup script deletes only folders with a marker, and refuses when there is no folder.
         await StartBuildAsync();
-        Assert.Null(_build.LastMount);
+        Directory.CreateDirectory(Path.Combine(_dir, "tiny11"));
+        File.WriteAllText(Path.Combine(_dir, "scratchdir.tiny11"), "");
+        Directory.CreateDirectory(Path.Combine(_dir, "source"));  // Core's, in a Standard build
+        File.WriteAllText(Path.Combine(_dir, "source.tiny11"), "");
+        var reply = await _build.HandleAsync("cancel-build", null);
+        Assert.Null(reply!.Payload!["leftover"]);
+        Assert.Null(_build.Leftover);
     }
 
     [Theory]
@@ -181,7 +224,6 @@ public sealed class BuildHandlersChildTests : IAsyncLifetime
         await StartBuildAsync();
         _starter.Child.Stdout(line);
         Assert.Equal(path, _sent[^1]["payload"]!["mountDir"]!.ToString());
-        Assert.Equal(path, _build.LastMount!.Value.MountDir);
     }
 
     [Fact]
