@@ -44,6 +44,7 @@ internal sealed class FakeChild : IChildProcess
     public Task<ChildExit> Finished => _finished.Task;
 
     public void Exit(int code, string stderr = "") => _finished.SetResult(new ChildExit(code, stderr));
+    public void ExitIfRunning() => _finished.TrySetResult(new ChildExit(-1, ""));
 
     public Task<bool> StopAsync(TimeSpan patience)
     {
