@@ -83,7 +83,7 @@ CI workflow lives at `.github/workflows/release.yml`. Triggers on `v*` tag push.
 Steps:
 
 1. Check that the tag is `v` plus the `<Version>` in the project file (a suffix such as `-smoketest` is allowed), that `app.manifest` agrees, and that the commit is on `main`
-2. Restore + xUnit test + Pester test; a skipped test fails the run
+2. Restore, switch long paths off (`LongPathsEnabled` = 0, as on a user's PC), xUnit test + Pester test; a skipped test fails the run
 3. `dotnet publish` self-contained single-file -> `dist/raw/`
 4. Install `vpk` at the version of the `Velopack` package in the project file
 5. Sign in to Azure (only when the signing secrets exist)
