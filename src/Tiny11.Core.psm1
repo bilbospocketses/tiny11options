@@ -722,6 +722,34 @@ function Invoke-Tiny11CoreNet35Enable {
     }
 }
 
+# The copied source can have an answer file, above all when it is an ISO this app made in Standard
+# mode. When that names an edition by a number other than 1, it cannot fit: a Core ISO has one
+# edition, number 1. Every other answer file stays as it is, a user's own included.
+# $SourceDir is the copy that becomes the ISO, never the source itself.
+function Remove-UnfitAnswerFile {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$SourceDir)
+    $path = Join-Path $SourceDir 'autounattend.xml'
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    try {
+        $xml = New-Object System.Xml.XmlDocument
+        $xml.XmlResolver = $null     # nothing outside the file is read
+        $stream = [System.IO.File]::OpenRead($path)
+        try { $xml.Load($stream) } finally { $stream.Dispose() }
+        $numbers = @(foreach ($m in $xml.SelectNodes("//*[local-name()='InstallFrom']/*[local-name()='MetaData']")) {
+            $key = $m.SelectSingleNode("*[local-name()='Key']"); $value = $m.SelectSingleNode("*[local-name()='Value']")
+            if ($key -and $value -and $key.InnerText.Trim() -eq '/IMAGE/INDEX') { $value.InnerText.Trim() }
+        })
+    } catch {
+        Write-CoreWarning "The autounattend.xml of the source could not be read ($($_.Exception.GetBaseException().Message.TrimEnd('.'))). It is in the ISO as it was, and Windows Setup may stop at it."
+        return
+    }
+    $other = @($numbers | Where-Object { $_ -match '^\d+$' -and $_ -notmatch '^0*1$' } | Select-Object -Unique)
+    if (-not $other.Count) { return }
+    Remove-Item -LiteralPath $path -Force     # files from an ISO are read-only
+    Write-CoreWarning "The source has an autounattend.xml that asks Windows Setup for edition number $($other -join ' and '). This ISO has only number 1, so the file was left out. The source itself was not changed."
+}
+
 # DISM /Export-Image wrapper. Used during a Core build:
 #   1. install.wim -> install2.wim with /Compress:max (intermediate, standard build)
 #      or /Compress:fast (FastBuild — narrows to single edition without paying LZX cost)
@@ -1803,6 +1831,7 @@ function Invoke-Tiny11CoreBuildPipeline {
         Remove-Item -LiteralPath $installWim -Force
         Rename-Item -LiteralPath $installWim2 -NewName 'install.wim'
     }
+    Remove-UnfitAnswerFile -SourceDir $sourceDir
 
     # Phase 21: boot-wim (upstream lines 491-523)
     # Mount boot.wim index 2, apply bypass-sysreqs subset + CmdLine extra, unmount /commit

@@ -70,6 +70,7 @@ Builds are safer: tiny11options no longer deletes folders of your own, says so w
 - **"Unmount source ISO/DVD when build finishes" works in Core.** It unmounted the ISO whatever the box said.
 - **A second Core build in the same scratch folder starts clean.** It copied the new source over the old one, so an `install.esd` of the previous build could end up in the new ISO.
 - **A Core build removes the apps of the catalog from the ISO, and not only those on its own list.** In 1.0.31 it removed the 32 apps of that list, left in up to 20 others, and still ended as complete. Among the 20 are Paint, Windows Terminal, Camera, Sticky Notes, Dev Home and Cross Device. Most of them went only after the installation, through the post-boot cleanup task, if the ISO had it. They are now gone from the ISO, also when you leave that task out. As in a Standard build, the apps are listed again afterwards.
+- **Core leaves out an `autounattend.xml` that asks for an edition number the new ISO does not have.** A Core ISO holds one edition, as number 1. An ISO this app made in Standard mode has an answer file that can name another number, such as 6 for Pro, and Core took it over. The build now leaves that file out and says so. Any other answer file stays as it is, and the source is not changed.
 
 #### Canceling, failing and cleaning up
 

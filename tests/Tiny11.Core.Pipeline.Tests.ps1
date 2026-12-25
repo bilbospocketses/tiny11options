@@ -433,6 +433,72 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         "$stream" | Should -Be 'something to know'
         Get-Content -LiteralPath $script:logFile -Raw | Should -Match 'WARNING: something to know'
     }
+    Context 'when the source has an answer file at its root' {
+        BeforeAll {
+            function Get-AnswerFile {
+                param([string]$MetaData)
+                $from = if ($MetaData) { "<InstallFrom>$MetaData</InstallFrom>" }
+                # Line ends and spaces as no program would write them again: the file has to stay byte for byte.
+                "<?xml version=`"1.0`" encoding=`"utf-8`"?>`r`n<unattend  xmlns='urn:schemas-microsoft-com:unattend'>`n<settings pass=`"windowsPE`"><component name=`"Microsoft-Windows-Setup`" processorArchitecture=`"amd64`"><ImageInstall><OSImage>$from</OSImage></ImageInstall></component></settings></unattend>`n`n"
+            }
+            function Get-Bytes { param([string]$Path) [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($Path)) }
+            # A PC can have reasons of its own for a warning, such as no place for the short links.
+            function Get-Said { @($script:warnings | ForEach-Object { "$_" } | Where-Object { $_ -match 'autounattend\.xml' }) }
+        }
+        BeforeEach {
+            $script:answer = Join-Path $script:iso 'autounattend.xml'
+            $script:copy = Join-Path $script:source 'autounattend.xml'
+            # What the build copied, before it does anything with it.
+            $script:sim.onMount = { $script:sim.copyIsReadOnly = (Get-Item -LiteralPath $script:copy).IsReadOnly }
+            Mock -ModuleName Tiny11.Core Invoke-Tiny11Oscdimg { $script:sim.inIso = if (Test-Path -LiteralPath $script:copy) { Get-Bytes -Path $script:copy } else { 'no file' } }
+            function Invoke-SimWithAnswer {
+                param([string]$Text, [bool]$Fast)
+                # With a byte order mark, and read-only as every file of an ISO.
+                [System.IO.File]::WriteAllText($script:answer, $Text, [System.Text.UTF8Encoding]::new($true))
+                (Get-Item -LiteralPath $script:answer).IsReadOnly = $true
+                $script:before = Get-Bytes -Path $script:answer
+                Invoke-Sim -With @{ FastBuild = $Fast }
+                $script:sim.error | Should -BeNullOrEmpty
+                $script:sim.copyIsReadOnly | Should -BeTrue
+                # The source itself is never touched.
+                Get-Bytes -Path $script:answer | Should -BeExactly $script:before
+                (Get-Item -LiteralPath $script:answer).IsReadOnly | Should -BeTrue
+            }
+        }
+        AfterEach {
+            if (Test-Path -LiteralPath $script:answer) { (Get-Item -LiteralPath $script:answer).IsReadOnly = $false; Remove-Item -LiteralPath $script:answer }
+        }
+        It 'leaves it out of the ISO, and says why, when it asks for an edition number the ISO does not have (Fast build <Fast>)' -ForEach @(@{ Fast = $true }, @{ Fast = $false }) {
+            Invoke-SimWithAnswer -Fast $Fast -Text (Get-AnswerFile '<MetaData><Key>/IMAGE/INDEX</Key><Value>6</Value></MetaData>')
+            $script:sim.inIso | Should -Be 'no file'
+            $says = 'The source has an autounattend.xml that asks Windows Setup for edition number 6. This ISO has only number 1, so the file was left out. The source itself was not changed.'
+            Get-Said | Should -Be $says
+            Get-Content -LiteralPath $script:logFile -Raw | Should -Match "WARNING: $([regex]::Escape($says))"
+        }
+        It 'keeps it byte for byte, without a word, when it <What> (Fast build <Fast>)' -ForEach @(
+            foreach ($fast in $true, $false) {
+                @{ Fast = $fast; What = 'asks for number 1'; MetaData = '<MetaData><Key>/IMAGE/INDEX</Key><Value> 1 </Value></MetaData>' }
+                @{ Fast = $fast; What = 'names no edition'; MetaData = '' }
+                @{ Fast = $fast; What = 'names the edition by its name'; MetaData = '<MetaData><Key>/IMAGE/NAME</Key><Value>6</Value></MetaData>' }
+            }
+        ) {
+            Invoke-SimWithAnswer -Fast $Fast -Text (Get-AnswerFile $MetaData)
+            $script:sim.inIso | Should -BeExactly $script:before
+            Get-Said | Should -BeNullOrEmpty
+        }
+        It 'keeps it byte for byte, with a warning, when it is not valid XML' {
+            Invoke-SimWithAnswer -Fast $true -Text '<unattend><Key>/IMAGE/INDEX</Key><Value>6</Value>'
+            $script:sim.inIso | Should -BeExactly $script:before
+            @(Get-Said).Count | Should -Be 1
+            Get-Said | Should -BeLike 'The autounattend.xml of the source could not be read (*). It is in the ISO as it was, and Windows Setup may stop at it.'
+        }
+    }
+    It 'says nothing about an answer file when the source has none' {
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+        @($script:warnings | Where-Object { "$_" -match 'autounattend\.xml' }) | Should -BeNullOrEmpty
+        $script:sim.isoFiles | Should -Not -Contain 'autounattend.xml'
+    }
     It 'builds in a scratch folder with [ ] in its name' {
         $script:scratch = Join-Path $script:scratch '[iso] work'
         $script:source = Join-Path $script:scratch 'source'
