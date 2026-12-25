@@ -3,6 +3,129 @@ $script:wrappers = @(
     @{ Name = 'tiny11Coremaker-from-config.ps1'; Path = "$PSScriptRoot/../tiny11Coremaker-from-config.ps1" }
 )
 
+Import-Module "$PSScriptRoot/Tiny11.TestHelpers.psm1" -Force
+Import-Tiny11Module -Name 'Tiny11.Worker'
+Import-Tiny11Module -Name 'Tiny11.Core'
+
+# Runs the real wrapper scripts in this process, with a stand-in for the pipeline they call.
+Describe 'Wrapper <Name> -- behavior' -ForEach @(
+    @{ Name = 'tiny11maker-from-config.ps1';     Pipeline = 'Invoke-Tiny11BuildPipeline' }
+    @{ Name = 'tiny11Coremaker-from-config.ps1'; Pipeline = 'Invoke-Tiny11CoreBuildPipeline' }
+) {
+    BeforeAll {
+        $script:wrapper = (Resolve-Path (Join-Path $PSScriptRoot '..' $Name)).Path
+        $script:isCore = $Pipeline -like '*Core*'
+        $script:config = Join-Path $TestDrive 'config.json'
+        Set-Content -LiteralPath $script:config -Value '{"selections":{}}'
+        function Invoke-Wrapper {
+            param([hashtable]$With = @{})
+            $p = @{ Source = 'C:\w.iso'; OutputIso = 'C:\out.iso'; ImageIndex = 6; ScratchDir = $sim.scratch }
+            if (-not $script:isCore) { $p.ConfigPath = $script:config }
+            foreach ($k in $With.Keys) { $p[$k] = $With[$k] }
+            $console = [Console]::Out
+            $text = [System.IO.StringWriter]::new()
+            try {
+                [Console]::SetOut($text)
+                & $script:wrapper @p | Out-Null
+                $script:exitCode = $LASTEXITCODE
+            } finally { [Console]::SetOut($console) }
+            $script:raw = $text.ToString()
+            $script:markers = @($text.ToString() -split '\r?\n' | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
+        }
+    }
+    BeforeEach {
+        # Read without a scope prefix: inside the called script, $script: is that script's scope.
+        $sim = @{ scratch = Join-Path $TestDrive ([guid]::NewGuid().ToString()); calls = [System.Collections.Generic.List[string]]::new(); fail = $false }
+        Mock Enter-Tiny11BuildLock { $sim.calls.Add('lock'); 'the lock' }
+        Mock Exit-Tiny11BuildLock { $sim.calls.Add('unlock') }
+        Mock Mount-Tiny11Source { [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $true; IsoPath = 'C:\w.iso' } }
+        Mock Dismount-Tiny11Source { $sim.calls.Add('dismount') }
+        Mock Get-Tiny11Editions { [pscustomobject]@{ ImageIndex = 6; ImageName = 'Windows 11 Pro' } }
+        Mock $Pipeline {
+            $sim.calls.Add('pipeline')
+            & $ProgressCallback @{ phase = 'export'; step = 'Exporting'; percent = 85 }
+            Write-Warning 'WebView could not be removed'
+            if ($sim.fail) { throw 'the build failed' }
+        }
+    }
+    It 'turns a warning into a progress marker the launcher shows and logs, and keeps the percentage' {
+        Invoke-Wrapper
+        $script:exitCode | Should -Be 0
+        $marker = $script:markers | Where-Object { $_.type -eq 'build-progress' -and $_.payload.phase -eq 'warning' }
+        $marker.payload.step | Should -Match 'WebView could not be removed'
+        $marker.payload.percent | Should -Be 85
+        $script:markers[-1].type | Should -Be 'build-complete'
+    }
+    It 'reports a failed pipeline, after its warnings' {
+        $sim.fail = $true
+        Invoke-Wrapper
+        $script:exitCode | Should -Be 1
+        $script:markers[-2].payload.phase | Should -Be 'warning'
+        $script:markers[-1].type, $script:markers[-1].payload.message | Should -Be @('build-error', 'the build failed')
+    }
+    It 'writes every marker in plain ASCII, so no code page can damage a path (<What>)' -ForEach @(
+        @{ What = 'accents'; Name1 = "Jos$([char]0xE9)" }
+        @{ What = 'Cyrillic'; Name1 = "$([char]0x418)$([char]0x432)$([char]0x430)$([char]0x43D)" }
+        @{ What = 'outside the first 65536 characters'; Name1 = [char]::ConvertFromUtf32(0x1F600) }
+    ) {
+        $sim.path = "C:\Users\$Name1\a b.iso"
+        Mock $Pipeline { & $ProgressCallback @{ phase = 'mount-state'; step = 'x'; percent = 1; mountActive = $true; mountDir = $sim.path }; Write-Warning $sim.path }
+        Invoke-Wrapper -With @{ OutputIso = $sim.path }
+        $script:raw | Should -Not -Match '[^\x20-\x7E\r\n]'
+        ($script:markers | Where-Object { $_.payload.PSObject.Properties['mountDir'] }).payload.mountDir | Should -BeExactly $sim.path
+        ($script:markers | Where-Object { $_.payload.PSObject.Properties['phase'] -and $_.payload.phase -eq 'warning' }).payload.step | Should -BeExactly "Warning: $($sim.path)"
+        $script:markers[-1].payload.outputPath | Should -BeExactly $sim.path
+    }
+    It 'leaves the ISO as it found it after the edition check (user had mounted it: <Before>)' -ForEach @(@{ Before = $false }, @{ Before = $true }) {
+        $sim.mountedByUs = -not $Before
+        Mock Mount-Tiny11Source { [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $sim.mountedByUs; IsoPath = 'C:\w.iso' } }
+        Invoke-Wrapper
+        ($sim.calls -contains 'dismount') | Should -Be (-not $Before)
+    }
+    It 'refuses an image index the source does not have before the pipeline starts' {
+        Invoke-Wrapper -With @{ ImageIndex = 9 }
+        $script:exitCode | Should -Be 1
+        $script:markers[-1].payload.message | Should -Match 'no edition with index 9.*Windows 11 Pro \(index 6\)'
+        $sim.calls | Should -Not -Contain 'pipeline'
+        $sim.calls | Should -Contain 'dismount'
+    }
+}
+
+Describe 'tiny11Coremaker-from-config.ps1 before it opens its log' {
+    BeforeAll {
+        $script:wrapper = (Resolve-Path (Join-Path $PSScriptRoot '..' 'tiny11Coremaker-from-config.ps1')).Path
+        function Invoke-CoreWrapper {
+            $console = [Console]::Out
+            $text = [System.IO.StringWriter]::new()
+            try { [Console]::SetOut($text); & $script:wrapper -Source 'C:\w.iso' -OutputIso 'C:\out.iso' -ImageIndex 6 -ScratchDir $sim.scratch | Out-Null }
+            finally { [Console]::SetOut($console) }
+            ($text.ToString() -split '\r?\n' | Where-Object { $_ } | Select-Object -Last 1 | ConvertFrom-Json).payload.message
+        }
+    }
+    BeforeEach {
+        $sim = @{ scratch = Join-Path $TestDrive ([guid]::NewGuid().ToString()); calls = [System.Collections.Generic.List[string]]::new() }
+        New-Item -ItemType Directory -Path $sim.scratch | Out-Null
+        Mock Mount-Tiny11Source { $sim.calls.Add('mount') }
+        Mock Invoke-Tiny11CoreBuildPipeline { $sim.calls.Add('pipeline') }
+        Mock Exit-Tiny11BuildLock { $sim.calls.Add('unlock') }
+    }
+    It 'leaves the log of a running build alone' {
+        Mock Enter-Tiny11BuildLock { throw 'Another tiny11options build is already running on this PC.' }
+        $log = Join-Path $sim.scratch 'tiny11-core-build.log'
+        Set-Content -LiteralPath $log -Value 'the running build'
+        Invoke-CoreWrapper | Should -Match 'already running'
+        Get-Content -LiteralPath $log | Should -Be 'the running build'
+        $sim.calls | Should -BeNullOrEmpty
+    }
+    It 'refuses a scratch folder with a foreign source folder, and writes nothing into it' {
+        Mock Enter-Tiny11BuildLock { 'the lock' }
+        New-Item -ItemType File -Force -Path (Join-Path $sim.scratch 'source/repos/Program.cs') -Value 'user data' | Out-Null
+        Invoke-CoreWrapper | Should -Match 'not created by tiny11options'
+        @(Get-ChildItem -LiteralPath $sim.scratch -Force).Name | Should -Be 'source'
+        $sim.calls | Should -Be 'unlock'
+    }
+}
+
 Describe "Wrapper-script payload-splat regression guard" {
     # Regression guard for the C5-smoke wrapper-strip bug fixed in commit `2ecef90`.
     # Both wrapper scripts (`tiny11maker-from-config.ps1` and `tiny11Coremaker-from-

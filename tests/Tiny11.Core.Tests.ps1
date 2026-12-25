@@ -299,22 +299,22 @@ Describe 'External-command wrapper shims' {
         }
     }
 
-    It 'Invoke-CoreTakeown passes args to takeown.exe' {
+    It 'Invoke-CoreTakeown passes args to takeown.exe, with the yes letter of this Windows' {
         InModuleScope 'Tiny11.Core' {
-            Mock Start-CoreProcess { @{ ExitCode = 0 } }
+            Mock Start-CoreProcess { @{ ExitCode = 0 } }; Mock Get-Tiny11TakeownYes { 'J' }
             Invoke-CoreTakeown -Path 'C:\some\dir' -Recurse
             Should -Invoke Start-CoreProcess -Exactly 1 -ParameterFilter {
                 $FileName -eq 'takeown.exe' -and
                 $Arguments -contains '/F' -and
                 $Arguments -contains 'C:\some\dir' -and
-                $Arguments -contains '/R' -and
+                $Arguments -contains '/A' -and $Arguments -contains '/R' -and
                 $Arguments -contains '/D' -and
-                $Arguments -contains 'Y'
+                $Arguments -contains 'J'
             }
         }
     }
 
-    It 'Invoke-CoreIcacls passes args to icacls.exe with grant Administrators:F' {
+    It 'Invoke-CoreIcacls passes args to icacls.exe with a grant to the Administrators group by SID' {
         InModuleScope 'Tiny11.Core' {
             Mock Start-CoreProcess { @{ ExitCode = 0 } }
             Invoke-CoreIcacls -Path 'C:\some\dir' -Recurse
@@ -322,7 +322,7 @@ Describe 'External-command wrapper shims' {
                 $FileName -eq 'icacls.exe' -and
                 $Arguments -contains 'C:\some\dir' -and
                 $Arguments -contains '/grant' -and
-                ($Arguments -join ' ') -match 'Administrators:F' -and
+                $Arguments -contains '*S-1-5-32-544:F' -and
                 $Arguments -contains '/T' -and
                 $Arguments -contains '/C'
             }
@@ -354,8 +354,7 @@ Describe 'Invoke-Tiny11CoreSystemPackageRemoval' {
 
             Invoke-Tiny11CoreSystemPackageRemoval `
                 -ScratchDir 'C:\mount' `
-                -Patterns @('Microsoft-Windows-MediaPlayer-Package~31bf3856ad364e35') `
-                -LanguageCode 'en-US'
+                -Patterns @('Microsoft-Windows-MediaPlayer-Package~31bf3856ad364e35')
 
             # First call enumerates; second call removes the matching one
             $script:dismCalls.Count | Should -BeGreaterOrEqual 2
@@ -375,8 +374,7 @@ Describe 'Invoke-Tiny11CoreSystemPackageRemoval' {
 
             { Invoke-Tiny11CoreSystemPackageRemoval `
                 -ScratchDir 'C:\mount' `
-                -Patterns @('Definitely-Does-Not-Exist-Package~') `
-                -LanguageCode 'en-US' } | Should -Not -Throw
+                -Patterns @('Definitely-Does-Not-Exist-Package~') } | Should -Not -Throw
         }
     }
 
@@ -391,8 +389,7 @@ Describe 'Invoke-Tiny11CoreSystemPackageRemoval' {
 
             { Invoke-Tiny11CoreSystemPackageRemoval `
                 -ScratchDir 'C:\mount' `
-                -Patterns @('foo') `
-                -LanguageCode 'en-US' } | Should -Throw -ExpectedMessage '*Get-Packages*'
+                -Patterns @('foo') } | Should -Throw -ExpectedMessage '*Get-Packages*'
         }
     }
 }
@@ -450,34 +447,43 @@ Describe 'Invoke-Tiny11CoreWinSxsWipe' {
     It 'orchestrates takeown -> copy retained -> delete WinSxS -> rename WinSxS_edit' {
         InModuleScope 'Tiny11.Core' {
             $script:callOrder = @()
+            Mock Remove-Tiny11FolderLink { $script:callOrder += "links:$Path" }
             Mock Invoke-CoreTakeown { $script:callOrder += "takeown:$Path"; @{ ExitCode = 0 } }
             Mock Invoke-CoreIcacls  { $script:callOrder += "icacls:$Path";  @{ ExitCode = 0 } }
             Mock Get-ChildItem {
-                @([pscustomobject]@{ Name = "$Filter-fake"; FullName = "$Path\$Filter-fake" })
+                @([pscustomobject]@{ Name = "$Filter-fake"; FullName = "$LiteralPath/$Filter-fake" })
             }
             Mock New-Item { }
-            Mock Copy-Item { $script:callOrder += "copy:$Path->$Destination" }
-            Mock Remove-Item { $script:callOrder += "remove:$Path" }
-            Mock Rename-Item { $script:callOrder += "rename:$Path->$NewName" }
+            Mock Copy-Item { $script:callOrder += "copy:$LiteralPath->$Destination" }
+            Mock Remove-Item { $script:callOrder += "remove:$LiteralPath" }
+            Mock Rename-Item { $script:callOrder += "rename:$LiteralPath->$NewName" }
 
-            Invoke-Tiny11CoreWinSxsWipe -ScratchDir 'C:\mount' -Architecture 'amd64'
+            Invoke-Tiny11CoreWinSxsWipe -ScratchDir '/mount' -Architecture 'amd64'
 
-            # Sanity: takeown happens before any copies
-            $script:callOrder[0] | Should -Match '^takeown:'
-            # Find the deletion of WinSxS itself (not WinSxS_edit)
-            ($script:callOrder -join '|') | Should -Match 'remove:.*\\WinSxS'
-            ($script:callOrder -join '|') | Should -Match 'rename:.*WinSxS_edit'
+            # Links go before the first recursive step, and takeown happens before any copies
+            $script:callOrder[0] | Should -Match '^links:.*[\\/]WinSxS$'
+            $script:callOrder[1] | Should -Match '^takeown:'
+            # The original may go only after the last copy out of it, and the new folder takes
+            # its name only after that.
+            $calls = [string[]]$script:callOrder
+            $lastCopy = [array]::FindLastIndex($calls, [Predicate[string]]{ param($c) $c -like 'copy:*' })
+            $remove   = [array]::FindIndex($calls, [Predicate[string]]{ param($c) $c -match '^remove:.*[\\/]WinSxS$' })
+            $rename   = [array]::FindIndex($calls, [Predicate[string]]{ param($c) $c -match '^rename:.*[\\/]WinSxS_edit->WinSxS$' })
+            $lastCopy | Should -BeGreaterThan 0
+            $remove   | Should -BeGreaterThan $lastCopy
+            $rename   | Should -BeGreaterThan $remove
         }
     }
 
     It 'throws when zero keep-list patterns match (architecture mismatch)' {
         InModuleScope 'Tiny11.Core' {
+            Mock Remove-Tiny11FolderLink { }
             Mock Invoke-CoreTakeown { @{ ExitCode = 0 } }
             Mock Invoke-CoreIcacls  { @{ ExitCode = 0 } }
             Mock New-Item { }
             Mock Get-ChildItem { @() }   # nothing matches anywhere
 
-            { Invoke-Tiny11CoreWinSxsWipe -ScratchDir 'C:\mount' -Architecture 'amd64' } |
+            { Invoke-Tiny11CoreWinSxsWipe -ScratchDir '/mount' -Architecture 'amd64' } |
                 Should -Throw -ExpectedMessage '*WinSxS*amd64*'
         }
     }
@@ -485,22 +491,23 @@ Describe 'Invoke-Tiny11CoreWinSxsWipe' {
     It 'uses arm64 keep-list when -Architecture arm64' {
         InModuleScope 'Tiny11.Core' {
             $script:filterCalls = @()
+            Mock Remove-Tiny11FolderLink { }
             Mock Invoke-CoreTakeown { @{ ExitCode = 0 } }
             Mock Invoke-CoreIcacls  { @{ ExitCode = 0 } }
             Mock New-Item { }
             Mock Get-ChildItem {
                 $script:filterCalls += $Filter
-                @([pscustomobject]@{ Name = "$Filter-fake"; FullName = "$Path\$Filter-fake" })
+                @([pscustomobject]@{ Name = "$Filter-fake"; FullName = "$LiteralPath/$Filter-fake" })
             }
             Mock Copy-Item { }
             Mock Remove-Item { }
             Mock Rename-Item { }
 
-            Invoke-Tiny11CoreWinSxsWipe -ScratchDir 'C:\mount' -Architecture 'arm64'
+            Invoke-Tiny11CoreWinSxsWipe -ScratchDir '/mount' -Architecture 'arm64'
 
             # arm64 list contains specific patterns that amd64 doesn't
             ($script:filterCalls -join '|') | Should -Match 'arm64_microsoft.vc80.crt'
-            ($script:filterCalls -join '|') | Should -Not -Match '^amd64_'
+            $script:filterCalls | Where-Object { $_ -like 'amd64_*' } | Should -BeNullOrEmpty
         }
     }
 }

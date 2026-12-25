@@ -90,7 +90,7 @@ function Get-Tiny11AutounattendTemplate {
     # fetch -- the template ships with the app and any update rides a normal
     # release. (Dependency policy: bundled + embedded only, no runtime fetch;
     # see project_tiny11options_dependency_policy.md.)
-    if (Test-Path $LocalPath) {
+    if (Test-Path -LiteralPath $LocalPath) {
         $localContent = [System.IO.File]::ReadAllText($LocalPath)
         $localContent = $localContent -replace '(\r?\n)+$', ''
         return [pscustomobject]@{ Source='Local'; Content=$localContent }

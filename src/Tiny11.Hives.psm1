@@ -38,8 +38,94 @@ function Get-Tiny11DismExePath {
     Join-Path $env:SystemRoot 'System32\dism.exe'
 }
 
+function Invoke-Tiny11HostTool {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Name, [string[]]$Arguments = @())
+    # Runs an OS tool of the build PC by its absolute System32 path and returns its exit code
+    # and its output lines (stdout and stderr). Callers decide what a non-zero exit means.
+    # Continue: under Stop, Windows PowerShell 5.1 turns the first stderr line of a
+    # redirected native command into an exception, and the exit code would be lost.
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out  = & (Join-Path $env:SystemRoot "System32\$Name") @Arguments 2>&1
+        $exit = $LASTEXITCODE
+    } catch {
+        throw "$Name could not be started: $($_.Exception.Message)"
+    }
+    [pscustomobject]@{ ExitCode = $exit; Output = @($out | ForEach-Object { "$_" }) }
+}
+
+$script:Tiny11TakeownYes = $null
+
+function Get-Tiny11TakeownYes {
+    [CmdletBinding()] param()
+    # `takeown /R` needs an answer for folders it cannot list, and only accepts the letter of
+    # the Windows display language: Y in English, J in German, S in Spanish. choice.exe shows
+    # the same letters in its default prompt, "[Y,N]?".
+    if (-not $script:Tiny11TakeownYes) {
+        $prompt = ''
+        try { $prompt = (Invoke-Tiny11HostTool -Name 'cmd.exe' -Arguments @('/d', '/c', "$env:SystemRoot\System32\choice.exe <nul 2>nul")).Output -join ' ' } catch { $prompt = '' }
+        $script:Tiny11TakeownYes = if ($prompt -match '\[(\w),') { $Matches[1] } else { 'Y' }
+    }
+    $script:Tiny11TakeownYes
+}
+
+function Enter-Tiny11BuildLock {
+    [CmdletBinding()]
+    param(
+        [string]$Name = 'Global\tiny11options-build',
+        [int]$WaitSeconds = 0
+    )
+    # One build at a time on this PC, whatever the user, the pipeline or the scratch folder:
+    # the hive names (HKLM\zSOFTWARE ...) are machine-wide, so a second build would unload
+    # the hives of the first. Returns the lock for Exit-Tiny11BuildLock. Windows releases it
+    # by itself when the process that holds it ends.
+    $mutex = $null
+    $owned = $false
+    try {
+        $mutex = New-Object System.Threading.Mutex($false, $Name)
+        $owned = $mutex.WaitOne([TimeSpan]::FromSeconds($WaitSeconds))
+    }
+    catch [System.Threading.AbandonedMutexException] { $owned = $true }     # its owner died; it is ours now
+    catch [System.UnauthorizedAccessException]       { $owned = $false }    # another account holds it
+    if (-not $owned) {
+        if ($mutex) { $mutex.Dispose() }
+        throw 'Another tiny11options build is already running on this PC. Wait until it has finished, or cancel it, and then try again.'
+    }
+    $mutex
+}
+
+function Exit-Tiny11BuildLock {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowNull()]$Lock)
+    # Runs in finally blocks, so it never throws. A lock that is not released here is released
+    # by Windows when the process ends.
+    if (-not $Lock) { return }
+    try { $Lock.ReleaseMutex() } catch { Write-Warning "The build lock could not be released: $($_.Exception.Message)" }
+    $Lock.Dispose()
+}
+
+function Test-Tiny11LegacyQuoting {
+    [CmdletBinding()] param()
+    # Does this PowerShell pass a double quote inside a native argument on without escaping it?
+    # Windows PowerShell 5.1 and pwsh before 7.3 do; later versions escape it themselves,
+    # unless they are set to the old behavior.
+    if ($PSVersionTable.PSVersion -lt [version]'7.3') { return $true }
+    (Get-Variable -Name PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue) -eq 'Legacy'
+}
+
+function ConvertTo-Tiny11RegData {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyString()][AllowNull()]$Value)
+    # A value for `reg add /d` that arrives as it is. Without the escape, 5.1 would store
+    # {"pinnedList": [{}]} as {pinnedList: [{}]}; with it, pwsh 7.3+ would store \" for ".
+    $text = [string]$Value
+    if (Test-Tiny11LegacyQuoting) { $text -replace '"', '\"' } else { $text }
+}
+
 function Invoke-RegCommand {
     param([Parameter(ValueFromRemainingArguments)][string[]]$RegArgs)
+    $ErrorActionPreference = 'Continue'   # see Invoke-Tiny11HostTool
     $captured = (& (Get-Tiny11RegExePath) @RegArgs) 2>&1
     if ($LASTEXITCODE -ne 0) { throw "reg.exe failed (exit $LASTEXITCODE): $($RegArgs -join ' ')`n$captured" }
 }
@@ -51,6 +137,7 @@ function Invoke-Tiny11RegExe {
     # A child process closes its handles on exit, so -- unlike the .NET registry provider --
     # it never leaves an in-process hive handle that would lock Dismount-WindowsImage -Save.
     # Returning a structured result keeps callers off the ambient $LASTEXITCODE.
+    $ErrorActionPreference = 'Continue'   # see Invoke-Tiny11HostTool
     $out = & (Get-Tiny11RegExePath) @RegArgs 2>$null
     [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = @($out) }
 }
@@ -109,7 +196,10 @@ function Mount-Tiny11AllHives {
 
 function Dismount-Tiny11AllHives {
     [CmdletBinding()] param()
+    # Only what is loaded: a build can stop between two loads, and `reg unload` of a hive
+    # that is not there is an error.
     foreach ($h in $HiveMap.Keys) {
+        if (-not (Test-Tiny11HiveLoaded -Hive $h)) { continue }
         try { Dismount-Tiny11Hive -Hive $h } catch { Write-Warning "Failed to unload hive ${h}: $_" }
     }
 }
@@ -130,4 +220,4 @@ function Clear-Tiny11StaleHives {
     }
 }
 
-Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives
+Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives

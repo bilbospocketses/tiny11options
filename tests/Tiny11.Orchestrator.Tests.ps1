@@ -1,3 +1,46 @@
+# Real child processes: both scripts must end here before they ask for administrator rights,
+# start another process or touch a file, so the tests are safe on any machine.
+Describe 'Scripts that only point to the right program' {
+    BeforeAll {
+        $script:repo = Split-Path -Parent $PSScriptRoot
+        function Invoke-Child {
+            param([string]$Script, [string[]]$Arguments = @())
+            $out = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File (Join-Path $script:repo $Script) @Arguments 2>&1
+            [pscustomobject]@{ ExitCode = $LASTEXITCODE; Text = ($out -join "`n") }
+        }
+    }
+    It 'tiny11maker.ps1 without <Missing> names the app, shows a build with options and fails' -ForEach @(
+        @{ Missing = '-Source';   Arguments = @() }
+        @{ Missing = '-Source';   Arguments = @('-NonInteractive', '-Edition', 'Windows 11 Pro') }
+        @{ Missing = '-Edition';  Arguments = @('-Source', 'C:\w.iso', '-Config', 'p.json') }
+    ) {
+        $r = Invoke-Child -Script 'tiny11maker.ps1' -Arguments $Arguments
+        $r.ExitCode | Should -Be 1
+        $r.Text | Should -Match 'tiny11options\.exe'
+        $r.Text | Should -Match "Missing: .*$Missing"
+        $r.Text | Should -Match 'tiny11maker\.ps1 -Source .* -Edition .* -OutputPath '
+        $r.Text | Should -Not -Match 'Restarting'
+    }
+    It 'tiny11maker.ps1 has no window left' {
+        $source = Get-Content -LiteralPath (Join-Path $script:repo 'tiny11maker.ps1') -Raw
+        $source | Should -Not -Match 'PresentationFramework|System\.Windows\.Forms|Tiny11\.WebView2|Tiny11\.Bridge|Show-Tiny11Wizard'
+    }
+    It 'tiny11Coremaker.ps1 says that it does not work, names both replacements and fails' {
+        $r = Invoke-Child -Script 'tiny11Coremaker.ps1'
+        $r.ExitCode | Should -Be 1
+        $r.Text | Should -Match 'does not work'
+        $r.Text | Should -Match 'tiny11options\.exe'
+        $r.Text | Should -Match 'tiny11Coremaker-from-config\.ps1'
+    }
+    It 'tiny11Coremaker.ps1 stops before its first other statement' {
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:repo 'tiny11Coremaker.ps1'), [ref]$null, [ref]$null)
+        $statements = @($ast.EndBlock.Statements)
+        $exit = [array]::FindIndex([object[]]$statements, [Predicate[object]]{ param($s) $s -is [System.Management.Automation.Language.ExitStatementAst] })
+        $exit | Should -BeGreaterThan 0
+        $statements[0..($exit - 1)] | ForEach-Object { $_.Extent.Text | Should -Match '^Write-(Host|Output) ' }
+    }
+}
+
 Describe "Build-RelaunchArgs" {
     It "forwards bound parameters with proper quoting" {
         . "$PSScriptRoot/../tiny11maker.ps1" -Internal
@@ -26,6 +69,33 @@ Describe "Build-RelaunchArgs" {
         # Embedded " is doubled (PS convention for embedded " in "..." strings)
         $args | Should -Match '"C:\\path\\with""quote\.iso"'
     }
+    It "doubles a trailing backslash, so it cannot escape the closing quote" {
+        . "$PSScriptRoot/../tiny11maker.ps1" -Internal
+        $line = Build-RelaunchArgs -Bound ([ordered]@{ Source = 'E:\'; ScratchDir = 'D:\my scratch\\' }) -ScriptPath 'x.ps1'
+        $line | Should -BeLike '*-Source "E:\\" -ScratchDir "D:\my scratch\\\\"'
+    }
+    It "passes the execution policy on to the elevated process" {
+        . "$PSScriptRoot/../tiny11maker.ps1" -Internal
+        Build-RelaunchArgs -Bound @{} -ScriptPath 'x.ps1' | Should -BeLike '-NoProfile -ExecutionPolicy Bypass -File "x.ps1"*'
+    }
+}
+
+Describe "Resolve-BoundPath" {
+    BeforeAll { . "$PSScriptRoot/../tiny11maker.ps1" -Internal }
+    It "makes the path parameters absolute against the current folder and leaves the rest alone" {
+        Push-Location $TestDrive
+        try {
+            $r = Resolve-BoundPath -Bound ([ordered]@{ Source = 'Win11.iso'; Config = 'p.json'; ScratchDir = 'work'; OutputPath = 'out.iso'; Edition = 'Windows 11 Pro'; FastBuild = [switch]$true })
+        } finally { Pop-Location }
+        foreach ($k in 'Source', 'Config', 'ScratchDir', 'OutputPath') { [System.IO.Path]::IsPathRooted($r[$k]) | Should -BeTrue -Because $k }
+        $r.Source  | Should -Be (Join-Path $TestDrive 'Win11.iso')
+        $r.Edition | Should -Be 'Windows 11 Pro'
+        $r.FastBuild.IsPresent | Should -BeTrue
+        @($r.Keys) | Should -Be @('Source', 'Config', 'ScratchDir', 'OutputPath', 'Edition', 'FastBuild')
+    }
+    It "leaves the drive letter form <Drive> alone" -ForEach @(@{ Drive = 'E' }, @{ Drive = 'e:' }, @{ Drive = 'E:\' }) {
+        (Resolve-BoundPath -Bound @{ Source = $Drive }).Source | Should -BeExactly $Drive
+    }
 }
 
 Describe "Invoke-SelfElevate (v1.0.8 audit A1)" {
@@ -33,5 +103,13 @@ Describe "Invoke-SelfElevate (v1.0.8 audit A1)" {
     It "throws on -NonInteractive self-elevation attempt" {
         $bound = @{ NonInteractive = $true; Source = 'C:\fake.iso' }
         { Invoke-SelfElevate -Bound $bound } | Should -Throw "*requires a pre-elevated session*"
+    }
+    It "starts Windows PowerShell by its full path, with absolute paths" {
+        # Throwing here keeps the function from reaching its `exit`, which would end this run.
+        Mock Start-Process { throw "$FilePath|$ArgumentList" }
+        $e = { Invoke-SelfElevate -Bound @{ Source = (Join-Path $TestDrive 'w.iso') } } | Should -Throw -PassThru
+        $file, $line = "$($e.Exception.Message)" -split '\|', 2
+        $file | Should -BeLike '*System32?WindowsPowerShell?v1.0?powershell.exe'
+        $line | Should -BeLike "*-Source `"$(Join-Path $TestDrive 'w.iso')`"*"
     }
 }
