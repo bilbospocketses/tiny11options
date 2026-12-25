@@ -27,6 +27,8 @@ Describe 'Folder links: nothing recursive runs before the walk is complete' {
         $script:calls = [System.Collections.Generic.List[string]]::new()
         $script:unlistable = @()        # folders that cannot be listed until someone owns them
         $script:neverListable = @()
+        # These tests compare paths; tests/Tiny11.LongPaths.Tests.ps1 is about the short ones.
+        foreach ($m in 'Tiny11.Actions.Filesystem', 'Tiny11.Core', 'Tiny11.Wim') { Mock -ModuleName $m Use-Tiny11ShortPath { & $Script $Path } }
         Mock -ModuleName Tiny11.Actions.Filesystem Get-Tiny11TakeownYes { 'Y' }
         Mock -ModuleName Tiny11.Actions.Filesystem Invoke-Tiny11HostTool {
             $line = "$Name $($Arguments -join ' ')"

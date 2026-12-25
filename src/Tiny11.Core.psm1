@@ -550,7 +550,7 @@ function Invoke-CoreTakeown {
     $argList = @('/F', $Path, '/A')
     if ($Recurse) { $argList += @('/R', '/SKIPSL', '/D', (Get-Tiny11TakeownYes)) }
     $result = Start-CoreProcess -FileName 'takeown.exe' -Arguments $argList
-    if ($result.ExitCode -ne 0) { Write-CoreWarning "takeown on '$Path' failed (exit $($result.ExitCode)): $($result.Output -split "`n" | Select-Object -Last 1)" }
+    if ($result.ExitCode -ne 0) { Write-CoreWarning "takeown on '$(Get-Tiny11RealPath -Text $Path)' failed (exit $($result.ExitCode)): $($result.Output -split "`n" | Select-Object -Last 1)" }
     $result
 }
 
@@ -571,7 +571,7 @@ function Invoke-CoreIcacls {
     $argList = @($Path, '/grant', '*S-1-5-32-544:F')
     if ($Recurse) { $argList += @('/T', '/L', '/C') }
     $result = Start-CoreProcess -FileName 'icacls.exe' -Arguments $argList
-    if ($result.ExitCode -ne 0) { Write-CoreWarning "icacls on '$Path' failed (exit $($result.ExitCode)): $($result.Output -split "`n" | Select-Object -Last 1)" }
+    if ($result.ExitCode -ne 0) { Write-CoreWarning "icacls on '$(Get-Tiny11RealPath -Text $Path)' failed (exit $($result.ExitCode)): $($result.Output -split "`n" | Select-Object -Last 1)" }
     $result
 }
 
@@ -586,16 +586,19 @@ function Remove-CoreImageItem {
         [Parameter(Mandatory)][bool]$Recurse,
         [Parameter(Mandatory)][bool]$TakeOwnership
     )
-    if ($Recurse) {
-        Remove-Tiny11FolderLink -Path $Path     # throws when a link could be left, and that ends the build
-        if (-not (Test-Path -LiteralPath $Path)) { return }     # it was a link itself
+    $delete = {
+        param($Item)
+        if ($Recurse) {
+            Remove-Tiny11FolderLink -Path $Item     # throws when a link could be left, and that ends the build
+            if (-not (Test-Path -LiteralPath $Item)) { return }     # it was a link itself
+        }
+        if ($TakeOwnership) {
+            Invoke-CoreTakeown -Path $Item -Recurse:$Recurse | Out-Null
+            Invoke-CoreIcacls  -Path $Item -Recurse:$Recurse | Out-Null
+        }
+        Remove-Item -LiteralPath $Item -Recurse:$Recurse -Force -ErrorAction SilentlyContinue
     }
-    if ($TakeOwnership) {
-        Invoke-CoreTakeown -Path $Path -Recurse:$Recurse | Out-Null
-        Invoke-CoreIcacls  -Path $Path -Recurse:$Recurse | Out-Null
-    }
-    if ($Recurse) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue }
-    else          { Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue }
+    if ($Recurse) { Use-Tiny11ShortPath -Path $Path -Script $delete } else { & $delete $Path }
     if (Test-Path -LiteralPath $Path) { Write-CoreWarning "'$Name' could not be removed from the image." }
 }
 
@@ -1228,14 +1231,25 @@ function Invoke-Tiny11CoreWinSxsWipe {
         [Parameter(Mandatory)][string]$ScratchDir,
         [Parameter(Mandatory)][ValidateSet('amd64', 'arm64')][string]$Architecture
     )
+    # By a short path: WinSxS is the deepest folder that a build walks.
+    Use-Tiny11ShortPath -Path (Join-Path $ScratchDir 'Windows') -Script { param($Windows) Invoke-WinSxsWipeStep -WindowsDir $Windows -Architecture $Architecture }
+}
+
+function Invoke-WinSxsWipeStep {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$WindowsDir,
+        [Parameter(Mandatory)][ValidateSet('amd64', 'arm64')][string]$Architecture
+    )
 
     # A module does not see its caller's preference, so it is set here: a WinSxS that was
     # only half deleted must never be committed.
     $ErrorActionPreference = 'Stop'
 
-    $winSxs = Join-Path $ScratchDir 'Windows\WinSxS'
-    $winSxsEdit = Join-Path $ScratchDir 'Windows\WinSxS_edit'
+    $winSxs = Join-Path $WindowsDir 'WinSxS'
+    $winSxsEdit = Join-Path $WindowsDir 'WinSxS_edit'
     $keepList = Get-Tiny11CoreWinSxsKeepList -Architecture $Architecture
+    Write-CoreLog "WinSxS wipe: '$WindowsDir' is '$(Get-Tiny11RealPath -Text $WindowsDir)'"
 
     # Throws when a link could be left, and then nothing below runs.
     Remove-Tiny11FolderLink -Path $winSxs

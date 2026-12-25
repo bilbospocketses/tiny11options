@@ -55,6 +55,69 @@ function Invoke-Tiny11HostTool {
     [pscustomobject]@{ ExitCode = $exit; Output = @($out | ForEach-Object { "$_" }) }
 }
 
+# ---------- Short paths ----------
+# Windows PowerShell 5.1, takeown and icacls refuse paths of 260 characters and more, unless the
+# PC has long paths switched on. A Windows image alone has paths of over 250, and WinSxS under
+# the default scratch folder reaches about 300. So a step that walks or deletes a deep folder
+# of the image calls it by a drive letter (subst) while it runs.
+$script:ShortDrives = @{}     # 'Z:\' -> the folder it stands for, with a backslash at the end
+
+function Use-Tiny11ShortPath {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][scriptblock]$Script)
+    # Runs $Script with one argument: a short path of the file or folder $Path, "Z:\<its name>".
+    # It gets $Path itself when there is no drive letter to be had; short scratch paths work then.
+    $parent = Split-Path -Parent $Path
+    $drive = $null
+    if ($parent -and (Test-Path -LiteralPath $parent -PathType Container)) {
+        $taken = @([System.IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1) }) + @((Get-PSDrive -PSProvider FileSystem).Name)
+        $free = @([char[]](90..71) | Where-Object { "$_" -notin $taken } | Select-Object -First 3)     # Z down to G
+        foreach ($letter in $free) {
+            try { $made = Invoke-Tiny11HostTool -Name 'subst.exe' -Arguments @("${letter}:", $parent) } catch { break }
+            if ($made.ExitCode -ne 0) { continue }
+            if (Test-Path -LiteralPath "${letter}:\") { $drive = "${letter}:\"; break }
+            $null = Invoke-Tiny11HostTool -Name 'subst.exe' -Arguments @("${letter}:", '/D')
+        }
+    }
+    if (-not $drive) { return (& $Script $Path) }
+
+    $script:ShortDrives[$drive] = $parent.TrimEnd('\') + '\'
+    try { & $Script ($drive + (Split-Path -Leaf $Path)) }
+    catch {
+        if (-not $_.Exception.Message.Contains($drive)) { throw }
+        throw (Get-Tiny11RealPath -Text $_.Exception.Message)
+    }
+    finally {
+        $script:ShortDrives.Remove($drive)
+        $removed = Invoke-Tiny11HostTool -Name 'subst.exe' -Arguments @($drive.TrimEnd('\'), '/D')
+        if ($removed.ExitCode -ne 0) { Write-Warning "The drive letter $drive stands for '$parent' until you sign out: $($removed.Output | Select-Object -Last 1)" }
+    }
+}
+
+function Get-Tiny11RealPath {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
+    # Puts the real folder back where a short path of Use-Tiny11ShortPath stands in a message.
+    foreach ($drive in @($script:ShortDrives.Keys)) { $Text = $Text.Replace($drive, $script:ShortDrives[$drive]) }
+    $Text
+}
+
+function Remove-Tiny11ShortPath {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Under)
+    # Removes the drive letters that a killed build left for folders inside the work folder
+    # $Under. Without this they stay until the user signs out, which does no harm.
+    try { $list = Invoke-Tiny11HostTool -Name 'subst.exe' } catch { return }
+    $folder = $Under.TrimEnd('\')
+    foreach ($line in $list.Output) {
+        if ($line -notmatch '^([A-Z]:)\\: => (.+)$') { continue }
+        $drive, $target = $Matches[1], $Matches[2].TrimEnd('\')
+        if ($target -eq $folder -or $target.StartsWith("$folder\", [StringComparison]::OrdinalIgnoreCase)) {
+            $null = Invoke-Tiny11HostTool -Name 'subst.exe' -Arguments @($drive, '/D')
+        }
+    }
+}
+
 $script:Tiny11TakeownYes = $null
 
 function Get-Tiny11TakeownYes {
@@ -230,4 +293,4 @@ function Clear-Tiny11StaleHives {
     }
 }
 
-Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, ConvertTo-Tiny11MarkerJson, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives
+Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Use-Tiny11ShortPath, Get-Tiny11RealPath, Remove-Tiny11ShortPath, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, ConvertTo-Tiny11MarkerJson, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives
