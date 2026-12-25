@@ -100,7 +100,7 @@ public class CloseGuardTests
     public async Task AFailedCleanup_KeepsTheWindowOpen_WithTheReason()
     {
         await StartBuildAsync(mounted: true);
-        _guard.MayClose();
+        Assert.False(_guard.MayClose());
         await UntilAsync(() => _starter.Children.Count == 2);
         _starter.Child.Stdout("""{"type":"cleanup-error","payload":{"message":"REBOOT REQUIRED"}}""");
         _starter.Child.Exit(1);
@@ -115,7 +115,7 @@ public class CloseGuardTests
     {
         await StartBuildAsync(mounted: true);
         _starter.Child.CanBeStopped = false;
-        _guard.MayClose();
+        Assert.False(_guard.MayClose());
         await UntilAsync(() => SentTypes.Contains("handler-error"));
         Assert.True(_build.IsBuilding);
         Assert.Single(_starter.Children);

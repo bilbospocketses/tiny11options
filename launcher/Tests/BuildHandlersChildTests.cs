@@ -128,7 +128,9 @@ public sealed class BuildHandlersChildTests : IDisposable
     {
         await StartBuildAsync();
         _starter.Child.CanBeStopped = false;
-        var reply = await _build.HandleAsync("cancel-build", null);
+        var cancel = _build.HandleAsync("cancel-build", null);
+        Assert.True(cancel.IsCompleted, "It must not wait for a build that will not end.");
+        var reply = await cancel;
         Assert.Equal("handler-error", reply!.Type);
         Assert.Equal("cancel-build", reply.Payload!["requestType"]!.ToString());
         Assert.True(_build.IsBuilding);
