@@ -16,7 +16,38 @@ public class HeadlessPathsTests
 
     private static string In(params string[] parts) => Path.Combine(parts.Prepend(Caller).ToArray());
 
-    private static string[] Resolve(params string[] args) => HeadlessPaths.Resolve(args, Caller, DefaultScratch);
+    // Every run ends up with -NonInteractive; when the caller did not give it, it comes last.
+    // The tests below are about the paths, so it is checked here and taken off.
+    private static string[] Resolve(params string[] args)
+    {
+        var result = HeadlessPaths.Resolve(args, Caller, DefaultScratch, DefaultOutput).Args;
+        if (args.Contains("-NonInteractive")) return result;
+        Assert.Equal("-NonInteractive", result[^1]);
+        return result[..^1];
+    }
+
+    [Theory]
+    [InlineData("-NonInteractive")]
+    [InlineData("-noninteractive")]
+    [InlineData("-Non")]
+    [InlineData("-NonInteractive:$true")]
+    public void NonInteractive_IsNotAddedTwice(string given)
+    {
+        var result = HeadlessPaths.Resolve(new[] { given }, Caller, DefaultScratch, DefaultOutput).Args;
+        Assert.Single(result, a => a.StartsWith("-non", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void WhatCancelNeeds_ComesBackToo()
+    {
+        var r = HeadlessPaths.Resolve(new[] { "-Source", "w.iso", "-ScratchDir", "work" }, Caller, DefaultScratch, DefaultOutput);
+        Assert.Equal(In("work"), r.ScratchDir);
+        Assert.Equal(In("w.iso"), r.Source);
+
+        var none = HeadlessPaths.Resolve(Array.Empty<string>(), Caller, DefaultScratch, DefaultOutput);
+        Assert.Equal(DefaultScratch, none.ScratchDir);
+        Assert.Null(none.Source);
+    }
 
     [Fact]
     public void MissingScratchAndOutput_GetTheDefaultsOfTheUi()
@@ -44,10 +75,10 @@ public class HeadlessPathsTests
     }
 
     [Fact]
-    public void ScratchGiven_OutputGoesNextToIt_AsInTheUi()
+    public void ScratchGiven_OutputStillGoesToTheDefaultPlace()
     {
         var result = Resolve("-ScratchDir", Path.Combine("builds", "work"));
-        Assert.Equal(new[] { "-ScratchDir", In("builds", "work"), "-OutputPath", In("builds", "tiny11.iso") }, result);
+        Assert.Equal(new[] { "-ScratchDir", In("builds", "work"), "-OutputPath", DefaultOutput }, result);
     }
 
     [Theory]

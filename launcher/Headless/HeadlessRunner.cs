@@ -1,10 +1,9 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
-using System.Threading.Tasks;
+using System.Threading;
 using Tiny11Options.Launcher.Gui;
 using Tiny11Options.Launcher.Subprocess;
 using Tiny11Options.Launcher.Interop;
@@ -13,11 +12,14 @@ namespace Tiny11Options.Launcher.Headless;
 
 internal static class HeadlessRunner
 {
+    private const string PowerShell = "powershell.exe";
+
     // Resources the headless wrapper needs at runtime alongside tiny11maker.ps1.
     // catalog/** entries are added dynamically from the assembly manifest.
     private static readonly string[] StaticResources = new[]
     {
         "tiny11maker.ps1",
+        "tiny11-cancel-cleanup.ps1",
         "autounattend.template.xml",
         "src/Tiny11.Iso.psm1",
         "src/Tiny11.Worker.psm1",
@@ -37,6 +39,15 @@ internal static class HeadlessRunner
     public static int Run(string[] args)
     {
         ConsoleAttach.AttachToParent();
+        // Ctrl+C reaches only this process: the build has a hidden console of its own. Without
+        // this it would go on by itself, with administrator rights and nobody watching.
+        using var cancel = new CancellationTokenSource();
+        ConsoleCancelEventHandler onCancel = (_, e) =>
+        {
+            e.Cancel = true;    // this process stays, to end the build and clean up
+            cancel.Cancel();
+        };
+        Console.CancelKeyPress += onCancel;
         try
         {
             // A13 (v1.0.3): pull --log <path> and --append out of the arg array
@@ -64,8 +75,10 @@ internal static class HeadlessRunner
 
             var ps1Path = Path.Combine(tempDir, "tiny11maker.ps1");
             // The script runs in, and next to, tempDir, which is deleted below. See HeadlessPaths.
-            var scriptArgs = HeadlessPaths.Resolve(parsed.Remaining, Environment.CurrentDirectory, AutoScratchPath.Generate());
-            var argLine = BuildPwshArgLine(ps1Path, scriptArgs);
+            var defaultScratch = AutoScratchPath.Generate();
+            var defaultOutput = Path.Combine(Path.GetDirectoryName(defaultScratch)!, "tiny11.iso");
+            var build = HeadlessPaths.Resolve(parsed.Remaining, Environment.CurrentDirectory, defaultScratch, defaultOutput);
+            var argLine = BuildPwshArgLine(ps1Path, build.Args);
 
             // A13: open the log writer BEFORE Process.Start so we can fail-fast
             // with exit 13 if the path is unwritable, rather than starting a
@@ -96,44 +109,13 @@ internal static class HeadlessRunner
                 }
             }
 
-            var psi = new ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                Arguments = argLine,
-                UseShellExecute = false,
-                // When logging is on, capture child output so we can tee to both
-                // the console (best-effort -- AttachConsole may not have wired
-                // Console.Out to a real handle in the piped case) and the log
-                // file (authoritative record). When logging is off, retain the
-                // pre-A13 inherited-handle path so attached-terminal users still
-                // see live output without our line-by-line read loop in between.
-                RedirectStandardOutput = logWriter != null,
-                RedirectStandardError = logWriter != null,
-                CreateNoWindow = true,
-                WorkingDirectory = tempDir,
-            };
-
             try
             {
-                using var proc = Process.Start(psi)
-                    ?? throw new InvalidOperationException("Process.Start returned null");
-
-                if (logWriter != null)
-                {
-                    var logLock = new object();
-                    var stdoutTask = TeeStreamToLog(proc.StandardOutput, Console.Out, logWriter, logLock);
-                    var stderrTask = TeeStreamToLog(proc.StandardError, Console.Error, logWriter, logLock);
-                    proc.WaitForExit();
-                    // Drain the readers AFTER WaitForExit so any output buffered
-                    // in the pipes at exit time still lands in the log.
-                    Task.WaitAll(stdoutTask, stderrTask);
-                    logWriter.WriteLine($"==== tiny11options headless build finished (exit {proc.ExitCode}) {DateTime.Now:yyyy-MM-dd HH:mm:ss} ====");
-                }
-                else
-                {
-                    proc.WaitForExit();
-                }
-                return proc.ExitCode;
+                var exitCode = HeadlessBuild.RunChild(PowerShell, argLine, tempDir, Console.Out, Console.Error, logWriter, cancel.Token);
+                if (exitCode == HeadlessBuild.CanceledExitCode && cancel.IsCancellationRequested)
+                    HeadlessBuild.CleanUpAfterCancel(PowerShell, tempDir, build, Console.Out, Console.Error, logWriter);
+                logWriter?.WriteLine($"==== tiny11options headless build finished (exit {exitCode}) {DateTime.Now:yyyy-MM-dd HH:mm:ss} ====");
+                return exitCode;
             }
             catch (System.ComponentModel.Win32Exception)
             {
@@ -150,6 +132,7 @@ internal static class HeadlessRunner
         }
         finally
         {
+            Console.CancelKeyPress -= onCancel;
             ConsoleAttach.Detach();
         }
     }
@@ -165,31 +148,6 @@ internal static class HeadlessRunner
             sb.Append(ArgQuoting.QuoteIfNeeded(a));
         }
         return sb.ToString();
-    }
-
-    // A13: stream a redirected child output handle line-by-line, teeing each
-    // line to both the (possibly null-routed) attached console and the build
-    // log file. The lock keeps stdout and stderr readers from interleaving
-    // partial lines in the file; the inner try/catch keeps a transient write
-    // failure on one stream from killing the whole reader.
-    private static Task TeeStreamToLog(StreamReader source, TextWriter console, StreamWriter logFile, object logLock)
-    {
-        return Task.Run(async () =>
-        {
-            try
-            {
-                string? line;
-                while ((line = await source.ReadLineAsync()) != null)
-                {
-                    try { console.WriteLine(line); } catch { /* attached console may not have a real handle */ }
-                    lock (logLock)
-                    {
-                        try { logFile.WriteLine(line); } catch { /* log writer racing disposal */ }
-                    }
-                }
-            }
-            catch { /* read loop must not crash the launcher */ }
-        });
     }
 
     private static string ResolveExtractionDir()
@@ -220,7 +178,7 @@ internal static class HeadlessRunner
         catch { /* non-fatal: %TEMP% reaped at reboot */ }
     }
 
-    private static IEnumerable<string> AllResources()
+    internal static IEnumerable<string> AllResources()
     {
         foreach (var r in StaticResources) yield return r;
 

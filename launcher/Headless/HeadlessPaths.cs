@@ -6,12 +6,17 @@ using System.Text.RegularExpressions;
 
 namespace Tiny11Options.Launcher.Headless;
 
+// Args: what tiny11maker.ps1 gets. ScratchDir and Source: what a canceled build leaves to
+// clean up; Source is null when none was given.
+internal sealed record HeadlessScriptArgs(string[] Args, string ScratchDir, string? Source);
+
 // tiny11maker.ps1 runs from a temporary folder that HeadlessRunner deletes when the
-// build ends. Two things would therefore end up in there and be lost, the finished ISO
-// included: a relative path, because the script's working directory is that folder, and
-// the script's own defaults for -ScratchDir and -OutputPath, which are next to the script.
-// So every path argument is made absolute against the caller's directory, and the two
-// defaults are always passed explicitly.
+// build ends. The script's own defaults for -ScratchDir and -OutputPath are next to the
+// script, so the finished ISO would be deleted too. The two defaults are therefore always
+// passed explicitly, and every path is made absolute against the caller's directory.
+//
+// -NonInteractive is added when it is missing: a headless run has no window to fall back
+// to, and is already elevated.
 internal static class HeadlessPaths
 {
     // The value parameters of tiny11maker.ps1 in declaration order, which is also the
@@ -36,10 +41,10 @@ internal static class HeadlessPaths
     // What tiny11maker.ps1 accepts as a drive letter: E, E: or E:\
     private static readonly Regex DriveLetter = new(@"^[a-zA-Z](:\\?)?$", RegexOptions.CultureInvariant);
 
-    public static string[] Resolve(string[] args, string callerDirectory, string defaultScratchDir)
+    public static HeadlessScriptArgs Resolve(string[] args, string callerDirectory, string defaultScratchDir, string defaultOutputPath)
     {
         var result = new List<string>(args);
-        var bound = Bind(args);
+        var bound = Bind(args, out var switches);
 
         foreach (var name in PathParameters)
         {
@@ -51,9 +56,11 @@ internal static class HeadlessPaths
         }
 
         var scratch = Default("ScratchDir", MakeAbsolute(defaultScratchDir, callerDirectory));
-        // The same place the UI fills in: next to the scratch folder, not inside it.
-        Default("OutputPath", Path.Combine(Path.GetDirectoryName(scratch) ?? scratch, "tiny11.iso"));
-        return result.ToArray();
+        Default("OutputPath", MakeAbsolute(defaultOutputPath, callerDirectory));
+        if (!switches.Contains("NonInteractive")) result.Add("-NonInteractive");
+
+        var source = bound.TryGetValue("Source", out var s) ? result[s.Index][s.Offset..] : null;
+        return new HeadlessScriptArgs(result.ToArray(), scratch, string.IsNullOrWhiteSpace(source) ? null : source);
 
         // Returns the value the script will see. An empty value counts as not given,
         // because that is how the script reads it.
@@ -79,8 +86,9 @@ internal static class HeadlessPaths
     // names ignore case and may be abbreviated while they stay unique, "-Name:value" is one
     // argument, and values without a name fill the parameters that are left, in order.
     // An argument PowerShell will reject is left for PowerShell to report.
-    private static Dictionary<string, (int Index, int Offset)> Bind(string[] args)
+    private static Dictionary<string, (int Index, int Offset)> Bind(string[] args, out HashSet<string> switches)
     {
+        switches = new HashSet<string>();
         var bound = new Dictionary<string, (int Index, int Offset)>();
         var unnamed = new List<int>();
 
@@ -94,7 +102,11 @@ internal static class HeadlessPaths
 
             var colon = args[i].IndexOf(':');
             var name = FullName(colon < 0 ? args[i][1..] : args[i][1..colon]);
-            if (name is not null && (SwitchParameters.Contains(name) || CommonSwitches.Contains(name))) continue;
+            if (name is not null && (SwitchParameters.Contains(name) || CommonSwitches.Contains(name)))
+            {
+                switches.Add(name);
+                continue;
+            }
 
             (int, int) at;
             if (colon >= 0 && colon + 1 < args[i].Length) at = (i, colon + 1);
