@@ -536,7 +536,7 @@ function renderStep3SummaryCards() {
     const customCard = el('div', { class: 'step3-card' },
         el('div', { class: 'step3-card-header' },
             el('h4', null, 'Customizations'),
-            editLink('Edit in Step 2', 'customize', '#search')
+            state.coreMode ? null : editLink('Edit in Step 2', 'customize', '#search')  // Core has no Step 2
         ),
         state.coreMode
             ? el('div', { class: 'step3-row' }, el('span', { class: 'lbl' }, 'Note'), el('span', { class: 'val' }, "Customizations don't apply to Core builds — Core builds a fixed minimal image."))

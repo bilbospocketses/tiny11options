@@ -43,7 +43,7 @@ public class WindowHandlers : IBridgeHandler
             Process.Start(new ProcessStartInfo
             {
                 FileName = SystemTools.Explorer,
-                Arguments = $"\"{dir}\"",
+                Arguments = ExplorerArguments(dir),
                 UseShellExecute = false,
             });
         }
@@ -54,6 +54,10 @@ public class WindowHandlers : IBridgeHandler
 
         return Task.FromResult<BridgeMessage?>(null);
     }
+
+    // Quoted, because explorer takes a comma for the end of the path. Only the root of a drive ends in a backslash; that
+    // would turn the closing quote into a part of the path, and the root alone needs no quotes.
+    internal static string ExplorerArguments(string dir) => dir.EndsWith('\\') ? dir : $"\"{dir}\"";
 
     private static BridgeMessage Error(string msg)
         => BridgeMessage.HandlerError("open-folder", msg);

@@ -60,4 +60,17 @@ public class BuildFlowUiTests : UiTest
         await Expect(ui.SourceError).ToHaveTextAsync(html);
         Assert.Equal(0, await ui.Page.Locator("img").CountAsync());
     });
+
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    public Task TheLinkToStep2_IsThereOnlyWhenThereIsAStep2(bool core, int links) => RunAsync(async ui =>
+    {
+        await ui.LoadIsoAsync();
+        if (core) await ui.Page.Locator("#core-mode").CheckAsync();
+        await ui.Crumb("build").ClickAsync();
+        await Expect(ui.BuildIso).ToBeVisibleAsync();
+        await Expect(ui.Button("Edit in Step 1")).ToHaveCountAsync(2);
+        await Expect(ui.Button("Edit in Step 2")).ToHaveCountAsync(links);
+    });
 }

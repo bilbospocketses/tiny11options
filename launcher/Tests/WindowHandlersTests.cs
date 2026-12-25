@@ -16,4 +16,12 @@ public class WindowHandlersTests
         Assert.Equal("handler-error", reply!.Type);
         Assert.Equal("open-folder", reply.Payload!["requestType"]!.ToString());
     }
+
+    [Theory]
+    [InlineData(@"D:\", @"D:\")]
+    [InlineData(@"D:\my isos", "\"D:\\my isos\"")]
+    [InlineData(@"D:\a,b", "\"D:\\a,b\"")]
+    [InlineData(@"\\nas\share", "\"\\\\nas\\share\"")]
+    public void OnlyTheRootOfADrive_GoesToExplorerWithoutQuotes(string folder, string arguments)
+        => Assert.Equal(arguments, WindowHandlers.ExplorerArguments(folder));
 }

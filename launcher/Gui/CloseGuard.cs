@@ -29,8 +29,9 @@ internal sealed class CloseGuard
     public bool MayClose()
     {
         if (_ending) return false;
-        if (!_build.IsBuilding) return true;
-        if (_askToCancel())
+        // After a cancel the source ISO is unmounted in the background, and that would end with the window.
+        if (!_build.IsBuilding && _build.PendingDismount.IsCompleted) return true;
+        if (!_build.IsBuilding || _askToCancel())
         {
             _ending = true;
             _ = EndBuildAndCloseAsync();
@@ -43,7 +44,11 @@ internal sealed class CloseGuard
         // Out of the Closing event first: a window cannot be closed from inside it.
         await Task.Yield();
         var done = false;
-        try { done = await EndBuildAsync(); }
+        try
+        {
+            done = await EndBuildAsync();
+            if (done) await _build.PendingDismount;
+        }
         catch (Exception ex) { _bridge.SendToJs(Bridge.BridgeMessage.HandlerError("cancel-build", ex.Message)); }
         finally { _ending = false; }
         if (done) _close();
@@ -65,11 +70,17 @@ internal sealed class CloseGuard
             Type = "cleanup-progress",
             Payload = new JsonObject { ["step"] = "Starting cleanup", ["percent"] = 0 },
         });
-        var started = await _cleanup.HandleAsync("start-cleanup", new JsonObject
+        Bridge.BridgeMessage? started;
+        try
         {
-            ["mountDir"] = left.MountDir,
-            ["sourceDir"] = left.SourceDir,
-        });
+            started = await _cleanup.HandleAsync("start-cleanup", new JsonObject
+            {
+                ["mountDir"] = left.MountDir,
+                ["sourceDir"] = left.SourceDir,
+            });
+        }
+        // Under the cleanup's name, or the page would stay on "Starting cleanup".
+        catch (Exception ex) { started = Bridge.BridgeMessage.HandlerError("start-cleanup", ex.Message); }
         if (started!.Type == "cleanup-started") return await _cleanup.Running;
         _bridge.SendToJs(started);
         return false;

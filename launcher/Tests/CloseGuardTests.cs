@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using Tiny11Options.Launcher.Gui;
@@ -120,6 +121,61 @@ public sealed class CloseGuardTests : IDisposable
         await UntilAsync(_guard.MayClose);
         Assert.False(_closed.Task.IsCompleted);
         Assert.Equal("cleanup-error", SentTypes[^1]);
+    }
+
+    [Fact]
+    public async Task ACleanupThatCannotBeStarted_IsReportedAsAFailedCleanup()
+    {
+        await StartBuildAsync(leftovers: true);
+        _starter.Child.OnStop = () => _starter.Fails = true;
+        Assert.False(_guard.MayClose());
+        await UntilAsync(() => SentTypes.Contains("handler-error"));
+
+        // The page shows a failed cleanup, with a button to try again, only under this name.
+        lock (_sent) Assert.Equal(("start-cleanup", "no powershell"), (_sent[^1]["payload"]!["requestType"]!.ToString(), _sent[^1]["payload"]!["message"]!.ToString()));
+        Assert.Equal(new[] { "build-error", "cleanup-progress", "handler-error" }, SentTypes);
+        await UntilAsync(_guard.MayClose);
+        Assert.False(_closed.Task.IsCompleted);
+    }
+
+    // The unmount runs in Windows PowerShell, so the test puts its own in the place of the running one.
+    private TaskCompletionSource Unmounting()
+    {
+        var unmount = new TaskCompletionSource();
+        typeof(BuildHandlers).GetField("_pendingDismount", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(_build, unmount.Task);
+        return unmount;
+    }
+
+    [Fact]
+    public async Task TheWindowCloses_OnlyAfterTheSourceIsUnmounted()
+    {
+        await StartBuildAsync(leftovers: true);
+        Assert.False(_guard.MayClose());
+        await UntilAsync(() => _starter.Children.Count == 2);
+        var unmount = Unmounting();
+        _starter.Child.Stdout("""{"type":"cleanup-complete","payload":{"message":"done"}}""");
+        _starter.Child.Exit(0);
+
+        // timing: allow -- an absence window: running out of it is the passing path, and only a window closed too early is a failure.
+        await Task.WhenAny(_closed.Task, Task.Delay(500));
+        Assert.False(_closed.Task.IsCompleted);
+        unmount.SetResult();
+        await _closed.Task;
+    }
+
+    [Fact]
+    public async Task AfterACancel_TheWindowAlsoWaitsForTheUnmount_Unasked()
+    {
+        await StartBuildAsync(leftovers: false);
+        await _build.HandleAsync("cancel-build", null);
+        var unmount = Unmounting();
+
+        Assert.False(_guard.MayClose());
+        Assert.False(_closed.Task.IsCompleted);
+        unmount.SetResult();
+        await _closed.Task;
+        Assert.True(_guard.MayClose());
+        Assert.Equal(0, _asked);
     }
 
     [Fact]

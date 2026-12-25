@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Text;
-using System.Threading;
 using Tiny11Options.Launcher.Extraction;
 using Tiny11Options.Launcher.Gui;
 using Tiny11Options.Launcher.Subprocess;
@@ -14,13 +13,12 @@ internal static class HeadlessRunner
     public static int Run(string[] args)
     {
         ConsoleAttach.AttachToParent();
-        // Ctrl+C reaches only this process: the build has a hidden console of its own. Without
-        // this it would go on by itself, with administrator rights and nobody watching.
-        using var cancel = new CancellationTokenSource();
+        // Ctrl+C reaches only this process: the build has a hidden console of its own.
+        using var ctrlC = new CtrlC();
         ConsoleCancelEventHandler onCancel = (_, e) =>
         {
             e.Cancel = true;    // this process stays, to end the build and clean up
-            cancel.Cancel();
+            ctrlC.Press();
         };
         Console.CancelKeyPress += onCancel;
         try
@@ -57,7 +55,7 @@ internal static class HeadlessRunner
             // multi-minute build that has nowhere to log to. Path is resolved
             // against Environment.CurrentDirectory before WorkingDirectory swap
             // (Path.GetFullPath uses CurrentDirectory implicitly).
-            StreamWriter? logWriter = null;
+            TextWriter? logWriter = null;
             if (parsed.LogPath != null)
             {
                 string resolvedLogPath;
@@ -69,40 +67,74 @@ internal static class HeadlessRunner
                         Directory.CreateDirectory(dir);
                     var mode = parsed.Append ? FileMode.Append : FileMode.Create;
                     var stream = new FileStream(resolvedLogPath, mode, FileAccess.Write, FileShare.Read);
-                    logWriter = new StreamWriter(stream) { AutoFlush = true };
+                    // After a second Ctrl+C the last line is written while others can still come in.
+                    logWriter = TextWriter.Synchronized(new StreamWriter(stream) { AutoFlush = true });
                     logWriter.WriteLine($"==== tiny11options headless build started {DateTime.Now:yyyy-MM-dd HH:mm:ss} ====");
                 }
                 catch (Exception ex)
                 {
                     Console.Error.WriteLine($"[tiny11options] Failed to open log file '{parsed.LogPath}': {ex.Message}");
-                    logWriter?.Dispose();
+                    CloseLog(logWriter);
                     return 13;
                 }
             }
 
-            try
-            {
-                var exitCode = HeadlessBuild.RunChild(SystemTools.PowerShell, argLine, scripts, Console.Out, Console.Error, logWriter, cancel.Token);
-                if (exitCode == HeadlessBuild.CanceledExitCode && cancel.IsCancellationRequested)
-                    HeadlessBuild.CleanUpAfterCancel(SystemTools.PowerShell, scripts, build, Console.Out, Console.Error, logWriter);
-                logWriter?.WriteLine($"==== tiny11options headless build finished (exit {exitCode}) {DateTime.Now:yyyy-MM-dd HH:mm:ss} ====");
-                return exitCode;
-            }
-            catch (System.ComponentModel.Win32Exception ex)
-            {
-                Console.Error.WriteLine($"[tiny11options] Windows PowerShell could not be started ({SystemTools.PowerShell}): {ex.Message}");
-                return 11;
-            }
-            finally
-            {
-                logWriter?.Dispose();
-            }
+            return Build(SystemTools.PowerShell, argLine, scripts, build, Console.Out, Console.Error, logWriter, ctrlC);
+        }
+        catch (Exception ex)
+        {
+            return Unexpected(ex, Console.Error, null);
         }
         finally
         {
             Console.CancelKeyPress -= onCancel;
             ConsoleAttach.Detach();
         }
+    }
+
+    /// Runs the build, and after a cancel the cleanup. Closes the log.
+    internal static int Build(string powerShell, string argLine, string scripts, HeadlessScriptArgs build,
+        TextWriter output, TextWriter error, TextWriter? log, CtrlC ctrlC, IChildStarter? starter = null)
+    {
+        string? lastLine = null;
+        try
+        {
+            var exitCode = HeadlessBuild.RunChild(powerShell, argLine, scripts, output, error, log, ctrlC.Cancel, ctrlC.Leave, starter);
+            if (exitCode == HeadlessBuild.CanceledExitCode && ctrlC.Cancel.IsCancellationRequested)
+                HeadlessBuild.CleanUpAfterCancel(powerShell, scripts, build, output, error, log, ctrlC.Leave, starter);
+            lastLine = $"==== tiny11options headless build finished (exit {exitCode}) {DateTime.Now:yyyy-MM-dd HH:mm:ss} ====";
+            return exitCode;
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            error.WriteLine($"[tiny11options] Windows PowerShell could not be started ({powerShell}): {ex.Message}");
+            return 11;
+        }
+        catch (Exception ex)
+        {
+            return Unexpected(ex, error, log);
+        }
+        finally
+        {
+            CloseLog(log, lastLine);
+        }
+    }
+
+    // For what no other exit code stands for. Without a console, or with a full log drive, the
+    // exit code is all that is left, so nothing here may cost it.
+    private static int Unexpected(Exception ex, TextWriter error, TextWriter? log)
+    {
+        try { error.WriteLine($"[tiny11options] Unexpected error: {ex.Message}"); } catch { /* no usable console */ }
+        try { log?.WriteLine($"[tiny11options] Unexpected error: {ex}"); } catch { /* disk full */ }
+        return 1;
+    }
+
+    // On a full drive the last line fails, and closing the log fails once more, because that
+    // tries to write what is left. Neither may cost the exit code.
+    private static void CloseLog(TextWriter? log, string? lastLine = null)
+    {
+        try { if (lastLine is not null) log?.WriteLine(lastLine); } catch { /* it is only the log */ }
+        try { log?.Dispose(); } catch { /* it is only the log */ }
     }
 
     /// The arguments for the script, with the same default places as the wizard.

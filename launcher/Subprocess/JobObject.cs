@@ -8,7 +8,7 @@ namespace Tiny11Options.Launcher.Subprocess;
 
 /// A Windows job: a process and everything it starts, as one unit. Windows ends them all when the job's last handle
 /// closes, so also when the launcher crashes or is killed.
-internal sealed class JobObject : IDisposable
+internal sealed class JobObject : IJob
 {
     private readonly SafeFileHandle _job;
 

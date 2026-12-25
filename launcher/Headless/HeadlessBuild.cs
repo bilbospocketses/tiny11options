@@ -4,7 +4,6 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
-using System.Threading.Tasks;
 using Tiny11Options.Launcher.Subprocess;
 
 namespace Tiny11Options.Launcher.Headless;
@@ -19,106 +18,137 @@ internal static class HeadlessBuild
     private const string SourceFolder = "tiny11";
     private const string MountFolder = "scratchdir";
 
-    // Returns the child's exit code, or CanceledExitCode after a cancel, when the child and
-    // everything it started is gone.
+    private static readonly TimeSpan StopRound = TimeSpan.FromSeconds(5);
+
+    // Returns the child's exit code, or CanceledExitCode after a cancel: when the child and
+    // everything it started is gone, or earlier when the user presses Ctrl+C again (`leave`).
     //
-    // Both streams are always read here: without redirection the child writes to a hidden
-    // console of its own and the user sees nothing, and a stream that nobody reads blocks
-    // the child once the pipe is full.
+    // The build ends with the launcher, also when the terminal is closed. Nobody could follow or
+    // cancel it any more, and the next build would collide with it.
     public static int RunChild(string powerShell, string arguments, string workingDirectory,
         TextWriter output, TextWriter error, TextWriter? log, CancellationToken cancel,
-        Action<ProcessStartInfo>? configure = null)
+        CancellationToken leave = default, IChildStarter? starter = null)
+    {
+        var show = new Lines(output, error, log);
+        var child = Start(starter, powerShell, arguments, workingDirectory, show.Say, show.SayError, endsWithLauncher: true);
+        try
+        {
+            return child.Finished.WaitAsync(cancel).GetAwaiter().GetResult().ExitCode;
+        }
+        catch (OperationCanceledException)
+        {
+            show.Say("Canceling the build, and waiting until everything it started has ended. Press Ctrl+C again to leave at once, without cleaning up.");
+            try
+            {
+                while (!leave.IsCancellationRequested && !child.StopAsync(StopRound).WaitAsync(leave).GetAwaiter().GetResult()) { }
+                child.Finished.WaitAsync(leave).GetAwaiter().GetResult();   // its last lines
+            }
+            catch (OperationCanceledException) { /* CleanUpAfterCancel says what is left */ }
+            return CanceledExitCode;
+        }
+    }
+
+    // The child writes to a hidden console of its own, so what it says has to be read and shown.
+    private static IChildProcess Start(IChildStarter? starter, string powerShell, string arguments, string workingDirectory,
+        Action<string> onOutput, Action<string> onError, bool endsWithLauncher, string? iso = null)
     {
         var psi = new ProcessStartInfo
         {
             FileName = powerShell,
             Arguments = arguments,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
             // tiny11maker.ps1 switches to UTF-8 when it sees the variable.
             StandardOutputEncoding = Encoding.UTF8,
             StandardErrorEncoding = Encoding.UTF8,
-            CreateNoWindow = true,
             WorkingDirectory = workingDirectory,
         };
         psi.Environment["TINY11OPTIONS_UTF8"] = "1";
-        configure?.Invoke(psi);
-
-        using var child = WindowsPowerShell.Start(psi) ?? throw new InvalidOperationException("Process.Start returned null");
-        var writeLock = new object();
-        var readers = Task.WhenAll(
-            CopyLines(child.StandardOutput, output, log, writeLock),
-            CopyLines(child.StandardError, error, log, writeLock));
-
-        try
-        {
-            child.WaitForExitAsync(cancel).GetAwaiter().GetResult();
-        }
-        catch (OperationCanceledException)
-        {
-            // The whole tree: DISM and robocopy go on by themselves when only PowerShell ends.
-            try { child.Kill(entireProcessTree: true); }
-            catch (Exception ex) when (ex is InvalidOperationException or AggregateException or System.ComponentModel.Win32Exception)
-            {
-                // It, or a part of it, was already ending.
-            }
-            child.WaitForExit();
-            return CanceledExitCode;
-        }
-
-        // What is still in the pipes. Bounded, because a program the build left running could
-        // hold them open.
-        readers.Wait(TimeSpan.FromSeconds(10));
-        return child.ExitCode;
+        if (iso is not null) psi.Environment["TINY11_ISO"] = iso;
+        return (starter ?? new ChildStarter()).Start(psi, onOutput, onError, endsWithLauncher);
     }
 
-    private static Task CopyLines(StreamReader source, TextWriter console, TextWriter? log, object writeLock) => Task.Run(async () =>
+    // Lines of the two streams must not mix. A console or a log that cannot be written to must
+    // not stop anything.
+    private sealed class Lines(TextWriter output, TextWriter error, TextWriter? log)
     {
-        try
+        private readonly object _lock = new();
+
+        public void Say(string line) => Write(output, line);
+        public void SayError(string line) => Write(error, line);
+
+        private void Write(TextWriter console, string line)
         {
-            while (await source.ReadLineAsync() is { } line)
+            lock (_lock)
             {
-                // Lines of the two streams must not mix. A console or a log that cannot be
-                // written to must not stop the reading.
-                lock (writeLock)
-                {
-                    try { console.WriteLine(line); } catch { /* no usable console */ }
-                    try { log?.WriteLine(line); } catch { /* disk full, or already closed */ }
-                }
+                try { console.WriteLine(line); } catch { /* no usable console */ }
+                try { log?.WriteLine(line); } catch { /* disk full, or already closed */ }
             }
         }
-        catch { /* the pipe is gone */ }
-    });
+    }
 
     // After a cancel: the same script the UI runs, on what the build left in its scratch
     // folder, and the source ISO, which the build would have dismounted itself.
+    //
+    // Neither has a time limit, because nothing here tells slow from stuck. The way out is Ctrl+C
+    // again (`leave`). What has been started then goes on by itself: a cleanup cut off in the
+    // middle leaves more behind than one that nobody watches.
     public static void CleanUpAfterCancel(string powerShell, string scriptDirectory, HeadlessScriptArgs build,
-        TextWriter output, TextWriter error, TextWriter? log)
+        TextWriter output, TextWriter error, TextWriter? log, CancellationToken leave = default, IChildStarter? starter = null)
     {
-        void Say(string text)
-        {
-            try { output.WriteLine(text); } catch { /* no usable console */ }
-            try { log?.WriteLine(text); } catch { /* log-side never fatal */ }
-        }
+        var show = new Lines(output, error, log);
+        var iso = IsIsoFile(build.Source) ? build.Source : null;
+        var isoLeft = iso is null ? "" : $" The source ISO may still be mounted: '{iso}'.";
+        var foldersLeft = $"Work folders may still be in '{build.ScratchDir}'.";
 
-        Say("Build canceled.");
-        if (CleanupArguments(scriptDirectory, build.ScratchDir) is { } cleanup)
+        if (leave.IsCancellationRequested)
         {
-            Say("Cleaning up. This can take a few minutes; Ctrl+C has no effect until it is done.");
-            // The script writes one JSON object per line, for the UI.
-            using var lines = new CleanupLines(Say);
-            RunChild(powerShell, cleanup, scriptDirectory, lines, error, null, CancellationToken.None);
+            show.Say($"Left at once, without cleaning up. Windows ends what is still running of the build. {foldersLeft}{isoLeft}");
+            return;
         }
-        if (IsIsoFile(build.Source))
+        show.Say("Build canceled.");
+        if (CleanupArguments(scriptDirectory, build.ScratchDir) is { } arguments)
+        {
+            show.Say("Cleaning up. This can take a few minutes. Press Ctrl+C again to leave at once; the cleanup then goes on by itself, without showing anything.");
+            try
+            {
+                // The script writes one JSON object per line, for the UI.
+                var cleanup = Start(starter, powerShell, arguments, scriptDirectory, line => show.Say(DescribeCleanupLine(line)), show.SayError, endsWithLauncher: false);
+                if (WaitFor(cleanup, leave) is not { } exit)
+                {
+                    show.Say($"Left at once. The cleanup of '{build.ScratchDir}' goes on by itself.{isoLeft}");
+                    return;
+                }
+                if (exit.ExitCode != 0)
+                    show.SayError($"[cleanup] ERROR: The cleanup failed (exit code {exit.ExitCode}). {foldersLeft}");
+            }
+            catch (Exception ex) when (IsStartFailure(ex))
+            {
+                show.SayError($"[cleanup] ERROR: The cleanup could not be started: {ex.Message} {foldersLeft}");
+            }
+        }
+        if (iso is null) return;
+        show.Say("Unmounting the source ISO. Press Ctrl+C again to leave at once.");
+        try
         {
             // The path goes in a variable and not into the command, where a quote in it would
             // end the string.
-            RunChild(powerShell,
+            var unmount = Start(starter, powerShell,
                 "-NoProfile -NonInteractive -Command \"Dismount-DiskImage -ImagePath $env:TINY11_ISO -ErrorAction SilentlyContinue | Out-Null\"",
-                scriptDirectory, TextWriter.Null, TextWriter.Null, null, CancellationToken.None,
-                psi => psi.Environment["TINY11_ISO"] = build.Source);
+                scriptDirectory, _ => { }, _ => { }, endsWithLauncher: false, iso);
+            if (WaitFor(unmount, leave) is null) show.Say($"Left at once.{isoLeft}");
         }
+        catch (Exception ex) when (IsStartFailure(ex))
+        {
+            show.SayError($"The unmount could not be started: {ex.Message}{isoLeft}");
+        }
+    }
+
+    private static bool IsStartFailure(Exception ex) => ex is System.ComponentModel.Win32Exception or InvalidOperationException;
+
+    // Null when the user did not wait for the end.
+    private static ChildExit? WaitFor(IChildProcess child, CancellationToken leave)
+    {
+        try { return child.Finished.WaitAsync(leave).GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) { return null; }
     }
 
     // Null when the build was canceled before it created anything.
@@ -149,10 +179,5 @@ internal static class HeadlessBuild
         {
             return "[cleanup] " + line;
         }
-    }
-
-    private sealed class CleanupLines(Action<string> say) : StringWriter
-    {
-        public override void WriteLine(string? value) => say(DescribeCleanupLine(value ?? ""));
     }
 }

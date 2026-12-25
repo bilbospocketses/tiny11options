@@ -33,7 +33,7 @@ A 1200×900 wizard window opens (resizable; size remembered between sessions in 
 
 1. **Source** — two-column layout. **Left card (Source & paths)** carries four required fields marked with a red asterisk: Win11 ISO source, edition, scratch directory, output ISO path. Scratch is prefilled with a new folder under `%LOCALAPPDATA%\tiny11options\scratch`, and output with `tiny11.iso` in `<Documents>\tiny11_outputs`; you can replace both. With a scratch folder of your own, the ISO is suggested beside it. Path fields validate format + parent-exists + writability before letting you advance. A right-aligned "Fields marked with * are required" legend sits in the card header. **Right card (Build options)** carries five toggles: unmount source ISO when finished, fast-build (skip recovery compression), install post-boot cleanup task (default on), log build output (default on; expands an indented "Append to existing log" sub-toggle that preserves prior log entries instead of overwriting), and Core mode (checking it expands a drawer with the Core-mode warning + a ".NET 3.5" sub-option; Core mode skips Step 2 entirely).
 2. **Customize** — browse 10 categories of removable items + tweaks; drill into any category to fine-tune; click anywhere on a row to toggle it; "Check all" / "Uncheck all" button operates on the visible filtered set; Save / Load profile JSON; cross-category search.
-3. **Build** — read-only four-card confirmation: **Paths**, **Build mode**, **Customizations**, and a fourth "Ready to build" CTA card. The first three carry per-card "Edit in Step X" buttons that jump back and focus the relevant field. The fourth card transforms in place when you click Build: progress bar + phase + step + cancel buttons during the build, with an expandable "Show build details" panel; completion + error + cancel surfaces also reuse the fourth card while the first three stay frozen at click-time values. The wizard breadcrumb at the top is clickable for both forward and backward navigation (forward gated by the same required-fields check as the Next button; all navigation is disabled mid-build).
+3. **Build** — read-only four-card confirmation: **Paths**, **Build mode**, **Customizations**, and a fourth "Ready to build" CTA card. The first three carry per-card "Edit in Step X" buttons that jump back and focus the relevant field; on Customizations only for a Standard build, because Core has no Step 2. The fourth card transforms in place when you click Build: progress bar + phase + step + cancel buttons during the build, with an expandable "Show build details" panel; completion + error + cancel surfaces also reuse the fourth card while the first three stay frozen at click-time values. The wizard breadcrumb at the top is clickable for both forward and backward navigation (forward gated by the same required-fields check as the Next button; all navigation is disabled mid-build).
 
 Double-click the Start menu shortcut after running the Velopack `Setup.exe` from [Releases](https://github.com/bilbospocketses/tiny11options/releases), or launch directly from any terminal (`cmd.exe`, `powershell.exe`, or `pwsh.exe` — all work):
 
@@ -167,18 +167,18 @@ $build = Start-Process .\tiny11options.exe -Wait -PassThru -ArgumentList '-NonIn
 $build.ExitCode
 ```
 
-Ctrl+C in that terminal ends the build with everything it started, cleans up its work folders and unmounts the source ISO. The cleanup can take a few minutes.
+Ctrl+C in that terminal cancels the build and cleans up. Closing the terminal ends the build too, but without a cleanup: see [Canceling and cleaning up](#canceling-and-cleaning-up).
 
 | Code | Meaning |
 |---|---|
 | `0` | success |
-| `1` | build failure |
+| `1` | build failure, or an unexpected error; the message says what happened |
 | `2` | host-architecture rejection (non-x64 host — see [Architecture and language support](#architecture-and-language-support)) |
 | `10` | resource-extraction failure |
 | `11` | Windows PowerShell could not be started; the message names its full path and the reason |
 | `12` | invalid `--log` / `--append` argument |
 | `13` | log file could not be opened |
-| `14` | build canceled with Ctrl+C |
+| `14` | build canceled with Ctrl+C, whatever became of the cleanup; the output and the log say what is left |
 
 `tiny11maker.ps1` (direct invocation): `0` for success, `1` for everything else: a failed build, a missing `-Source` or edition, or the pwsh-from-pwsh gate (see the red example above).
 
@@ -282,6 +282,21 @@ A PC can run one build at a time, whichever way it was started: a second one sto
 If you skip the cleanup, the files stay, often several GB. The next build with the same scratch folder clears them, but the app suggests a new scratch folder each time it starts.
 
 **Closing the window during a build** asks first. "Yes" cancels the build, deletes any work folders it left, as above, and closes. If that fails, the window stays open and shows why. If the app itself is ended from outside, Windows ends the build with it, without a cleanup.
+
+**Canceling a headless build.** Ctrl+C ends the build with everything it started, deletes its work folders as above, and unmounts the source ISO. This can take a few minutes, and there is no time limit. A second Ctrl+C leaves at once:
+
+- While the build is being stopped: Windows ends what is left of it. Nothing is cleaned up.
+- During the cleanup: it goes on by itself, without showing anything. The source ISO can stay mounted.
+- During the unmount: the source ISO can stay mounted.
+
+**Closing the terminal of a headless build** ends the build at once, without a cleanup. It can leave the work folders `tiny11` and `scratchdir` (several GB), a Windows image mounted in `scratchdir`, registry hives of that image loaded on your PC, and the source ISO mounted. The next build with the same `-ScratchDir` clears all of this except the ISO. To clean up without another build, run this in an elevated terminal. `<version>` is the newest folder there; without `-ScratchDir`, the scratch folder is the newest `tiny11-<hex>` folder in `%LOCALAPPDATA%\tiny11options-scratch`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "C:\ProgramData\tiny11options\resources\<version>\tiny11-cancel-cleanup.ps1" `
+    -MountDir "<scratch folder>\scratchdir" -SourceDir "<scratch folder>\tiny11"
+```
+
+To unmount the ISO, right-click its drive in File Explorer and choose Eject.
 
 **When the cleanup stops with "REBOOT REQUIRED"**, Windows still holds the image. Restart the PC, then build again with the same scratch folder: the build discards the old image first.
 

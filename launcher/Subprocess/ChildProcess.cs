@@ -26,10 +26,18 @@ public interface IChildStarter
     IChildProcess Start(ProcessStartInfo psi, Action<string> onStdout, Action<string> onStderr, bool endsWithLauncher);
 }
 
+/// What ChildProcess needs of a JobObject.
+internal interface IJob : IDisposable
+{
+    void Add(Process process);
+    void Terminate();
+    bool IsEmpty { get; }
+}
+
 public sealed class ChildStarter : IChildStarter
 {
     public IChildProcess Start(ProcessStartInfo psi, Action<string> onStdout, Action<string> onStderr, bool endsWithLauncher)
-        => new ChildProcess(psi, onStdout, onStderr, endsWithLauncher);
+        => new ChildProcess(psi, onStdout, onStderr, endsWithLauncher ? new JobObject() : null);
 }
 
 internal sealed class ChildProcess : IChildProcess
@@ -38,17 +46,25 @@ internal sealed class ChildProcess : IChildProcess
     private static readonly TimeSpan QuietAfterExit = TimeSpan.FromSeconds(10);
 
     private readonly Process _process;
-    private readonly JobObject? _job;
+    private readonly IJob? _job;
     private long _lines;
 
-    public ChildProcess(ProcessStartInfo psi, Action<string> onStdout, Action<string> onStderr, bool endsWithLauncher)
+    // StopAsync asks the job whether it is empty, also after the process itself has ended. So the job is closed by
+    // whichever of the two comes last: a closed job cannot tell whether what it held is gone.
+    private readonly object _release = new();
+    private bool _stopping;
+    private bool _ended;
+    private bool _jobClosed;
+
+    /// The job, if there is one, belongs to this object from here on.
+    public ChildProcess(ProcessStartInfo psi, Action<string> onStdout, Action<string> onStderr, IJob? job)
     {
         psi.UseShellExecute = false;
         psi.CreateNoWindow = true;
         psi.RedirectStandardOutput = true;
         psi.RedirectStandardError = true;
 
-        _job = endsWithLauncher ? new JobObject() : null;
+        _job = job;
         try
         {
             _process = WindowsPowerShell.Start(psi) ?? throw new InvalidOperationException($"{psi.FileName} could not be started.");
@@ -77,7 +93,7 @@ internal sealed class ChildProcess : IChildProcess
             ReadAsync(_process.StandardOutput, onStdout),
             ReadAsync(_process.StandardError, line =>
             {
-                if (stderr.Length < KeptStderr) stderr.AppendLine(line);
+                lock (stderr) if (stderr.Length < KeptStderr) stderr.AppendLine(line);
                 onStderr(line);
             }));
         Finished = FinishAsync(streams, stderr);
@@ -107,22 +123,49 @@ internal sealed class ChildProcess : IChildProcess
             await Task.WhenAny(streams, Task.Delay(QuietAfterExit));
         } while (!streams.IsCompleted && Interlocked.Read(ref _lines) != seen);
 
-        var result = new ChildExit(_process.ExitCode, streams.IsCompleted ? stderr.ToString() : "");
-        _job?.Dispose();
-        _process.Dispose();
+        // A helper that holds the pipe can still be writing to it.
+        string errors;
+        lock (stderr) errors = stderr.ToString();
+        var result = new ChildExit(_process.ExitCode, errors);
+        lock (_release)
+        {
+            _process.Dispose();
+            _ended = true;
+            if (!_stopping) CloseJob();
+        }
         return result;
+    }
+
+    private void CloseJob()
+    {
+        _job?.Dispose();
+        _jobClosed = true;
+    }
+
+    private bool IsGone()
+    {
+        lock (_release)
+        {
+            if (!_ended && !_process.HasExited) return false;
+            if (!_jobClosed && _job is { IsEmpty: false }) return false;
+            CloseJob();
+            return true;
+        }
     }
 
     public async Task<bool> StopAsync(TimeSpan patience)
     {
-        if (Finished.IsCompleted) return true;
         var deadline = Stopwatch.StartNew();
         try
         {
-            if (_job is null) _process.Kill(entireProcessTree: true);
-            else _job.Terminate();
-
-            while (!_process.HasExited || _job is { IsEmpty: false })
+            lock (_release)
+            {
+                if (_ended && _jobClosed) return true;
+                _stopping = true;
+                if (_job is null) _process.Kill(entireProcessTree: true);
+                else if (!_jobClosed) _job.Terminate();
+            }
+            while (!IsGone())
             {
                 if (deadline.Elapsed > patience) return false;
                 await Task.Delay(50);

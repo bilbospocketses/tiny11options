@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Tiny11Options.Launcher.Extraction;
 using Tiny11Options.Launcher.Headless;
+using Tiny11Options.Launcher.Subprocess;
 using Xunit;
 
 namespace Tiny11Options.Launcher.Tests;
@@ -115,6 +116,158 @@ public class HeadlessBuildTests : IDisposable
 
         Assert.Equal(HeadlessBuild.CanceledExitCode, await run);
         foreach (var p in children) await p.WaitForExitAsync();     // ends only when they are gone
+    }
+
+    [Fact]
+    public async Task Cancel_AlsoEndsAProgramWhoseOwnParentIsGone()
+    {
+        // As when a script starts a tool that starts another one and ends: nothing leads from the
+        // build to that last one any more.
+        var middle = Path.Combine(_dir, "middle.ps1");
+        var id = Path.Combine(_dir, "id.txt");
+        File.WriteAllText(middle,
+            $"$last = Start-Process -PassThru -FilePath '{PowerShell}' -ArgumentList '-NoProfile -Command Start-Sleep 600'\n" +
+            $"Set-Content -LiteralPath '{id}' -Value $last.Id");
+        var script = Script(
+            $"$middle = Start-Process -PassThru -FilePath '{PowerShell}' -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"{middle}\"'\n" +
+            "$middle.WaitForExit()\n" +
+            $"Write-Output \"last $(Get-Content -LiteralPath '{id}')\"\n" +
+            "Start-Sleep 600");
+        using var cancel = new CancellationTokenSource();
+        var output = new LineSignal("last ");
+        var run = Task.Run(() => HeadlessBuild.RunChild(PowerShell, script, _dir, output, new StringWriter(), null, cancel.Token));
+
+        await Task.WhenAny(output.Line, run);
+        Assert.False(run.IsCompleted, "the child ended before it was canceled");
+        using var last = Process.GetProcessById(int.Parse((await output.Line).Split(' ')[1]));
+        try
+        {
+            cancel.Cancel();
+            Assert.Equal(HeadlessBuild.CanceledExitCode, await run);
+            Assert.True(last.WaitForExit(TimeSpan.FromMinutes(2)), "it still runs, and the cleanup would start under it");
+        }
+        finally { last.Kill(); }
+    }
+
+    [Fact]
+    public void AFailedCleanup_IsReported_AndItsErrorsReachTheLog()
+    {
+        var scratch = Path.Combine(_dir, "scratch");
+        Directory.CreateDirectory(Path.Combine(scratch, "scratchdir"));
+        File.WriteAllText(Path.Combine(_dir, "tiny11-cancel-cleanup.ps1"), "[Console]::Error.WriteLine('it broke'); exit 5");
+        var error = new StringWriter();
+        var log = new StringWriter();
+
+        HeadlessBuild.CleanUpAfterCancel(PowerShell, _dir, new HeadlessScriptArgs(Array.Empty<string>(), scratch, "E:"), new StringWriter(), error, log);
+
+        foreach (var text in new[] { error.ToString(), log.ToString() })
+        {
+            Assert.Contains("it broke", text);
+            Assert.Contains("[cleanup] ERROR: The cleanup failed (exit code 5).", text);
+        }
+    }
+
+    // Starts what it is given as ChildProcess does, but leaves the two streams to the test.
+    private sealed class UnreadStarter : IChildStarter, IChildProcess
+    {
+        private readonly TaskCompletionSource<Process> _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<Process> Started => _started.Task;
+        public Task<ChildExit> Finished { get; } = new TaskCompletionSource<ChildExit>().Task;
+        public Task<bool> StopAsync(TimeSpan patience) => throw new InvalidOperationException("Nothing may stop the cleanup.");
+
+        public IChildProcess Start(ProcessStartInfo psi, Action<string> onStdout, Action<string> onStderr, bool endsWithLauncher)
+        {
+            Assert.False(endsWithLauncher);
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
+            _started.SetResult(WindowsPowerShell.Start(psi)!);
+            return this;
+        }
+    }
+
+    // What a script writes to its counter file. Null while the file is not there yet, is being
+    // written, or cannot be read: that says nothing about the script.
+    private static int? ReadCounter(string path)
+    {
+        try
+        {
+            // Shared, so that the script can write at the same moment.
+            using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+            return int.TryParse(reader.ReadToEnd(), out var count) ? count : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    // As long as the counter moves, the script may take as long as it needs.
+    private static void WaitWhileItCounts(Process script, string counter)
+    {
+        var window = TimeSpan.FromMinutes(2);
+        int? seen = null;
+        var unknown = 0;
+        while (!script.WaitForExit(window))
+        {
+            if (ReadCounter(counter) is { } now)
+            {
+                Assert.True(now != seen, $"It hangs: its counter stayed at {now} for {window.TotalMinutes} minutes.");
+                seen = now;
+                unknown = 0;
+            }
+            else
+            {
+                Assert.True(++unknown < 2, $"Its counter could not be read twice in a row, {window.TotalMinutes} minutes apart. The last value was {seen?.ToString() ?? "none"}.");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task ACleanupWhoseLauncherIsGone_FinishesItsWork()
+    {
+        // What a second Ctrl+C, and closing the terminal, leave it with: both of its streams are
+        // closed at the other end, and it goes on writing to them.
+        var scratch = Path.Combine(_dir, "scratch");
+        Directory.CreateDirectory(Path.Combine(scratch, "scratchdir"));
+        var go = Path.Combine(_dir, "go.txt");
+        var last = Path.Combine(_dir, "last.txt");
+        var counter = Path.Combine(_dir, "counter.txt");
+        File.WriteAllText(Path.Combine(_dir, "tiny11-cancel-cleanup.ps1"),
+            "param([string]$MountDir, [string]$SourceDir)\n" +
+            "$ErrorActionPreference = 'Continue'\n" +
+            $"function Count($n) {{ [System.IO.File]::WriteAllText('{counter}', \"$n\") }}\n" +
+            "try {\n" +
+            "    [Console]::WriteLine('started')\n" +
+            $"    while (-not (Test-Path -LiteralPath '{go}')) {{ Start-Sleep -Milliseconds 50 }}\n" +
+            "    foreach ($i in 1..100) { Count $i; [Console]::WriteLine('m' * 5000); [Console]::Error.WriteLine('e' * 5000) }\n" +
+            "    Write-Error 'an error of PowerShell itself'; Count 101\n" +
+            "    Write-Warning 'a warning'; Count 102\n" +
+            "    Write-Output 'plain output'; Count 103\n" +
+            $"    Set-Content -LiteralPath '{last}' -Value 'all done'\n" +
+            $"}} catch {{ Set-Content -LiteralPath '{last}' -Value \"stopped: $_\"; exit 1 }}\n" +
+            "exit 0");
+
+        using var leave = new CancellationTokenSource();
+        var starter = new UnreadStarter();
+        var run = Task.Run(() => HeadlessBuild.CleanUpAfterCancel(PowerShell, _dir, new HeadlessScriptArgs(Array.Empty<string>(), scratch, "E:"),
+            new StringWriter(), new StringWriter(), null, leave.Token, starter));
+        if (await Task.WhenAny(starter.Started, run) == run) await run;
+        using var cleanup = await starter.Started;
+        try
+        {
+            Assert.Equal("started", await cleanup.StandardOutput.ReadLineAsync());
+            leave.Cancel();
+            await run;
+            cleanup.StandardOutput.Dispose();
+            cleanup.StandardError.Dispose();
+            File.WriteAllText(go, "");
+
+            // Also the proof that both streams were closed: it writes far more than a pipe holds, so
+            // with a stream still open, and nobody reading, it would stop counting.
+            WaitWhileItCounts(cleanup, counter);
+            Assert.Equal("all done", File.ReadAllText(last).Trim());
+            Assert.Equal(0, cleanup.ExitCode);
+        }
+        finally { cleanup.Kill(); }
     }
 
     [Fact]

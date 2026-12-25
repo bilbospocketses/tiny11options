@@ -62,6 +62,9 @@ public class BuildHandlers : IBridgeHandler
     // The dismount a cancel started. The next build waits for it, or it would dismount that build's source.
     private Task _pendingDismount = Task.CompletedTask;
 
+    /// The window waits for it too, or it would end with the launcher. It never fails.
+    internal Task PendingDismount => _pendingDismount;
+
     // A13 (v1.0.3): optional per-build log writer. Opened in start-build when
     // the Step 1 "Log build output" checkbox is on (logBuildOutput=true in the
     // payload). Gets every marker, and as it came every other line the build

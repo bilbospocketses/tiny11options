@@ -77,6 +77,27 @@ public sealed class ChildProcessTests : IDisposable
     }
 
     [Fact]
+    public async Task AnErrorText_IsReturned_AlsoWhenAHelperKeepsThePipeOpen()
+    {
+        // Started this way, the helper gets the child's own output streams.
+        var psi = Script(
+            $"$info = New-Object System.Diagnostics.ProcessStartInfo '{SystemTools.PowerShell}', '-NoProfile -Command Start-Sleep 600'\n" +
+            "$info.UseShellExecute = $false\n" +
+            "[Console]::WriteLine([System.Diagnostics.Process]::Start($info).Id)\n" +
+            "[Console]::Error.WriteLine('the disk is full')\nexit 3");
+        var pid = new TaskCompletionSource<int>();
+        var child = new ChildStarter().Start(psi, line => pid.TrySetResult(int.Parse(line)), _ => { }, endsWithLauncher: false);
+        using var helper = Process.GetProcessById(await pid.Task);
+        try
+        {
+            var exit = await child.Finished;
+            Assert.False(helper.HasExited, "the helper has ended, so this shows nothing");
+            Assert.Equal(new ChildExit(3, "the disk is full" + Environment.NewLine), exit);
+        }
+        finally { helper.Kill(); }
+    }
+
+    [Fact]
     public async Task Stop_EndsTheChildAndWhatItStarted()
     {
         var psi = Script($"$p = Start-Process -FilePath '{SystemTools.PowerShell}' -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 3600' -PassThru -NoNewWindow; [Console]::WriteLine($p.Id); Start-Sleep 3600");
@@ -87,6 +108,34 @@ public sealed class ChildProcessTests : IDisposable
         Assert.True(await child.StopAsync(TimeSpan.FromMinutes(5)));
         await grandchild.WaitForExitAsync();
         await child.Finished;
+        Assert.True(await child.StopAsync(TimeSpan.Zero));
+    }
+
+    // Ends the child itself. The test says when the last of what it started is gone.
+    private sealed class SlowJob : IJob
+    {
+        private Process? _process;
+        public bool IsEmpty { get; set; }
+        public bool Closed { get; private set; }
+        public void Add(Process process) => _process = process;
+        public void Terminate() { _process?.Kill(); _process = null; }
+        public void Dispose() => Closed = true;
+    }
+
+    [Fact]
+    public async Task Stop_IsNotDone_WhileSomethingOfAnEndedChildStillRuns()
+    {
+        var job = new SlowJob();
+        var child = new ChildProcess(Script("Start-Sleep 600"), _ => { }, _ => { }, job);
+        Assert.False(await child.StopAsync(TimeSpan.Zero));
+
+        await child.Finished;
+        Assert.False(job.Closed, "a closed job cannot tell any more what is left in it");
+        Assert.False(await child.StopAsync(TimeSpan.Zero));
+
+        job.IsEmpty = true;
+        Assert.True(await child.StopAsync(TimeSpan.Zero));
+        Assert.True(job.Closed);
         Assert.True(await child.StopAsync(TimeSpan.Zero));
     }
 

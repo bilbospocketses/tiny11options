@@ -13,15 +13,17 @@ internal static class AutoScratchPath
 {
     public const string DefaultParentFolderName = "tiny11_outputs";
 
-    /// A scratch folder with a random name of its own: ...\scratch\tiny11-<8 hex digits>.
+    /// A scratch folder with a random name of its own: ...\tiny11options-scratch\tiny11-<8 hex digits>.
     public static string Generate()
     {
         var suffix = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
         return Path.Combine(DefaultScratchParent(), $"tiny11-{suffix}");
     }
 
+    /// Beside %LOCALAPPDATA%\tiny11options and not in it: Velopack installs the app there, and an uninstall or a new
+    /// Setup.exe deletes everything in that folder, also a work folder in which a failed build left an image mounted.
     public static string DefaultScratchParent()
-        => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "tiny11options", "scratch");
+        => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "tiny11options-scratch");
 
     public static string DefaultOutputFolder()
         => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), DefaultParentFolderName);

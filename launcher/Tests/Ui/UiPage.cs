@@ -14,7 +14,7 @@ namespace Tiny11Options.Launcher.Tests.Ui;
 /// SentAsync lists what the page posted to it.
 public sealed class UiPage
 {
-    public const string AutoScratch = @"C:\Users\u\AppData\Local\tiny11options\scratch\tiny11-abcd1234";
+    public const string AutoScratch = @"C:\Users\u\AppData\Local\tiny11options-scratch\tiny11-abcd1234";
     public const string OutputFolder = @"C:\Users\u\Documents\tiny11_outputs";
     public const string AutoOutput = OutputFolder + @"\tiny11.iso";
     public const string MountDir = @"C:\s\mount";
