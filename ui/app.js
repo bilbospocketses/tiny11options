@@ -609,6 +609,9 @@ function renderIdleCtaCard() {
 //      the unmount, every link goes before anything recursive runs, in the order of Remove-Tiny11FolderLink
 //      (src/Tiny11.Actions.Filesystem.psm1): walk without entering a link, take over a folder that cannot be listed, that
 //      one only, and stop if it still cannot be. /SKIPSL and /L are the second line of defense.
+//      All of it goes by a drive letter that stands for the mount folder, as in Use-Tiny11ShortPath
+//      (src/Tiny11.Hives.psm1): Windows PowerShell, takeown and icacls stop at 260 characters, which folders of the image
+//      pass below the default scratch folder. Without a free letter, the real path has to do.
 //   4. The source folder goes only after the mount folder has gone. The build put a marker file beside each folder,
 //      which says that the folder is its own; a marker goes only after its folder, or a later folder of the user's with
 //      that name would count as the build's.
@@ -641,8 +644,12 @@ function buildCleanupCommands(mount, source) {
         '$root = Get-Item -LiteralPath $mount -Force -ErrorAction SilentlyContinue',
         'if ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) { $root.Delete() }',
         'if (Test-Path -LiteralPath $mount) {',
+        '    $at = $mount',
+        '    $used = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name })',
+        '    $letter = 90..71 | ForEach-Object { "$([char]$_)" } | Where-Object { $_ -notin $used } | Select-Object -First 1',
+        '    if ($letter) { subst "${letter}:" $mount; if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath "${letter}:\\")) { $at = "${letter}:\\" } }',
         '    try {',
-        '        $folders = New-Object System.Collections.Stack; $folders.Push($mount)',
+        '        $folders = New-Object System.Collections.Stack; $folders.Push($at)',
         '        while ($folders.Count) {',
         '            $folder = $folders.Pop()',
         '            try { $items = @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop) }',
@@ -654,10 +661,12 @@ function buildCleanupCommands(mount, source) {
         '                } elseif ($isFolder) { $folders.Push($i.FullName) }',
         '            }',
         '        }',
-        '    } catch { Write-Warning "STOPPED: $folder may hold a link to a folder of this PC, and it could not be checked or removed. Nothing else was deleted. Restart the PC and paste this again. $_"; return }',
-        "    $yes = if (((cmd /d /c 'choice <nul 2>nul') -join ' ') -match '\\[(\\w),') { $Matches[1] } else { 'Y' }",
-        '    takeown /F $mount /A /R /SKIPSL /D $yes',
-        "    icacls $mount /grant '*S-1-5-32-544:F' /T /C /L",
+        "        $yes = if (((cmd /d /c 'choice <nul 2>nul') -join ' ') -match '\\[(\\w),') { $Matches[1] } else { 'Y' }",
+        '        takeown /F $at /A /R /SKIPSL /D $yes',
+        "        icacls $at /grant '*S-1-5-32-544:F' /T /C /L",
+        '        foreach ($i in @(Get-ChildItem -LiteralPath $at -Force)) { Remove-Item -LiteralPath $i.FullName -Recurse -Force -ErrorAction SilentlyContinue }',
+        '    } catch { Write-Warning "STOPPED: $folder (in $mount) may hold a link to a folder of this PC, and it could not be checked or removed. Nothing else was deleted. Restart the PC and paste this again. $_"; return',
+        '    } finally { if ($at -ne $mount) { subst "${letter}:" /D } }',
         '    Remove-Item -LiteralPath $mount -Recurse -Force -ErrorAction SilentlyContinue',
         '}',
         'if (Test-Path -LiteralPath $mount) { Write-Warning "STOPPED: $mount is still in use. $source was kept, because DISM may need it. Restart the PC and paste this again."; return }',

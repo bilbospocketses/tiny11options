@@ -270,9 +270,9 @@ Describe 'ui/app.js -- cleanup wiring' {
         # What the commands do is tested by running them: launcher/Tests/Ui/RecoveryCommandsUiTests.cs.
         It 'recipe carries dism /cleanup-mountpoints, takeown and icacls that stay off links, and -LiteralPath deletes' {
             $script:content | Should -Match 'dism /cleanup-mountpoints'
-            $script:content | Should -Match 'takeown /F \$mount /A /R /SKIPSL /D \$yes'
-            $script:content | Should -Match "icacls \`$mount /grant '\*S-1-5-32-544:F' /T /C /L"
-            $script:content | Should -Match 'Remove-Item -LiteralPath \$mount [\s\S]{0,800}Remove-Item -LiteralPath \$source '
+            $script:content | Should -Match 'takeown /F \$at /A /R /SKIPSL /D \$yes'
+            $script:content | Should -Match "icacls \`$at /grant '\*S-1-5-32-544:F' /T /C /L"
+            $script:content | Should -Match 'Remove-Item -LiteralPath \$i\.FullName [\s\S]{0,1200}Remove-Item -LiteralPath \$source '
         }
     }
 
