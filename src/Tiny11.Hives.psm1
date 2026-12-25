@@ -79,6 +79,13 @@ function Assert-Tiny11InsideImage {
         $at = "$at$separator$($names[$i])"
         try { $item = Get-Item -LiteralPath $at -Force -ErrorAction Stop }
         catch { if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return }; throw }     # not there, so nothing below it either
+        if ($null -eq $item) {
+            # Windows PowerShell 5.1 can give nothing and no error for a path that is not there, seen
+            # with [ ] in a folder above it. Only when Windows says so too is it taken as not there.
+            try { $null = [System.IO.File]::GetAttributes($at) }
+            catch [System.IO.FileNotFoundException], [System.IO.DirectoryNotFoundException] { return }
+            throw "'$at' in the image cannot be read, so it could be a link to a folder of this PC. Nothing was done there."
+        }
         # By the kind of link and not by the attribute: other files and folders can have that too.
         if ($item.LinkType -in 'Junction', 'SymbolicLink') {
             throw "'$at' in the image is a link to '$(Get-LinkTarget -Item $item)'. On this PC that is not a part of the image, so nothing behind it was touched. The source is not a plain Windows image."

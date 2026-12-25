@@ -433,6 +433,15 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real links, roboco
         Get-Content -LiteralPath (Join-Path $script:out 'keep.txt') | Should -Be 'host data'
         (Get-Acl -LiteralPath $script:out).Owner | Should -Be $owner
     }
+    It 'goes on at a path that is not there, below <Folder>' -ForEach @(@{ Folder = 'image' }, @{ Folder = 'image [1]' }) {
+        # With [ ] above it, Get-Item gives nothing and no error there: what it said is in the message of a red row.
+        $mount = [System.IO.Directory]::CreateDirectory((Join-Path $TestDrive "$([guid]::NewGuid())\$Folder")).FullName
+        $null = [System.IO.Directory]::CreateDirectory("$mount\Windows")
+        $said = Invoke-Ps51 "try { `$i = Get-Item -LiteralPath '$mount\gone' -Force -ErrorAction Stop; `"Get-Item: nothing=`$(`$null -eq `$i)`" } catch { `"Get-Item: `$(`$_.CategoryInfo.Category)`" }
+            foreach (`$p in 'gone', 'gone\file.txt', 'Windows\gone', 'Windows') { Assert-Tiny11InsideImage -ImageRoot '$mount' -Path (Join-Path '$mount' `$p) -IncludeTarget }; 'end'"
+        Write-Host "  below '$Folder': $($said[0])"
+        $said[-1] | Should -Be 'end' -Because ($said -join ' / ')
+    }
     It 'wipes a WinSxS with a file at 303 characters, and keeps the files of the folders it keeps' {
         $mount = New-MountPath -In $env:TEMP
         $gone = New-LockedTree -At "$mount\Windows\WinSxS\amd64_junk_1" -FileLength 303

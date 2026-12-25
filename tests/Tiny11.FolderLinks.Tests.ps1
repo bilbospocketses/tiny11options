@@ -328,6 +328,13 @@ Describe 'A link above the target of a step' {
     It 'refuses a path that leads out of the image' {
         { Assert-Tiny11InsideImage -ImageRoot $script:image -Path (Join-Path $script:image '../host/Edge') } | Should -Throw -ExpectedMessage '*is not inside the image*'
     }
+    It 'takes a path for missing only when Windows says so too, when Get-Item gives nothing and no error' {
+        # Windows PowerShell 5.1 does that; see "a path that is not there" in Tiny11.LongPaths.Tests.ps1.
+        New-Item -ItemType Directory -Path (Join-Path $script:image 'Windows') | Out-Null
+        Mock -ModuleName Tiny11.Hives Get-Item { }
+        { Assert-Tiny11InsideImage -ImageRoot $script:image -Path (Join-Path $script:image 'gone/file.txt') -IncludeTarget } | Should -Not -Throw
+        { Assert-Tiny11InsideImage -ImageRoot $script:image -Path (Join-Path $script:image 'Windows') -IncludeTarget } | Should -Throw -ExpectedMessage '*cannot be read*'
+    }
     It 'refuses nothing in an image with the links a Windows image has' {
         # In build 26300, all 11 editions, these two are all there are, and no step goes through them.
         New-Item -ItemType Directory -Force -Path (Join-Path $script:image 'Users/Default'), (Join-Path $script:image 'Windows/System32/config') | Out-Null
