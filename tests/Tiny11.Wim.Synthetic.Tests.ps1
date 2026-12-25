@@ -18,6 +18,17 @@ BeforeDiscovery {
 
 Describe 'Tiny11.Wim synthetic-WIM harness' -Tag 'Synthetic' -Skip:(-not $script:IsAdmin) {
     BeforeAll {
+        # First of all: a stand-in that another test file left behind would make every test here pass or
+        # fail on a fake.
+        foreach ($name in 'Get-WindowsImage', 'Mount-WindowsImage', 'Dismount-WindowsImage') {
+            $command = Get-Command -Name $name
+            if ($command.CommandType -eq 'Function' -or $command.ModuleName -ne 'Dism') {
+                $problem = "$name is not the real DISM command but a $($command.CommandType) from '$($command.ModuleName)'. Another test file left a stand-in behind."
+                Write-Host $problem     # Pester 6.1.0 replaces the message of a throw in BeforeAll
+                throw $problem
+            }
+        }
+
         Import-Module "$PSScriptRoot/Tiny11.TestHelpers.psm1" -Force
         Import-Tiny11Module -Name 'Tiny11.Wim'
 
