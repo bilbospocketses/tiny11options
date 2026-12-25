@@ -27,7 +27,7 @@ public class PwshRunner
             WorkingDirectory = workingDir,
         };
 
-        using var proc = Process.Start(psi)!;
+        using var proc = WindowsPowerShell.Start(psi)!;
         var stdoutTask = proc.StandardOutput.ReadToEndAsync();
         var stderrTask = proc.StandardError.ReadToEndAsync();
         await proc.WaitForExitAsync();

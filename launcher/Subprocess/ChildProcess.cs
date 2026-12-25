@@ -51,7 +51,7 @@ internal sealed class ChildProcess : IChildProcess
         _job = endsWithLauncher ? new JobObject() : null;
         try
         {
-            _process = Process.Start(psi) ?? throw new InvalidOperationException($"{psi.FileName} could not be started.");
+            _process = WindowsPowerShell.Start(psi) ?? throw new InvalidOperationException($"{psi.FileName} could not be started.");
         }
         catch
         {

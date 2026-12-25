@@ -37,7 +37,12 @@ public sealed class RecoveryCommandsRealToolsTests : UiTest, IDisposable
         File.WriteAllText(Path.Combine(_outside, "mine.txt"), "host data");
     }
 
-    public void Dispose() => Directory.Delete(_root, recursive: true);
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); }
+        // What a failed test has left locked. An error here would cover up the one that matters.
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException) { }
+    }
 
     private static void Icacls(params string[] args)
     {
@@ -129,7 +134,7 @@ public sealed class RecoveryCommandsRealToolsTests : UiTest, IDisposable
         var module = Path.Combine(UiBrowser.RepoRoot, "src", "Tiny11.Wim.psm1");
         File.WriteAllText(script, $"$ErrorActionPreference = 'Stop'\nImport-Module '{module}' -DisableNameChecking\nRemove-Tiny11WorkDir -Path '{_mount}'\nRemove-Tiny11WorkDir -Path '{_source}'\n'end'");
         var result = await GuardedScript.RunAsync(script);
-        Assert.Equal("end", result.Stdout.Trim());
+        Assert.True(result.Stdout.Trim() == "end", $"The scripts said:\n{result.Stdout}\n{result.Stderr}");
         Assert.Empty(Directory.GetFileSystemEntries(_scratch));
         Assert.Equal("host data", File.ReadAllText(Path.Combine(_outside, "mine.txt")));
     }

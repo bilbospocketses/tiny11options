@@ -45,7 +45,7 @@ internal static class HeadlessBuild
         psi.Environment["TINY11OPTIONS_UTF8"] = "1";
         configure?.Invoke(psi);
 
-        using var child = Process.Start(psi) ?? throw new InvalidOperationException("Process.Start returned null");
+        using var child = WindowsPowerShell.Start(psi) ?? throw new InvalidOperationException("Process.Start returned null");
         var writeLock = new object();
         var readers = Task.WhenAll(
             CopyLines(child.StandardOutput, output, log, writeLock),
