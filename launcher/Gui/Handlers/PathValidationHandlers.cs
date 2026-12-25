@@ -148,7 +148,7 @@ public class PathValidationHandlers : IBridgeHandler
             {
                 var folder = Path.Combine(path, name);
                 if (IsSomeoneElses(folder))
-                    return (false, $"{folder} already exists and was not created by tiny11options. The build needs that name for a folder of its own, which it deletes. Choose another scratch directory.");
+                    return (false, $"{folder} already exists and was not created by this version of tiny11options, and the build needs that name for a folder it deletes. An older version may have left it there: look into it, and delete it if you do not need it, or choose another scratch directory.");
             }
 
             // Writability probe. Probe the parent (or the path itself if it already
