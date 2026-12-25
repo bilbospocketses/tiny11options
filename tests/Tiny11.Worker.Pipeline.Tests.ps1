@@ -224,10 +224,16 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         Invoke-Sim -With @{ UnmountSource = $Unmount }
         ($script:sim.log -contains 'dismount-source') | Should -Be $Unmount
     }
-    It 'never moves its progress backwards' {
-        Mock -ModuleName Tiny11.Worker Invoke-Tiny11ApplyActions { foreach ($p in $PercentFrom, $PercentTo) { & $ProgressCallback @{ phase = 'apply'; step = 'x'; percent = $p } } }
-        Invoke-Sim -With @{ UnmountSource = $false }
+    It 'never moves its progress backwards, with the real loop over the actions' {
+        $script:realApply = Get-Command Invoke-Tiny11ApplyActions -Module Tiny11.Actions -CommandType Function
+        Mock -ModuleName Tiny11.Actions Invoke-Tiny11Action { }
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11ApplyActions { & $script:realApply @PesterBoundParameters }
+        $items = @(foreach ($n in 1..3) { [pscustomobject]@{ id = "i$n"; category = 'other'; displayName = "Item $n"; actions = @([pscustomobject]@{ type = 'registry' }) } })
+        $chosen = @{}; foreach ($i in $items) { $chosen[$i.id] = [pscustomobject]@{ ItemId = $i.id; EffectiveState = 'apply' } }
+        Invoke-Sim -With @{ UnmountSource = $false; ResolvedSelections = $chosen; Catalog = [pscustomobject]@{ Path = $script:catalog.Path; Items = $items } }
+        $script:sim.error | Should -BeNullOrEmpty
         $percents = @($script:sim.markers | ForEach-Object { $_.percent })
+        @($script:sim.markers | Where-Object { $_.phase -eq 'apply' }).Count | Should -Be 3
         $percents | Should -Be @($percents | Sort-Object)
     }
     It 'stops with robocopy''s own words when the copy fails' {

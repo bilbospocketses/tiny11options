@@ -76,11 +76,19 @@ Describe 'Wrapper <Name> -- behavior' -ForEach @(
         ($script:markers | Where-Object { $_.payload.PSObject.Properties['phase'] -and $_.payload.phase -eq 'warning' }).payload.step | Should -BeExactly "Warning: $($sim.path)"
         $script:markers[-1].payload.outputPath | Should -BeExactly $sim.path
     }
-    It 'leaves the ISO as it found it after the edition check (user had mounted it: <Before>)' -ForEach @(@{ Before = $false }, @{ Before = $true }) {
-        $sim.mountedByUs = -not $Before
-        Mock Mount-Tiny11Source { [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $sim.mountedByUs; IsoPath = 'C:\w.iso' } }
+    It 'leaves the ISO as it found it after the edition check, with the real mount functions (user had mounted it: <Before>)' -ForEach @(@{ Before = $false }, @{ Before = $true }) {
+        $sim.attached = $Before; $sim.detached = $false
+        $sim.mountSource    = Get-Command Mount-Tiny11Source -Module Tiny11.Iso -CommandType Function
+        $sim.dismountSource = Get-Command Dismount-Tiny11Source -Module Tiny11.Iso -CommandType Function
+        Mock Mount-Tiny11Source { & $sim.mountSource @PesterBoundParameters }
+        Mock Dismount-Tiny11Source { & $sim.dismountSource @PesterBoundParameters }
+        Mock -ModuleName Tiny11.Iso Get-DiskImage { [pscustomobject]@{ Attached = $sim.attached } }
+        Mock -ModuleName Tiny11.Iso Mount-DiskImage { $sim.attached = $true; [pscustomobject]@{ ImagePath = $ImagePath } }
+        Mock -ModuleName Tiny11.Iso Dismount-DiskImage { $sim.attached = $false; $sim.detached = $true }
+        Mock -ModuleName Tiny11.Iso Get-Tiny11VolumeForImage { [pscustomobject]@{ DriveLetter = 'Q' } }
         Invoke-Wrapper
-        ($sim.calls -contains 'dismount') | Should -Be (-not $Before)
+        $script:exitCode | Should -Be 0
+        $sim.attached, $sim.detached | Should -Be @($Before, (-not $Before))
     }
     It 'refuses an image index the source does not have before the pipeline starts' {
         Invoke-Wrapper -With @{ ImageIndex = 9 }
