@@ -335,11 +335,11 @@ Before the first signed release, run the whole pipeline once with a test tag. A 
 
 ### 5a. Push a test tag
 
-The workflow accepts a tag only if it is `v` plus the `<Version>` in `launcher/tiny11options.Launcher.csproj`, with or without a suffix, on a commit that is on `main`. With `<Version>1.0.31</Version>`, on an up-to-date `main`:
+The workflow accepts a tag only if it is `v` plus the `<Version>` in `launcher/tiny11options.Launcher.csproj`, with or without a suffix, on a commit that is on `main`. With `<Version>1.0.32</Version>`, on an up-to-date `main`:
 
 ```powershell
-git tag v1.0.31-smoketest
-git push origin v1.0.31-smoketest
+git tag v1.0.32-smoketest
+git push origin v1.0.32-smoketest
 ```
 
 The test tag needs no `CHANGELOG.md` section. A real tag does.
@@ -367,19 +367,17 @@ The test tag needs no `CHANGELOG.md` section. A real tag does.
 
 The draft is at the top of <https://github.com/bilbospocketses/tiny11options/releases>. Download its `Setup.exe`, open **Properties → Digital Signatures** and check the name, then install it on a test PC and check that the app starts.
 
-Then delete the draft and the tag:
+Then delete the draft:
 
 ```powershell
-gh release delete v1.0.31-smoketest --yes
-git push --delete origin v1.0.31-smoketest
-git tag --delete v1.0.31-smoketest
+gh release delete v1.0.32-smoketest --yes
 ```
 
-If GitHub refuses to delete the tag, a tag-protection ruleset covers it; leave the tag, it does no harm.
+The tag stays, and does no harm: the ruleset "Protect release tags" lets nobody delete or move a `v*` tag. For another test, use another suffix, such as `v1.0.32-smoketest2`.
 
 ### 5e. Ready for a signed release
 
-Merge the version bump (`<Version>`, `launcher/app.manifest`) with its `CHANGELOG.md` section, then tag that commit on `main`, for example `v1.0.32`, and push the tag. The workflow runs, signs, packs and publishes.
+Merge the version bump (`<Version>`, `launcher/app.manifest`) with its `CHANGELOG.md` section, then tag that commit on `main`, for example `v1.0.33`, and push the tag. The workflow runs, signs, packs and publishes.
 
 ---
 

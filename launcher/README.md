@@ -32,7 +32,9 @@ Output: `dist/raw/tiny11options.exe` (~135 MB self-contained -- includes .NET ru
 
 Headless runs use the same `resources` folder, and leave it in place at the end; they extract no page.
 
-Settings (`settings.json`), the browser data of the page and the suggested scratch folders are in `%LOCALAPPDATA%\tiny11options`. Version 1.0.31 and older also kept `resources-cache` and `ui-cache` there. Nothing uses those two any more, and nothing deletes them: you may delete them yourself.
+Settings (`settings.json`) and the browser data of the page are in `%LOCALAPPDATA%\tiny11options`, which is also the folder the app is installed in: uninstalling the app deletes it. Version 1.0.31 and older also kept `resources-cache` and `ui-cache` there. Nothing uses those two any more, and the app does not delete them: you may delete them yourself.
+
+The suggested scratch folders are beside it, in `%LOCALAPPDATA%\tiny11options-scratch`. Uninstalling leaves that folder and `%ProgramData%\tiny11options` behind. You can delete both when no build is running.
 
 Local builds are **unsigned**, and so are the releases so far. Release builds will be signed via Microsoft Trusted Signing once its Azure account is ready (see Trusted Signing section below).
 
@@ -46,7 +48,7 @@ dist/raw/tiny11options.exe -NonInteractive `
     -ScratchDir "C:\Temp\scratch"
 ```
 
-Run it from an elevated terminal. Relative paths are read from the folder you run it in, `-NonInteractive` is added when it is missing, and the other arguments pass through to `tiny11maker.ps1`; `Get-Help .\tiny11maker.ps1 -Detailed` lists them. Without `-ScratchDir` the build uses a new folder, `%LOCALAPPDATA%\tiny11options\scratch\tiny11-<hex>`. Without `-OutputPath` the ISO is `tiny11.iso` in the folder given with `-ScratchDir`, or, without that too, `<Documents>\tiny11_outputs\tiny11.iso`.
+Run it from an elevated terminal. Relative paths are read from the folder you run it in, `-NonInteractive` is added when it is missing, and the other arguments pass through to `tiny11maker.ps1`; `Get-Help .\tiny11maker.ps1 -Detailed` lists them. Without `-ScratchDir` the build uses a new folder, `%LOCALAPPDATA%\tiny11options-scratch\tiny11-<hex>`. Without `-OutputPath` the ISO is `tiny11.iso` in the folder given with `-ScratchDir`, or, without that too, `<Documents>\tiny11_outputs\tiny11.iso`.
 
 The launcher reads the build's output and errors and prints both to the console it was started from, or to a new console when there is none. Ctrl+C ends the build with everything it started, runs `tiny11-cancel-cleanup.ps1` on its work folders, unmounts the source ISO and exits with 14; a second Ctrl+C leaves at once, also with 14. The build is in a Windows job that ends with the launcher, so closing the terminal ends it too; the cleanup is not, and goes on by itself. The other exit codes are in the [main README](../README.md#exit-codes).
 
@@ -75,7 +77,7 @@ Once this is set up, the release workflow signs `tiny11options.exe`, `Update.exe
 | `TRUSTED_SIGNING_ACCOUNT` | Artifact Signing Account name |
 | `TRUSTED_SIGNING_CERT_PROFILE` | Certificate Profile name within that account |
 
-**Strongly recommended after setup:** push a test tag first, for example `v1.0.31-smoketest`. It runs the whole pipeline and ends in a draft prerelease that no installed copy sees. See `docs/release-signing-setup.md` Part 5.
+**Strongly recommended after setup:** push a test tag first, for example `v1.0.32-smoketest`. It runs the whole pipeline and ends in a draft prerelease that no installed copy sees. See `docs/release-signing-setup.md` Part 5.
 
 ## Release pipeline
 
