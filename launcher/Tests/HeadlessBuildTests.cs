@@ -6,6 +6,7 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using Tiny11Options.Launcher.Extraction;
 using Tiny11Options.Launcher.Headless;
 using Xunit;
 
@@ -180,7 +181,7 @@ public class HeadlessBuildTests : IDisposable
     [Fact]
     public void EverythingTheCleanupLoads_IsExtracted()
     {
-        var names = HeadlessRunner.AllResources().ToHashSet();
+        var names = ResourceFiles.Scripts().Keys.ToHashSet();
         foreach (var needed in new[] { "tiny11-cancel-cleanup.ps1", "src/Tiny11.Hives.psm1", "src/Tiny11.Wim.psm1", "src/Tiny11.Actions.Filesystem.psm1" })
             Assert.Contains(needed, names);
     }

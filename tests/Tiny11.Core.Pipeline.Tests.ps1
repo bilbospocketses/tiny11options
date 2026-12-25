@@ -139,7 +139,7 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         $mine = Join-Path $script:scratch "$Folder/repos/Program.cs"
         New-Item -ItemType File -Force -Path $mine -Value 'user data' | Out-Null
         Invoke-Sim
-        $script:sim.error | Should -Match 'not created by tiny11options'
+        $script:sim.error | Should -Match 'not created by this version of tiny11options'
         Get-Content -LiteralPath $mine | Should -Be 'user data'
         @(Get-ChildItem -LiteralPath (Join-Path $script:scratch $Folder) -Force).Name | Should -Be 'repos'
         $script:sim.log | Should -BeNullOrEmpty

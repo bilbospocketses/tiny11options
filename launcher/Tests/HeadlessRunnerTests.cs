@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using Tiny11Options.Launcher.Gui;
 using Tiny11Options.Launcher.Headless;
 using Xunit;
 
@@ -26,5 +28,16 @@ public class HeadlessRunnerTests
 
         Assert.StartsWith("-ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden", argLine);
         Assert.Contains("-File", argLine);
+    }
+
+    [Fact]
+    public void WithoutPaths_TheIsoGoesWhereTheWizardPutsIt_AndNotIntoTheScratchFolder()
+    {
+        var build = HeadlessRunner.ResolveArguments(new[] { "-Source", "E" }, Path.GetTempPath());
+        var output = build.Args[Array.IndexOf(build.Args, "-OutputPath") + 1];
+
+        Assert.Equal(AutoScratchPath.DefaultOutputIso(), output);
+        Assert.Equal(AutoScratchPath.DefaultScratchParent(), Path.GetDirectoryName(build.ScratchDir));
+        Assert.False(output.StartsWith(AutoScratchPath.DefaultScratchParent(), StringComparison.OrdinalIgnoreCase), output);
     }
 }
