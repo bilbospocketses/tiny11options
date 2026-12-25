@@ -48,18 +48,23 @@ function Remove-Tiny11WorkDir {
         if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "'$Path' was not created by this version of tiny11options, so it was not deleted. Look into it, and delete it yourself if you do not need it." }
         # What a failed build left of a Windows image has links to folders of this PC. They go
         # before anything recursive; when one could be left, nothing recursive runs at all.
-        try { Remove-Tiny11FolderLink -Path $Path }
-        catch { throw "'$Path' could not be deleted: $($_.Exception.Message)" }
-        $problem = $null
-        foreach ($takeOwnership in $false, $true) {
-            if (-not (Test-Path -LiteralPath $Path)) { break }
-            if ($takeOwnership) {
-                Invoke-Takeown -Path $Path -Recurse $true
-                Invoke-Icacls -Path $Path -Recurse $true
+        # By a short path: after a failed build the folder can hold paths too long to delete.
+        try {
+            Use-Tiny11ShortPath -Path $Path -Script {
+                param($Folder)
+                Remove-Tiny11FolderLink -Path $Folder
+                $problem = $null
+                foreach ($takeOwnership in $false, $true) {
+                    if (-not (Test-Path -LiteralPath $Folder)) { return }
+                    if ($takeOwnership) {
+                        Invoke-Takeown -Path $Folder -Recurse $true
+                        Invoke-Icacls -Path $Folder -Recurse $true
+                    }
+                    Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable problem
+                }
+                if (Test-Path -LiteralPath $Folder) { throw "$($problem | Select-Object -First 1)" }
             }
-            Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable problem
-        }
-        if (Test-Path -LiteralPath $Path) { throw "'$Path' could not be deleted: $($problem | Select-Object -First 1)" }
+        } catch { throw "'$Path' could not be deleted: $($_.Exception.Message)" }
     }
     if (Test-Path -LiteralPath $marker) { Remove-Item -LiteralPath $marker -Force -ErrorAction Stop }
 }
@@ -73,6 +78,7 @@ function Initialize-Tiny11WorkDir {
     # image file in the other folder is still there.
     Assert-Tiny11WorkDir -Path $Path
     foreach ($p in $Path) {
+        if (Test-Path -LiteralPath (Get-Tiny11WorkDirMarker -Path $p)) { Remove-Tiny11ShortPath -Under $p }
         if (-not (Test-Path -LiteralPath (Get-Tiny11WorkDirMarker -Path $p)) -or -not (Test-Tiny11ImageMounted -Path $p)) { continue }
         $result = Dismount-Tiny11WimMount -MountPath $p -Save $false
         if (-not $result.Released) { throw "An image from an earlier build is still mounted at '$p' and could not be discarded: $($result.Message) Restart the PC and try again, or choose another scratch folder." }

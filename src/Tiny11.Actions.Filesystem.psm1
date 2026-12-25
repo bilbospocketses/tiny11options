@@ -5,7 +5,7 @@ function Write-OwnershipFailure {
     param([string]$Tool, [string]$Path, $Result)
     # Not fatal: one folder that stays locked must not end the build. The caller's Remove-Item
     # shows whether it mattered.
-    if ($Result.ExitCode -ne 0) { Write-Warning "$Tool on '$Path' failed (exit $($Result.ExitCode)): $($Result.Output | Select-Object -Last 1)" }
+    if ($Result.ExitCode -ne 0) { Write-Warning "$Tool on '$(Get-Tiny11RealPath -Text $Path)' failed (exit $($Result.ExitCode)): $($Result.Output | Select-Object -Last 1)" }
 }
 
 function Invoke-Takeown {
@@ -109,17 +109,19 @@ function Invoke-FilesystemAction {
     if ($Action.op -notin 'remove', 'takeown-and-remove') { throw "Invalid filesystem op: $($Action.op)" }
     if (-not (Test-Path -LiteralPath $full)) { return }
 
-    if ($Action.recurse) {
-        Remove-Tiny11FolderLink -Path $full     # throws when a link could be left, and that ends the build
-        if (-not (Test-Path -LiteralPath $full)) { return }     # it was a link itself
+    $delete = {
+        param($Item)
+        if ($Action.recurse) {
+            Remove-Tiny11FolderLink -Path $Item     # throws when a link could be left, and that ends the build
+            if (-not (Test-Path -LiteralPath $Item)) { return }     # it was a link itself
+        }
+        if ($Action.op -eq 'takeown-and-remove') {
+            Invoke-Takeown -Path $Item -Recurse ([bool]$Action.recurse)
+            Invoke-Icacls -Path $Item -Recurse ([bool]$Action.recurse)
+        }
+        Remove-Item -LiteralPath $Item -Recurse:([bool]$Action.recurse) -Force -ErrorAction SilentlyContinue
     }
-    if ($Action.op -eq 'takeown-and-remove') {
-        Invoke-Takeown -Path $full -Recurse ([bool]$Action.recurse)
-        Invoke-Icacls -Path $full -Recurse ([bool]$Action.recurse)
-    }
-
-    if ($Action.recurse) { Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue }
-    else                 { Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue }
+    if ($Action.recurse) { Use-Tiny11ShortPath -Path $full -Script $delete } else { & $delete $full }
     if (Test-Path -LiteralPath $full) { Write-Warning "'$($Action.path)' could not be removed from the image." }
 }
 

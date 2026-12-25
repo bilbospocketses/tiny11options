@@ -75,10 +75,25 @@ public class HeadlessPathsTests
     }
 
     [Fact]
-    public void ScratchGiven_OutputStillGoesToTheDefaultPlace()
+    public void OnlyScratchGiven_TheIsoGoesIntoIt_AsInV1031()
     {
+        // A relative one starts at the caller's folder, and so does the ISO path made from it.
         var result = Resolve("-ScratchDir", Path.Combine("builds", "work"));
-        Assert.Equal(new[] { "-ScratchDir", In("builds", "work"), "-OutputPath", DefaultOutput }, result);
+        Assert.Equal(new[] { "-ScratchDir", In("builds", "work"), "-OutputPath", In("builds", "work", "tiny11.iso") }, result);
+    }
+
+    [Fact]
+    public void ScratchAndOutputGiven_TheOutputWins()
+    {
+        var result = Resolve("-ScratchDir", "work", "-OutputPath", "out.iso");
+        Assert.Equal(new[] { "-ScratchDir", In("work"), "-OutputPath", In("out.iso") }, result);
+    }
+
+    [Fact]
+    public void AnEmptyScratch_CountsAsNotGiven()
+    {
+        var result = Resolve("-ScratchDir", "");
+        Assert.Equal(new[] { "-ScratchDir", DefaultScratch, "-OutputPath", DefaultOutput }, result);
     }
 
     [Theory]
