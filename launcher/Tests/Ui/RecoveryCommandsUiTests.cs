@@ -99,20 +99,55 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
         Assert.True(File.Exists(Path.Combine(_mount, "Windows", "a.dll")));
     }
 
-    [Fact]
-    public async Task ALinkThatOnlyShowsAfterTakingOwnership_IsRemovedBeforeTheDelete()
+    // A folder that Windows does not let us list, with a link inside. `opens` is whether taking it over helps.
+    private static string LockedFolder(bool opens) => $$"""
+        function Get-WindowsImage { }
+        function takeown { LinkCheck; Say 'takeown' $args; if ($args -notcontains '/R') { $global:opened = ${{(opens ? "true" : "false")}} } }
+        function Get-ChildItem { param($LiteralPath, [switch]$Force, $ErrorAction)
+            if ($LiteralPath.EndsWith('locked') -and -not $global:opened) { throw 'Access is denied' }
+            Microsoft.PowerShell.Management\Get-ChildItem @PSBoundParameters }
+        function LinkCheck { if (Test-Path -LiteralPath (Join-Path (Join-Path $mount 'locked') 'All Users')) { Say 'link behind the lock' } }
+        """;
+
+    private string MakeLockedFolder()
     {
-        // As with a folder that cannot be listed yet: the stand-in for takeown makes the link appear.
-        var target = _outside.Replace("'", "''").Replace("\u2019", "\u2019\u2019");
-        var output = await RunCommandsAsync($$"""
-            function Get-WindowsImage { }
-            function takeown { New-Item -ItemType SymbolicLink -Path $mount -Name 'late' -Value ([WildcardPattern]::Escape('{{target}}')) | Out-Null }
-            function Remove-Item { param($LiteralPath, [switch]$Recurse, [switch]$Force, $ErrorAction)
-                if ($Recurse -and (Test-Path -LiteralPath (Join-Path $LiteralPath 'late'))) { Say 'delete with a link inside' }
-                Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters }
-            """);
-        Assert.DoesNotContain("delete with a link inside", output);
+        var locked = Directory.CreateDirectory(Path.Combine(_mount, "locked")).FullName;
+        Directory.CreateSymbolicLink(Path.Combine(locked, "All Users"), _outside);
+        File.CreateSymbolicLink(Path.Combine(locked, "file link"), Path.Combine(_outside, "mine.txt"));
+        return locked;
+    }
+
+    [Fact]
+    public async Task ALinkInAFolderThatCannotBeListed_GoesBeforeAnythingRecursive()
+    {
+        var locked = MakeLockedFolder();
+        var output = await RunCommandsAsync(LockedFolder(opens: true));
+        var tools = output.Split('\n').Select(l => l.TrimEnd('\r')).Where(l => l.StartsWith("call takeown") || l.StartsWith("call icacls") || l.StartsWith("call link")).ToArray();
+        Assert.Equal(new[]
+        {
+            // The one folder, while the link is still there, and only then the whole tree.
+            "call link behind the lock ",
+            $"call takeown /F {locked} /A",
+            "call link behind the lock ",
+            $"call icacls {locked} /grant *S-1-5-32-544:F",
+            $"call takeown /F {_mount} /A /R /SKIPSL /D J",
+            $"call icacls {_mount} /grant *S-1-5-32-544:F /T /C /L",
+        }.Select(call => call.Replace("\u2019", "\\u2019")), tools);
+        Assert.False(Directory.Exists(_mount));
+        Assert.True(File.Exists(Path.Combine(_outside, "mine.txt")));
         Assert.Contains("Cleanup complete.", output);
+    }
+
+    [Fact]
+    public async Task AFolderThatStaysUnlistable_StopsEverything()
+    {
+        MakeLockedFolder();
+        var output = await RunCommandsAsync(LockedFolder(opens: false));
+        Assert.Contains("STOPPED", output);
+        Assert.DoesNotContain("/SKIPSL", output);
+        Assert.DoesNotContain("Cleanup complete.", output);
+        Assert.True(File.Exists(Path.Combine(_mount, "Windows", "a.dll")));
+        Assert.True(File.Exists(Path.Combine(_source, "install.wim")));
         Assert.True(File.Exists(Path.Combine(_outside, "mine.txt")));
     }
 
