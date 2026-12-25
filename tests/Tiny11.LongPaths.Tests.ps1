@@ -210,8 +210,12 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real links, roboco
             $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
             $said = @(& $icacls $stage '/setowner' '*S-1-5-18' '/T' '/L' '/C' 2>&1)
             $LASTEXITCODE | Should -Be 0 -Because "$said"
-            $said = @(& $icacls $stage '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)RX' 2>&1)
-            $LASTEXITCODE | Should -Be 0 -Because "$said"
+            # Each item by itself, the deepest first: icacls does not pass the rights of a folder on to what is in it.
+            $items = @(Get-ChildItem -LiteralPath $stage -Recurse -Force | Sort-Object { $_.FullName.Length } -Descending) + (Get-Item -LiteralPath $stage -Force)
+            foreach ($item in $items) {
+                $said = @(& $icacls $item.FullName '/inheritance:r' '/grant:r' '*S-1-5-18:F' '*S-1-5-32-544:RX' '/L' 2>&1)
+                $LASTEXITCODE | Should -Be 0 -Because "$said"
+            }
             # The control: without taking it over, it does not go.
             { Remove-Item -LiteralPath $file -Force -ErrorAction Stop } | Should -Throw
             $file | Should -Exist
