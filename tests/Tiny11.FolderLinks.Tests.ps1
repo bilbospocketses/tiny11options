@@ -35,16 +35,23 @@ Describe 'Folder links: nothing recursive runs before the walk is complete' {
             $script:calls.Add($line)
             # The guard this file is about: a recursive call may never see a link.
             if ($line -match ' /R\b| /T\b' -and (Test-Path -LiteralPath $script:link)) { $script:calls.Add('RECURSED WITH A LINK IN THE TREE') }
-            $target = if ($Name -eq 'takeown.exe') { $Arguments[1] } else { $Arguments[0] }
+            $target = ConvertTo-PlainPath $(if ($Name -eq 'takeown.exe') { $Arguments[1] } else { $Arguments[0] })
             $script:unlistable = @($script:unlistable | Where-Object { $_ -ne $target })
             [pscustomobject]@{ ExitCode = 0; Output = @() }
         }
         Mock -ModuleName Tiny11.Actions.Filesystem Get-ChildItem {
-            if ($LiteralPath -in $script:unlistable -or $LiteralPath -in $script:neverListable) { throw [System.UnauthorizedAccessException]::new("Access to the path '$LiteralPath' is denied.") }
+            $plain = ConvertTo-PlainPath $LiteralPath
+            if ($plain -in $script:unlistable -or $plain -in $script:neverListable) { throw [System.UnauthorizedAccessException]::new("Access to the path '$LiteralPath' is denied.") }
             & $script:realList -LiteralPath $LiteralPath -Force
         }
     }
     AfterEach { Get-Content -LiteralPath (Join-Path $script:outside 'keep.txt') | Should -Be 'host data' }
+
+    It 'has a stand-in for the listing that refuses a folder in the \\?\ form of its path too' {
+        # On Windows the walk tries that form second. Read as another folder, it would be listed for real.
+        $script:neverListable = @('C:\s\locked')
+        { & (Get-Module Tiny11.Actions.Filesystem) { Get-ChildItem -LiteralPath '\\?\C:\s\locked' -Force -ErrorAction Stop } } | Should -Throw -ExpectedMessage '*is denied*'
+    }
 
     Context 'Remove-Tiny11FolderLink' {
         It 'removes the link and leaves its target, and touches no permissions when it can list everything' {
@@ -116,7 +123,7 @@ Describe 'Folder links: nothing recursive runs before the walk is complete' {
             Set-Content -LiteralPath "$($script:root).tiny11" -Value 'ours'
             Mock -ModuleName Tiny11.Wim Remove-Item { }     # files that refuse to go
             # What a listing with -ErrorAction SilentlyContinue made of such a folder: nothing.
-            Mock -ModuleName Tiny11.Wim Get-ChildItem { if ($LiteralPath -notin $script:unlistable) { & $script:realList -LiteralPath $LiteralPath -Force -Directory } }
+            Mock -ModuleName Tiny11.Wim Get-ChildItem { if ((ConvertTo-PlainPath $LiteralPath) -notin $script:unlistable) { & $script:realList -LiteralPath $LiteralPath -Force -Directory } }
             { Remove-Tiny11WorkDir -Path $script:root } | Should -Throw -ExpectedMessage '*could not be deleted*'
             $script:calls | Where-Object { Test-Recursive $_ } | Should -Not -BeNullOrEmpty
             $script:calls | Should -Not -Contain 'RECURSED WITH A LINK IN THE TREE'

@@ -15,4 +15,9 @@ function Remove-TempScratchDir {
     param([Parameter(Mandatory)][string]$Path)
     if (Test-Path $Path) { Remove-Item -Recurse -Force $Path -ErrorAction SilentlyContinue }
 }
-Export-ModuleMember -Function Import-Tiny11Module, New-TempScratchDir, Remove-TempScratchDir
+function ConvertTo-PlainPath {
+    param([Parameter(Mandatory)] $Path)     # untyped: -LiteralPath arrives as an array of one
+    # For a stand-in that decides by path: the code under test also uses the \\?\ form of the same path.
+    "$Path" -replace '^\\\\\?\\', ''
+}
+Export-ModuleMember -Function ConvertTo-PlainPath, Import-Tiny11Module, New-TempScratchDir, Remove-TempScratchDir
