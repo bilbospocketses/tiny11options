@@ -16,7 +16,8 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         # cmdlets that Tiny11.Wim calls are replaced by functions: a function wins over a cmdlet.
         $script:savedFunctions = @{}
         foreach ($n in 'Get-WindowsImage', 'Dismount-WindowsImage') {
-            $script:savedFunctions[$n] = if (Test-Path "function:global:$n") { Get-Content "function:global:$n" }
+            $before = Get-Command -Name $n -CommandType Function -ErrorAction SilentlyContinue
+            $script:savedFunctions[$n] = if ($before) { $before.ScriptBlock }
         }
         $global:Tiny11TestMounts = @()
         function global:Get-WindowsImage { [CmdletBinding()] param($ImagePath, $Index, [switch]$Mounted) if ($Mounted) { @($global:Tiny11TestMounts | ForEach-Object { [pscustomobject]@{ Path = $_ } }) } }
@@ -38,8 +39,15 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
     AfterAll {
         Remove-PSDrive -Name Q -Scope Global -Force
         foreach ($n in $script:savedFunctions.Keys) {
-            Remove-Item "function:global:$n"
-            if ($script:savedFunctions[$n]) { Set-Content "function:global:$n" -Value $script:savedFunctions[$n] }
+            # Without "global:": with it, Remove-Item removes nothing and reports no error.
+            Remove-Item "function:$n"
+            if ($script:savedFunctions[$n]) { Set-Item "function:global:$n" -Value $script:savedFunctions[$n] }
+            $left = Get-Command -Name $n -CommandType Function -ErrorAction SilentlyContinue
+            if ($left -and $left.Definition -match 'Tiny11TestMounts') {
+                $problem = "The stand-in for $n is still there, and every later test file would use it."
+                Write-Host $problem     # Pester 6.1.0 replaces the message of a throw in AfterAll
+                throw $problem
+            }
         }
         Remove-Variable -Name Tiny11TestMounts -Scope Global
     }
