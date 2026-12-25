@@ -267,7 +267,7 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real links, roboco
                 Set-Acl -LiteralPath $dir -AclObject $acl
             }
             if ($Owner) { $null = & (Join-Path $env:SystemRoot 'System32\icacls.exe') $dir '/setowner' $Owner; $LASTEXITCODE | Should -Be 0 }
-            $said = Invoke-Ps51 "& (Get-Module Tiny11.Hives) { param(`$Path) Test-AdminFolder -Path `$Path } '$dir'"
+            $said = Invoke-Ps51 "& (Get-Module Tiny11.Hives | Select-Object -First 1) { param(`$Path) Test-AdminFolder -Path `$Path } '$dir'"
             $said | Should -Be "$Ours"
             # A link in it, into a work folder: it goes only when the folder is ours.
             $mount = Join-Path $TestDrive "$([guid]::NewGuid())\mount"
