@@ -28,9 +28,9 @@ dotnet publish launcher/tiny11options.Launcher.csproj `
 
 Output: `dist/raw/tiny11options.exe` (~135 MB self-contained -- includes .NET runtime, WPF, WebView2 SDK, and all embedded PS scripts + UI resources).
 
-**Where the wizard's files go:** the scripts and the page are extracted to `%ProgramData%\tiny11options\resources\<version>` and `%ProgramData%\tiny11options\ui\<version>`. Only administrators can change that folder, because the app runs the scripts as administrator. Every start compares the files with the ones inside the `.exe` and replaces those that differ or are missing. Folders of other versions are deleted, unless a launcher of that version is running. If `%ProgramData%\tiny11options` exists but other programs can change it, it is renamed to `tiny11options.untrusted-<id>` and a new one is made.
+**Where the files go:** the scripts and the page are extracted to `%ProgramData%\tiny11options\resources\<version>` and `%ProgramData%\tiny11options\ui\<version>`. Only administrators can change that folder, because the app runs the scripts as administrator. Every start compares the files with the ones inside the `.exe` and replaces those that differ or are missing. Folders of other versions are deleted, unless a launcher of that version is running. If `%ProgramData%\tiny11options` exists but other programs can change it, it is renamed to `tiny11options.untrusted-<id>` and a new one is made.
 
-A headless run still extracts to a temporary folder, `%TEMP%\tiny11options-<pid>`, and deletes it at the end.
+Headless runs use the same `resources` folder, and leave it in place at the end; they extract no page.
 
 Settings (`settings.json`), the browser data of the page and the suggested scratch folders are in `%LOCALAPPDATA%\tiny11options`. Version 1.0.31 and older also kept `resources-cache` and `ui-cache` there. Nothing uses those two any more, and nothing deletes them: you may delete them yourself.
 
@@ -46,7 +46,7 @@ dist/raw/tiny11options.exe -NonInteractive `
     -ScratchDir "C:\Temp\scratch"
 ```
 
-Run it from an elevated terminal. Relative paths are read from the folder you run it in, `-NonInteractive` is added when it is missing, and the other arguments pass through to `tiny11maker.ps1`; `Get-Help .\tiny11maker.ps1 -Detailed` lists them. Without `-ScratchDir` the build uses a new folder, `%LOCALAPPDATA%\tiny11options\scratch\tiny11-<hex>`; without `-OutputPath` it writes `%LOCALAPPDATA%\tiny11options\scratch\tiny11.iso`.
+Run it from an elevated terminal. Relative paths are read from the folder you run it in, `-NonInteractive` is added when it is missing, and the other arguments pass through to `tiny11maker.ps1`; `Get-Help .\tiny11maker.ps1 -Detailed` lists them. The defaults are those of the wizard: without `-ScratchDir` a new folder, `%LOCALAPPDATA%\tiny11options\scratch\tiny11-<hex>`, and without `-OutputPath` `<Documents>\tiny11_outputs\tiny11.iso`, also when you chose the scratch folder yourself.
 
 The launcher reads the build's output and errors and prints both to the console it was started from, or to a new console when there is none. Ctrl+C ends the build with everything it started, runs `tiny11-cancel-cleanup.ps1` on its work folders, unmounts the source ISO and exits with 14. The other exit codes are in the [main README](../README.md#exit-codes).
 
