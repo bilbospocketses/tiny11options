@@ -59,6 +59,26 @@ Describe 'Tiny11.Wim synthetic-WIM harness' -Tag 'Synthetic' -Skip:(-not $script
         { Assert-Tiny11WimIntegrity -ImagePath $script:wim -Index 1 } | Should -Not -Throw
     }
 
+    It 'folders and files of a mounted image are not taken for links' {
+        # DISM serves a mounted image through a filter driver. If what it shows had the mark of a link, the
+        # build would refuse every folder of the image, or take each one for a link and try to remove it.
+        Set-ItemProperty -Path $script:wim -Name IsReadOnly -Value $false
+        Mount-WindowsImage -ImagePath $script:wim -Index 1 -Path $script:mount | Out-Null
+        try {
+            foreach ($item in Get-ChildItem -LiteralPath $script:mount -Recurse -Force) { Write-Host "$($item.Name): $($item.Attributes), link type '$($item.LinkType)'" }
+            { Assert-Tiny11InsideImage -ImageRoot $script:mount -Path (Join-Path $script:mount 'sub\data.txt') -IncludeTarget } | Should -Not -Throw
+            { Remove-Tiny11FolderLink -Path $script:mount } | Should -Not -Throw
+            foreach ($f in 'hello.txt', 'sub\data.txt') { Get-Content -LiteralPath (Join-Path $script:mount $f) | Should -Match 'payload' }
+            # As DISM has it: TEMP can be in the short form (RUNNER~1), which only Windows PowerShell makes long.
+            $asListed = @(Get-WindowsImage -Mounted | Where-Object { $_.Path.TrimEnd('\') -like "*\$(Split-Path -Leaf $script:work)\mount" }).Path
+            Write-Host "mounted at '$($script:mount)', listed as '$asListed'"
+            @($asListed).Count | Should -Be 1
+            Test-Tiny11ImageMounted -Path $asListed | Should -BeTrue
+            Test-Tiny11ImageMounted -Path (Split-Path -Parent $asListed) | Should -BeTrue     # an image mounted below it counts too
+            Test-Tiny11ImageMounted -Path (Join-Path (Split-Path -Parent $asListed) 'capture') | Should -BeFalse
+        } finally { Dismount-WindowsImage -Path $script:mount -Discard | Out-Null }
+    }
+
     It 'a corrupted WIM is detected by the integrity gate' {
         # Copy, then damage everything after the 208-byte header: the file data, the lookup table
         # and the XML that lists the images. Damage to the middle of the file only, as this test

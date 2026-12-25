@@ -601,10 +601,13 @@ function renderIdleCtaCard() {
 
 // The commands that do by hand what tiny11-cancel-cleanup.ps1 does, shown in the in-progress details panel and on the
 // cancel/error card. They are one script block, so that `return` stops everything after it, and their order matters:
+//   0. Like the script, they take the lock of the builds, or they would pull the hives and the image out from under one
+//      that runs, and they leave alone a folder without the marker file the build puts beside its own.
 //   1. The build loads the image's registry hives into this PC's HKLM\z* keys, where they stay when the build is killed.
 //      While they are loaded, files inside the mount folder are open and DISM cannot unmount the image.
 //   2. DISM unmounts while the source folder with the install.wim is still there; without it the mount stays Invalid.
-//   3. Nothing is touched while DISM still lists the mount. A mounted Windows image has links that lead to this PC's own
+//   3. Nothing is touched while DISM still lists a mount there or in a folder below, where a later build may have had its
+//      scratch folder. A mounted Windows image has links that lead to this PC's own
 //      C:\Users and C:\ProgramData, and takeown and icacls would change the permissions there. In what is left after
 //      the unmount, every link goes before anything recursive runs, in the order of Remove-Tiny11FolderLink
 //      (src/Tiny11.Actions.Filesystem.psm1): walk without entering a link, take over a folder that cannot be listed, that
@@ -613,11 +616,11 @@ function renderIdleCtaCard() {
 //      scratch folder. So all of it goes by a short link to the scratch folder, as in Use-Tiny11ShortPath
 //      (src/Tiny11.Hives.psm1). Whoever can change that link decides what is deleted, hence the folder around it, which is
 //      created with rights for administrators only. The tools never get the link itself, only the folder below it. A drive
-//      letter from subst will not do: takeown refuses it. Without a link, the real path has to do. A whole image can be
+//      letter from subst will not do: takeown refuses it. New-Item can read [ ] in a target as a wildcard, so the link
+//      counts only when it leads to the right folder. Without a link, the real path has to do. A whole image can be
 //      too deep even so; the scripts then delete it folder by folder, which is too much for a block to paste.
-//   4. The source folder goes only after the mount folder has gone. The build put a marker file beside each folder,
-//      which says that the folder is its own; a marker goes only after its folder, or a later folder of the user's with
-//      that name would count as the build's.
+//   4. The source folder goes only after the mount folder has gone. A marker goes only after its folder, or a later
+//      folder of the user's with that name would count as the build's.
 // takeown wants the letter for "yes" of the display language, which choice.exe shows in its prompt. *S-1-5-32-544 is the
 // Administrators group, whose name is translated too.
 function psQuote(text) {
@@ -633,6 +636,13 @@ function buildCleanupCommands(mount, source) {
         '& {',
         `$mount  = ${psQuote(mount)}`,
         `$source = ${psQuote(source)}`,
+        '$lock = $null; $held = $false',
+        'try {',
+        'try { $lock = New-Object Threading.Mutex($false, "Global\\tiny11options-build"); $held = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true } catch { }',
+        'if (-not $held) { Write-Warning "STOPPED: a build or a cleanup of tiny11options is running on this PC. Nothing was changed. Wait until it has ended, or cancel it, and paste this again."; return }',
+        'foreach ($folder in $mount, $source) {',
+        '    if ((Test-Path -LiteralPath $folder) -and -not (Test-Path -LiteralPath "$folder.tiny11" -PathType Leaf)) { Write-Warning "STOPPED: $folder was not created by this version of tiny11options. Nothing was changed. Look into it, and delete it yourself if you do not need it."; return }',
+        '}',
         'reg unload HKLM\\zCOMPONENTS',
         'reg unload HKLM\\zDEFAULT',
         'reg unload HKLM\\zNTUSER',
@@ -640,13 +650,19 @@ function buildCleanupCommands(mount, source) {
         'reg unload HKLM\\zSYSTEM',
         'dism /unmount-image "/mountdir:$mount" /discard',
         'dism /cleanup-mountpoints',
-        'try { $mounted = @(Get-WindowsImage -Mounted -ErrorAction Stop | Where-Object { $_.Path.TrimEnd("\\") -eq $mount }) }',
+        '$plain = { [IO.Path]::GetFullPath("$args".Replace("/", "\\")).TrimEnd("\\") + "\\" }',
+        '$ours = @((& $plain $mount), (& $plain $source))',
+        'try { $mounted = @(Get-WindowsImage -Mounted -ErrorAction Stop | ForEach-Object { & $plain $_.Path } | Where-Object { $_.StartsWith($ours[0], "OrdinalIgnoreCase") -or $_.StartsWith($ours[1], "OrdinalIgnoreCase") }) }',
         'catch { Write-Warning "STOPPED: DISM does not say what is mounted. Nothing was deleted. Restart the PC and paste this again. $_"; return }',
+        'foreach ($at in $mounted) { if ($at -ine $ours[0]) { Write-Warning "STOPPED: DISM still lists an image mounted at $at which belongs to another build. Nothing was deleted. Clean up that build first, and paste this again."; return } }',
         'if ($mounted) { Write-Warning "STOPPED: DISM still lists an image mounted at $mount. Nothing was deleted. Restart the PC and paste this again."; return }',
         "$own = { takeown /F $folder /A; icacls $folder /grant '*S-1-5-32-544:F' }",
         '$list = { try { Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop } catch { Get-ChildItem -LiteralPath "\\\\?\\$folder" -Force -ErrorAction Stop } }',
         '$root = Get-Item -LiteralPath $mount -Force -ErrorAction SilentlyContinue',
-        'if ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) { $root.Delete() }',
+        'if ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) {',
+        '    try { if ($root.Attributes -band 1) { $root.Attributes = $root.Attributes -band -bnot 1 }; $root.Delete() }',
+        '    catch { Write-Warning "STOPPED: $mount is a link to another folder, and it could not be removed. Nothing was deleted. Restart the PC and paste this again. $_"; return }',
+        '}',
         'if (Test-Path -LiteralPath $mount) {',
         '    $at = $mount; $dir = $null; $up = Split-Path -Parent $mount; $leaf = Split-Path -Leaf $mount',
         '    try {',
@@ -658,7 +674,8 @@ function buildCleanupCommands(mount, source) {
         '            foreach ($target in $up, [WildcardPattern]::Escape($up)) {',
         '                if ($at -ne $mount) { break }',
         '                try { New-Item -ItemType Junction -Path "$dir\\l" -Target $target -ErrorAction Stop | Out-Null } catch { }',
-        '                if (Test-Path -LiteralPath "$dir\\l\\$leaf") { $at = "$dir\\l\\$leaf" } else { Get-ChildItem -LiteralPath $dir -Force | ForEach-Object { $_.Delete() } }',
+        '                $leads = @((Get-Item -LiteralPath "$dir\\l" -Force -ErrorAction SilentlyContinue).Target)[0] -replace "^\\\\(\\?\\?|\\\\\\?)\\\\", ""',
+        '                if ($leads -and (& $plain $leads) -ieq (& $plain $up) -and (Test-Path -LiteralPath "$dir\\l\\$leaf")) { $at = "$dir\\l\\$leaf" } else { Get-ChildItem -LiteralPath $dir -Force | ForEach-Object { $_.Delete() } }',
         '            }',
         '        } catch { }',
         '        $folders = New-Object System.Collections.Stack; $folders.Push($at)',
@@ -687,6 +704,7 @@ function buildCleanupCommands(mount, source) {
         'if (Test-Path -LiteralPath $source) { Write-Warning "$source could not be deleted completely. Restart the PC and paste this again."; return }',
         'if (Test-Path -LiteralPath "$source.tiny11") { Remove-Item -LiteralPath "$source.tiny11" -Force }',
         '"Cleanup complete."',
+        '} finally { if ($held) { $lock.ReleaseMutex() }; if ($lock) { $lock.Dispose() } }',
         '}',
     ];
 }
@@ -770,7 +788,7 @@ function renderCleanupRecipe() {
     const cmds = buildCleanupCommands(mount, source);
     return el('div', { class: 'core-cleanup' },
         el('p', { class: 'core-cleanup-intro' },
-            '⚠ install.wim is currently mounted at the path below. If something goes wrong, click "Cancel build & clean up" above (preferred), or run these commands manually in an elevated PowerShell window:'
+            '⚠ install.wim is currently mounted at the path below. If something goes wrong, click "Cancel build & clean up" above (preferred). If the build has ended without cleaning up, run these commands in an elevated PowerShell window. They change nothing while a build is running:'
         ),
         el('pre', { class: 'cleanup-cmd' }, cmds.join('\n'))
     );

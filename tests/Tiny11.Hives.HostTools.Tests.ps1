@@ -74,6 +74,7 @@ Describe 'Get-Tiny11TakeownYes' {
 }
 
 Describe 'Dismount-Tiny11AllHives' {
+    BeforeEach { Mock -CommandName 'Start-Sleep' -ModuleName 'Tiny11.Hives' -MockWith { } }
     It 'unloads only the hives that are loaded, so a half-finished load leaves nothing and warns about nothing' {
         Mock -CommandName 'Test-Tiny11HiveLoaded' -ModuleName 'Tiny11.Hives' -MockWith { $Hive -in 'COMPONENTS', 'NTUSER' }
         Mock -CommandName 'Invoke-RegCommand' -ModuleName 'Tiny11.Hives' -MockWith { }
@@ -85,8 +86,41 @@ Describe 'Dismount-Tiny11AllHives' {
         Mock -CommandName 'Test-Tiny11HiveLoaded' -ModuleName 'Tiny11.Hives' -MockWith { $true }
         Mock -CommandName 'Invoke-RegCommand' -ModuleName 'Tiny11.Hives' -MockWith { if ($RegArgs -contains 'HKLM\zSYSTEM') { throw 'in use' } }
         Dismount-Tiny11AllHives -WarningVariable warnings -WarningAction SilentlyContinue
-        Should -Invoke -CommandName 'Invoke-RegCommand' -ModuleName 'Tiny11.Hives' -Times 5 -Exactly
+        Should -Invoke -CommandName 'Invoke-RegCommand' -ModuleName 'Tiny11.Hives' -Times 7 -Exactly     # four hives, and three tries for SYSTEM
         "$warnings" | Should -Match 'SYSTEM.*in use'
+        @($warnings).Count | Should -Be 1
+    }
+    It 'tries again when a hive is in use for a moment, and then warns about nothing' {
+        $script:tries = 0
+        Mock -CommandName 'Test-Tiny11HiveLoaded' -ModuleName 'Tiny11.Hives' -MockWith { $Hive -eq 'SOFTWARE' }
+        Mock -CommandName 'Invoke-RegCommand' -ModuleName 'Tiny11.Hives' -MockWith { if (++$script:tries -lt 3) { throw 'in use' } }
+        Dismount-Tiny11AllHives -WarningVariable warnings -WarningAction SilentlyContinue
+        $script:tries | Should -Be 3
+        $warnings | Should -BeNullOrEmpty
+    }
+    It 'unloads the other hives when one cannot even be asked about' {
+        # It runs in finally blocks: a throw would leave the rest loaded and hide the error that ended the build.
+        Mock -CommandName 'Test-Tiny11HiveLoaded' -ModuleName 'Tiny11.Hives' -MockWith { if ($Hive -eq 'DEFAULT') { throw 'reg.exe could not be started' }; $true }
+        Mock -CommandName 'Invoke-RegCommand' -ModuleName 'Tiny11.Hives' -MockWith { }
+        { Dismount-Tiny11AllHives -WarningVariable script:said -WarningAction SilentlyContinue } | Should -Not -Throw
+        Should -Invoke -CommandName 'Invoke-RegCommand' -ModuleName 'Tiny11.Hives' -Times 4 -Exactly -ParameterFilter { $RegArgs -contains 'unload' }
+        "$($script:said)" | Should -Match 'DEFAULT.*could not be started'
+    }
+}
+
+Describe 'Remove-Tiny11ShortLink' {
+    It 'passes over a folder of that name whose rights cannot be read' {
+        # Any user can make one in ProgramData, and without this it would stop every build and every cleanup.
+        $saved = $env:ProgramData
+        try {
+            $env:ProgramData = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+            $folder = Join-Path $env:ProgramData 't11-0a1b2c3d'
+            New-Item -ItemType Directory -Force -Path $folder | Out-Null
+            # Linux has no Windows permissions, so there the real call fails.
+            if ($IsWindows) { Mock -CommandName 'Get-FolderAcl' -ModuleName 'Tiny11.Hives' -MockWith { throw [System.UnauthorizedAccessException]::new('Access is denied.') } }
+            { Remove-Tiny11ShortLink } | Should -Not -Throw
+            $folder | Should -Exist
+        } finally { $env:ProgramData = $saved }
     }
 }
 

@@ -125,14 +125,14 @@ function Invoke-FilesystemAction {
 
     $full = Join-Path $ScratchDir $Action.path
     if ($Action.op -notin 'remove', 'takeown-and-remove') { throw "Invalid filesystem op: $($Action.op)" }
+    Assert-Tiny11InsideImage -ImageRoot $ScratchDir -Path $full
     if (-not (Test-Path -LiteralPath $full)) { return }
 
     $delete = {
         param($Item)
-        if ($Action.recurse) {
-            Remove-Tiny11FolderLink -Path $Item     # throws when a link could be left, and that ends the build
-            if (-not (Test-Path -LiteralPath $Item)) { return }     # it was a link itself
-        }
+        # For a single file too: through a link, takeown and icacls would change a file of this PC.
+        Remove-Tiny11FolderLink -Path $Item     # throws when a link could be left, and that ends the build
+        if (-not (Test-Path -LiteralPath $Item)) { return }     # it was a link itself
         if ($Action.op -eq 'takeown-and-remove') {
             Invoke-Takeown -Path $Item -Recurse ([bool]$Action.recurse)
             Invoke-Icacls -Path $Item -Recurse ([bool]$Action.recurse)

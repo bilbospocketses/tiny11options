@@ -37,6 +37,10 @@ function Invoke-Tiny11BuildPipeline {
     $tinyDir = Join-Path $ScratchDir 'tiny11'
     $scratchImg = Join-Path $ScratchDir 'scratchdir'
 
+    # THE RULE FOR EVERY FINALLY BLOCK BELOW: first everything that has to happen, then what there
+    # is to say. On Ctrl+C the pipeline is already stopped when a finally block runs, and the
+    # first output in it, a progress line for example, ends the block at once. try/catch does not
+    # help. A warning is output too when the caller merges the streams (3>&1).
     $progress = { param($p) & $ProgressCallback $p }
 
     $lock = Enter-Tiny11BuildLock
@@ -53,7 +57,7 @@ function Invoke-Tiny11BuildPipeline {
         try { Clear-WindowsCorruptMountPoint | Out-Null } catch { Write-Warning "Build preflight: Clear-WindowsCorruptMountPoint failed: $($_.Exception.Message)" }
 
         # Before anything is written: stops when one of the folders is someone else's.
-        Initialize-Tiny11WorkDir -Path $tinyDir, $scratchImg
+        Initialize-Tiny11WorkDir -Path $scratchImg, $tinyDir
         $workDirsReady = $true
 
         # What the last step needs, before the long work: a PC without internet, or an output
@@ -122,6 +126,7 @@ function Invoke-Tiny11BuildPipeline {
 
             & $progress @{ phase='autounattend-sysprep'; step='Injecting autounattend.xml into install.wim Sysprep'; percent=19 }
             $sysprepDir = Join-Path $scratchImg 'Windows\System32\Sysprep'
+            Assert-Tiny11InsideImage -ImageRoot $scratchImg -Path (Join-Path $sysprepDir 'autounattend.xml') -IncludeTarget
             New-Item -ItemType Directory -Force -Path $sysprepDir | Out-Null
             Set-Content -LiteralPath (Join-Path $sysprepDir 'autounattend.xml') -Value $renderedAutounattend -Encoding UTF8
 
@@ -132,8 +137,8 @@ function Invoke-Tiny11BuildPipeline {
                 Mount-Tiny11AllHives -ScratchDir $scratchImg
                 Invoke-Tiny11ApplyActions -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $scratchImg -ProgressCallback $ProgressCallback -PercentFrom 20 -PercentTo 70
                 CheckCancel
-            } finally {
                 & $progress @{ phase='hives-unload'; step='Unloading hives'; percent=70 }
+            } finally {
                 Dismount-Tiny11AllHives
             }
 
@@ -150,11 +155,11 @@ function Invoke-Tiny11BuildPipeline {
             & $progress @{ phase='inject-postboot-cleanup'; step='Installing post-boot cleanup task'; percent=78 }
             Install-Tiny11PostBootCleanup -MountDir $scratchImg -Catalog $Catalog -ResolvedSelections $ResolvedSelections -Enabled:$InstallPostBootCleanup
 
+            # Announced here and not in the finally block, see the rule above.
+            & $progress @{ phase='wim-save'; step='Dismounting install.wim (save)'; percent=80 }
             $installPipelineSucceeded = $true
         }
         finally {
-            $dismountVerb = if ($installPipelineSucceeded) { 'save' } else { 'discard' }
-            & $progress @{ phase='wim-save'; step="Dismounting install.wim ($dismountVerb)"; percent=80 }
             $dismount = Dismount-Tiny11WimMount -MountPath $scratchImg -Save $installPipelineSucceeded
             $imageMounted = -not $dismount.Released
             # The UI offers its cleanup only while mountActive is true, so the marker says what
@@ -201,11 +206,10 @@ function Invoke-Tiny11BuildPipeline {
             } finally {
                 Dismount-Tiny11AllHives
             }
+            & $progress @{ phase='bootwim-save'; step='Dismounting boot.wim (save)'; percent=90 }
             $bootPipelineSucceeded = $true
         }
         finally {
-            $dismountVerb = if ($bootPipelineSucceeded) { 'save' } else { 'discard' }
-            & $progress @{ phase='bootwim-save'; step="Dismounting boot.wim ($dismountVerb)"; percent=90 }
             $dismount = Dismount-Tiny11WimMount -MountPath $scratchImg -Save $bootPipelineSucceeded
             $imageMounted = -not $dismount.Released
             & $progress @{ phase='mount-state'; step="boot.wim: saved=$($dismount.Saved), unmounted=$($dismount.Released)"; percent=91; mountActive=$imageMounted; mountDir=$scratchImg; sourceDir=$tinyDir }
@@ -230,27 +234,51 @@ function Invoke-Tiny11BuildPipeline {
         & $progress @{ phase='complete'; step='Build complete'; percent=100; outputPath=$OutputPath }
     } finally {
         # Nothing in here may throw: it would replace the error that ended the build, and skip
-        # the steps after it.
-        # The user's own choice, so it also covers an ISO they had mounted before the build.
-        if ($UnmountSource -and $mountResult -and $mountResult.IsoPath) {
-            & $progress @{ phase='unmount-source'; step='Unmounting source ISO'; percent=99 }
-            try { Dismount-Tiny11Source -IsoPath $mountResult.IsoPath -MountedByUs:$mountResult.MountedByUs -ForceUnmount:$true }
-            catch { Write-Warning "The source ISO could not be unmounted: $($_.Exception.Message)" }
-        }
+        # the steps after it. Warnings of the steps are kept for the end, see the rule above.
+        $notes = New-Object System.Collections.Generic.List[string]
+        $quietly = { param($Step) & $Step 3>&1 | ForEach-Object { if ($_ -is [System.Management.Automation.WarningRecord]) { $notes.Add($_.Message) } } }
         $kept = @()
-        if ($workDirsReady -and $imageMounted) {
-            # Deleting the image file under a live mount would make the mount impossible to
-            # discard. The cleanup in the UI, or the next build here, needs both folders.
-            $kept += "An image is still mounted at '$scratchImg', so the scratch files were kept. Run the cleanup, or build again with the same scratch folder."
-        } elseif ($workDirsReady) {
-            # v1.0.8 audit WARNING ps-modules A6: surface scratch-cleanup failures. Locked
-            # files usually go after a reboot.
-            foreach ($path in $tinyDir, $scratchImg) {
-                try { Remove-Tiny11WorkDir -Path $path } catch { $kept += "$($_.Exception.Message) The next build with this scratch folder tries again." }
+        $discardTried = $false
+        if ($workDirsReady) {
+            # A stop while DISM mounts an image leaves $imageMounted false although there is a
+            # mount. So DISM is asked, and no answer counts as "mounted".
+            if (-not $imageMounted) {
+                try { $imageMounted = Test-Tiny11ImageMounted -Path $scratchImg }
+                catch { $imageMounted = $true; $notes.Add("DISM does not say what is mounted: $($_.Exception.Message)") }
+            }
+            if ($imageMounted) {
+                $discardTried = $true
+                $imageMounted = -not (Dismount-Tiny11WimMount -MountPath $scratchImg -Save $false).Released
+            }
+            if ($imageMounted) {
+                # Deleting the image file under a live mount would make the mount impossible to
+                # discard. The cleanup in the UI, or the next build here, needs both folders.
+                $kept += "An image is still mounted at '$scratchImg', so the scratch files were kept. Run the cleanup, or build again with the same scratch folder."
+            } else {
+                # v1.0.8 audit WARNING ps-modules A6: surface scratch-cleanup failures. Locked
+                # files usually go after a reboot. The mount folder goes first, and when it
+                # stays, the image file in the other folder stays too: DISM may still need it.
+                foreach ($path in $scratchImg, $tinyDir) {
+                    try { & $quietly { Remove-Tiny11WorkDir -Path $path } }
+                    catch { $kept += "$($_.Exception.Message) The next build with this scratch folder tries again."; break }
+                }
             }
         }
-        if ($kept) { & $progress @{ phase='cleanup-warn'; step=($kept -join ' '); percent=100 } }
+        # The user's own choice, so it also covers an ISO they had mounted before the build.
+        $sourceUnmounted = $false
+        if ($UnmountSource -and $mountResult -and $mountResult.IsoPath) {
+            try {
+                & $quietly { Dismount-Tiny11Source -IsoPath $mountResult.IsoPath -MountedByUs:$mountResult.MountedByUs -ForceUnmount:$true }
+                $sourceUnmounted = $true
+            } catch { $notes.Add("The source ISO could not be unmounted: $($_.Exception.Message)") }
+        }
         Exit-Tiny11BuildLock -Lock $lock
+
+        # From here on only words.
+        foreach ($note in $notes) { Write-Warning $note }
+        if ($discardTried) { & $progress @{ phase='mount-state'; step="the image at $scratchImg`: unmounted=$(-not $imageMounted)"; percent=99; mountActive=$imageMounted; mountDir=$scratchImg; sourceDir=$tinyDir } }
+        if ($sourceUnmounted) { & $progress @{ phase='unmount-source'; step='Source ISO unmounted'; percent=99 } }
+        if ($kept) { & $progress @{ phase='cleanup-warn'; step=($kept -join ' '); percent=100 } }
     }
 }
 

@@ -33,6 +33,7 @@ function Invoke-ScheduledTaskAction {
     $tasksRoot = Join-Path $ScratchDir 'Windows\System32\Tasks'
     $relPath = $Action.path -replace '/','\'
     $full = Join-Path $tasksRoot $relPath
+    Assert-Tiny11InsideImage -ImageRoot $ScratchDir -Path $full
 
     Remove-Tiny11OfflineTaskRegistration -RelPath $relPath
 

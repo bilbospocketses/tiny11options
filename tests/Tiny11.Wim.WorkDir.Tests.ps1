@@ -69,6 +69,17 @@ Describe 'Initialize-Tiny11WorkDir' {
         { Initialize-Tiny11WorkDir -Path $script:source, $script:mount } | Should -Throw -ExpectedMessage "*still mounted at '$($script:mount)'*in use*"
         Join-Path $script:source 'install.wim' | Should -Exist
     }
+    It 'stops, and discards and deletes nothing, when an image of another build is mounted inside one of them' {
+        # An older build left "source"; a later one used a folder in it as its scratch folder.
+        Initialize-Tiny11WorkDir -Path $script:mount, $script:source
+        $nested = Join-Path $script:source 'nested/scratchdir'
+        New-Item -ItemType Directory -Path $nested | Out-Null
+        Set-Content -LiteralPath (Join-Path $nested 'a.dll') -Value 'x'
+        $script:mounted = @($nested)
+        { Initialize-Tiny11WorkDir -Path $script:mount, $script:source } | Should -Throw -ExpectedMessage "*mounted at '$nested', inside '$($script:source)'*"
+        Should -Invoke -CommandName 'Dismount-WindowsImage' -ModuleName 'Tiny11.Wim' -Times 0 -Exactly
+        Join-Path $nested 'a.dll' | Should -Exist
+    }
     It 'works in a scratch folder with [ ] in its name' {
         $d = Join-Path $script:scratch '[iso] work/source'
         Initialize-Tiny11WorkDir -Path $d
@@ -83,6 +94,8 @@ Describe 'Remove-Tiny11WorkDir' {
     BeforeEach {
         $script:dir = Join-Path $TestDrive "$([guid]::NewGuid())/source"
         Initialize-Tiny11WorkDir -Path $script:dir
+        $script:mounted = @()
+        Mock -CommandName 'Get-WindowsImage' -ModuleName 'Tiny11.Wim' -MockWith { @($script:mounted | ForEach-Object { [pscustomobject]@{ Path = $_ } }) }
         Mock -CommandName 'Invoke-Takeown' -ModuleName 'Tiny11.Wim' -MockWith { }
         Mock -CommandName 'Invoke-Icacls'  -ModuleName 'Tiny11.Wim' -MockWith { }
     }
@@ -98,6 +111,23 @@ Describe 'Remove-Tiny11WorkDir' {
         Set-Content -LiteralPath (Join-Path $script:dir 'mine.txt') -Value 'x'
         { Remove-Tiny11WorkDir -Path $script:dir } | Should -Throw -ExpectedMessage '*not created by this version of tiny11options*delete it yourself*'
         Join-Path $script:dir 'mine.txt' | Should -Exist
+    }
+    It 'deletes nothing while an image is mounted <Where>' -ForEach @(@{ Where = 'at the folder'; Below = '' }, @{ Where = 'somewhere below it'; Below = '/nested/mount/' }) {
+        Set-Content -LiteralPath (Join-Path $script:dir 'install.wim') -Value 'x'
+        $script:mounted = @("$($script:dir)$Below")
+        { Remove-Tiny11WorkDir -Path $script:dir } | Should -Throw -ExpectedMessage "*was not deleted, because an image is mounted at '$($script:mounted[0].TrimEnd('/') -replace '/', [System.IO.Path]::DirectorySeparatorChar)'*"
+        Join-Path $script:dir 'install.wim' | Should -Exist
+        "$($script:dir).tiny11" | Should -Exist
+    }
+    It 'is not kept back by a mount in a folder whose name only begins the same' {
+        $script:mounted = @("$($script:dir)2", "$($script:dir)2/mount")
+        Remove-Tiny11WorkDir -Path $script:dir
+        $script:dir | Should -Not -Exist
+    }
+    It 'deletes nothing when DISM does not say what is mounted' {
+        Mock -CommandName 'Get-WindowsImage' -ModuleName 'Tiny11.Wim' -MockWith { throw 'no DISM' }
+        { Remove-Tiny11WorkDir -Path $script:dir } | Should -Throw -ExpectedMessage '*DISM does not say what is mounted*no DISM*'
+        $script:dir | Should -Exist
     }
     It 'drops a marker whose folder is already gone' {
         Remove-Item -LiteralPath $script:dir -Recurse

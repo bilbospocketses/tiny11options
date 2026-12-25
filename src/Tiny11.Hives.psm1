@@ -55,6 +55,44 @@ function Invoke-Tiny11HostTool {
     [pscustomobject]@{ ExitCode = $exit; Output = @($out | ForEach-Object { "$_" }) }
 }
 
+# ---------- Paths inside a mounted image ----------
+
+function Assert-Tiny11InsideImage {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ImageRoot, [Parameter(Mandatory)][string]$Path, [switch]$IncludeTarget)
+    # Throws when a folder between the root of the mounted image and $Path is a link. Links in an
+    # image have absolute targets, and on the build PC those are its own folders: with a link at
+    # "Program Files (x86)\Microsoft", deleting ...\Microsoft\Edge deletes Edge from this PC. The
+    # tools' own switches do not help, because they only look at $Path and what is below it. So
+    # this comes first, on the real path, before a short path leads around the folders above.
+    #
+    # A link at $Path itself is the caller's: a step that deletes removes the link. A step that
+    # writes or loads the file goes through it, and passes -IncludeTarget.
+    $separator = [System.IO.Path]::DirectorySeparatorChar
+    $root = [System.IO.Path]::GetFullPath($ImageRoot.Replace([char]'\', $separator)).TrimEnd('\', '/')
+    $full = [System.IO.Path]::GetFullPath($Path.Replace([char]'\', $separator))
+    if (-not $full.StartsWith("$root$separator", [StringComparison]::OrdinalIgnoreCase)) { throw "'$Path' is not inside the image at '$ImageRoot', so it was left alone." }
+    $names = $full.Substring($root.Length).Split([char[]]'\/', [StringSplitOptions]::RemoveEmptyEntries)
+    $at = $root
+    for ($i = 0; $i -lt $names.Count; $i++) {
+        if ($i -eq $names.Count - 1 -and -not $IncludeTarget) { return }
+        $at = "$at$separator$($names[$i])"
+        try { $item = Get-Item -LiteralPath $at -Force -ErrorAction Stop }
+        catch { if ($_.CategoryInfo.Category -eq 'ObjectNotFound') { return }; throw }     # not there, so nothing below it either
+        # By the kind of link and not by the attribute: other files and folders can have that too.
+        if ($item.LinkType -in 'Junction', 'SymbolicLink') {
+            throw "'$at' in the image is a link to '$(Get-LinkTarget -Item $item)'. On this PC that is not a part of the image, so nothing behind it was touched. The source is not a plain Windows image."
+        }
+    }
+}
+
+function Get-LinkTarget {
+    param([Parameter(Mandatory)] $Item)
+    # Where a link leads. Windows PowerShell gives a collection and PowerShell 7 a text, and the
+    # target of a junction can be in the raw form \??\C:\...
+    "$(@($Item.Target)[0])" -replace '^\\(\?\?|\\\?)\\', ''
+}
+
 # ---------- Short paths ----------
 # Windows PowerShell 5.1, takeown and icacls refuse paths of 260 characters and more, unless the
 # PC has long paths switched on. A Windows image alone has paths of over 250, and WinSxS under
@@ -85,17 +123,32 @@ function New-AdminFolder {
 function Test-AdminFolder {
     param([Parameter(Mandatory)][string]$Path)
     # Is this a real folder that New-AdminFolder made? Someone else cannot give a folder to the
-    # Administrators group, so the owner tells ours from one that only has the same name.
+    # Administrators group, so the owner tells ours from one that only has the same name. One
+    # whose rights cannot be read is not ours either.
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     if ($item -isnot [System.IO.DirectoryInfo] -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
     # Not Get-Acl: Windows PowerShell can fail to load it when it inherits the module folder of
     # PowerShell 7 (PSModulePath), for example from a program started in a PowerShell 7 window.
     $parts = [System.Security.AccessControl.AccessControlSections]'Owner, Access'
-    if ($PSVersionTable.PSVersion.Major -ge 6) { $acl = [System.IO.FileSystemAclExtensions]::GetAccessControl($item, $parts) }
-    else { $acl = $item.GetAccessControl($parts) }
+    try { $acl = Get-FolderAcl -Item $item -Parts $parts } catch { return $false }
     if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-32-544') { return $false }
     $others = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -notin 'S-1-5-32-544', 'S-1-5-18' })
     $others.Count -eq 0
+}
+
+function Get-FolderAcl {
+    param($Item, [System.Security.AccessControl.AccessControlSections]$Parts)
+    if ($PSVersionTable.PSVersion.Major -ge 6) { [System.IO.FileSystemAclExtensions]::GetAccessControl($Item, $Parts) }
+    else { $Item.GetAccessControl($Parts) }
+}
+
+function Test-SameFolder {
+    param([string]$One, [string]$Other)
+    # GetFullPath first, and the end trimmed only after it: "C:" without its backslash is the
+    # current folder of that drive.
+    if (-not $One -or -not $Other) { return $false }
+    $full = @(foreach ($path in $One, $Other) { [System.IO.Path]::GetFullPath($path).TrimEnd('\', '/') })
+    $full[0] -ieq $full[1]
 }
 
 function New-ShortLink {
@@ -110,12 +163,18 @@ function New-ShortLink {
         try { [System.IO.Directory]::Delete($folder) } catch { Write-Verbose "'$folder' stays: $($_.Exception.Message)" }     # not recursive
         throw "'$folder' does not have the owner and rights it was created with"
     }
-    # Some versions of New-Item read [ ] in a target as a wildcard. What counts is whether the
-    # link leads to the right folder.
+    # Some versions of New-Item read [ ] in a target as a wildcard, and then the link to
+    # "work[1]" can lead to "work1", which may well have a folder $Leaf too. So what counts is
+    # where the link leads.
     $reason = $null
     foreach ($text in @($Target, [WildcardPattern]::Escape($Target)) | Select-Object -Unique) {
         try { New-FolderLink -Path $link -Target $text } catch { if (-not $reason) { $reason = $_.Exception.Message } }
-        if (Test-Path -LiteralPath (Join-Path $link $Leaf)) { return $link }
+        $made = Get-Item -LiteralPath $link -Force -ErrorAction SilentlyContinue
+        if ($made) {
+            $leadsTo = Get-LinkTarget -Item $made
+            if ((Test-SameFolder $leadsTo $Target) -and (Test-Path -LiteralPath (Join-Path $link $Leaf))) { return $link }
+            if (-not $reason) { $reason = "the link leads to '$leadsTo' and not to '$Target'" }
+        }
         Remove-FolderLink -Path $link
     }
     Remove-ShortLink -Link $link
@@ -194,7 +253,7 @@ function Remove-Tiny11ShortLink {
         if ($folder.Name -notmatch '^t11-[0-9a-f]{8}$' -or -not (Test-AdminFolder -Path $folder.FullName)) { continue }
         $link = Get-Item -LiteralPath (Join-Path $folder.FullName 'l') -Force -ErrorAction SilentlyContinue
         if (-not $link -or -not ($link.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { continue }
-        if (-not (Test-WorkFolderTarget -Target (@($link.Target)[0] -replace '^\\\?\?\\', ''))) { continue }
+        if (-not (Test-WorkFolderTarget -Target (Get-LinkTarget -Item $link))) { continue }
         try { Remove-ShortLink -Link $link.FullName } catch { Write-Warning "The folder link '$($link.FullName)' could not be removed: $($_.Exception.Message)" }
     }
 }
@@ -245,8 +304,11 @@ function Exit-Tiny11BuildLock {
     # Runs in finally blocks, so it never throws. A lock that is not released here is released
     # by Windows when the process ends.
     if (-not $Lock) { return }
-    try { $Lock.ReleaseMutex() } catch { Write-Warning "The build lock could not be released: $($_.Exception.Message)" }
+    $problem = $null
+    try { $Lock.ReleaseMutex() } catch { $problem = $_.Exception.Message }
     $Lock.Dispose()
+    # Last: on Ctrl+C, output can end the block that calls this.
+    if ($problem) { Write-Warning "The build lock could not be released: $problem" }
 }
 
 function Test-Tiny11LegacyQuoting {
@@ -333,6 +395,8 @@ function Mount-Tiny11Hive {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Hive, [Parameter(Mandatory)][string]$ScratchDir)
     $path = Resolve-Tiny11HivePath -Hive $Hive -ScratchDir $ScratchDir
+    # Through a link at Users\Default, the edits would go to the profile of this PC.
+    Assert-Tiny11InsideImage -ImageRoot $ScratchDir -Path $path -IncludeTarget
     Invoke-RegCommand 'load' (Get-Tiny11HiveMountKey -Hive $Hive) $path
 }
 
@@ -348,14 +412,31 @@ function Mount-Tiny11AllHives {
     foreach ($h in $HiveMap.Keys) { Mount-Tiny11Hive -Hive $h -ScratchDir $ScratchDir }
 }
 
+function Dismount-LoadedHive {
+    param([Parameter(Mandatory)][string]$Hive)
+    # Unloads one hive when it is loaded, and returns what went wrong, or nothing. Never throws,
+    # because the other hives have to go as well. Three tries: a virus scanner or the search
+    # indexer can have the file open for a moment, and one hive left loaded keeps DISM from
+    # unmounting the image.
+    $problem = $null
+    foreach ($wait in 0, 1, 2) {
+        if ($wait) { Start-Sleep -Seconds $wait }
+        try {
+            if (-not (Test-Tiny11HiveLoaded -Hive $Hive)) { return }
+            Dismount-Tiny11Hive -Hive $Hive
+            return
+        } catch { $problem = $_.Exception.Message }
+    }
+    $problem
+}
+
 function Dismount-Tiny11AllHives {
     [CmdletBinding()] param()
     # Only what is loaded: a build can stop between two loads, and `reg unload` of a hive
-    # that is not there is an error.
-    foreach ($h in $HiveMap.Keys) {
-        if (-not (Test-Tiny11HiveLoaded -Hive $h)) { continue }
-        try { Dismount-Tiny11Hive -Hive $h } catch { Write-Warning "Failed to unload hive ${h}: $_" }
-    }
+    # that is not there is an error. The warnings come after the last hive: this runs in finally
+    # blocks, and on Ctrl+C the first output can end the block.
+    $problems = @(foreach ($h in $HiveMap.Keys) { $problem = Dismount-LoadedHive -Hive $h; if ($problem) { "Failed to unload hive ${h}: $problem" } })
+    foreach ($text in $problems) { Write-Warning $text }
 }
 
 function Clear-Tiny11StaleHives {
@@ -368,10 +449,9 @@ function Clear-Tiny11StaleHives {
     # hive is exactly the case where a Test-Path probe would open a fresh in-process handle.
     $ErrorActionPreference = 'Continue'
     foreach ($h in $HiveMap.Keys) {
-        if (Test-Tiny11HiveLoaded -Hive $h) {
-            try { Dismount-Tiny11Hive -Hive $h } catch { Write-Warning "Stale-hive recovery: could not unload HKLM\z${h}: $_" }
-        }
+        $problem = Dismount-LoadedHive -Hive $h
+        if ($problem) { Write-Warning "Stale-hive recovery: could not unload HKLM\z${h}: $problem" }
     }
 }
 
-Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Use-Tiny11ShortPath, Get-Tiny11RealPath, Remove-Tiny11ShortLink, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, ConvertTo-Tiny11MarkerJson, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives
+Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Assert-Tiny11InsideImage, Use-Tiny11ShortPath, Get-Tiny11RealPath, Remove-Tiny11ShortLink, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, ConvertTo-Tiny11MarkerJson, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives

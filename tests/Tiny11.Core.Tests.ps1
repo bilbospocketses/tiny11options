@@ -187,18 +187,19 @@ Describe 'Get-Tiny11CoreRegistryTweaks' {
         $bypass | Where-Object { $_.Name -eq 'BypassSecureBootCheck' } | Should -Not -BeNullOrEmpty
         $bypass | Where-Object { $_.Name -eq 'BypassRAMCheck' } | Should -Not -BeNullOrEmpty
     }
-    It 'Core reg.exe call sites pre-escape embedded " for PS 5.1 quoting (regression guard for Finding 2)' {
-        # P4 smoke surfaced: the Finding-2 fix applied to Tiny11.Actions.Registry
-        # did NOT cover Core, which has its own inline reg.exe write loops at
-        # lines ~1294 and ~1415. Both sites must pre-escape value-side double
-        # quotes via -replace '"', '\"' before invoking reg.exe; otherwise
-        # ConfigureStartPins (value contains " ") lands as '{pinnedList: [{}]}'
-        # in the offline SOFTWARE hive instead of '{"pinnedList": [{}]}'.
-        $coreSource = Get-Content (Join-Path $PSScriptRoot '..' 'src' 'Tiny11.Core.psm1') -Raw
-        # No reg.exe 'add' call should pass $t.Value directly without escape;
-        # all such call sites must use $regValue (the escaped variant).
-        $coreSource | Should -Not -Match "'add'[^|]*'/d' \`$t\.Value '/f'"
-        # ConfigureStartPins (with embedded ") must be in the tweaks table.
+    It 'gives reg.exe the value of ConfigureStartPins so that its quotes arrive (escaped by us: <Legacy>)' -ForEach @(
+        @{ Legacy = $true;  Expected = '{\"pinnedList\": [{}]}' }
+        @{ Legacy = $false; Expected = '{"pinnedList": [{}]}' }
+    ) {
+        # Windows PowerShell 5.1 passes a quote inside an argument on without escaping it, and
+        # {pinnedList: [{}]} would land in the hive. PowerShell 7.3 and later escape it themselves.
+        # This test once searched the source text for a variable name, and went blind with a rename.
+        Mock -ModuleName Tiny11.Hives Test-Tiny11LegacyQuoting { $Legacy }
+        $script:sent = $null
+        Mock -ModuleName Tiny11.Core Invoke-RegCommand { $script:sent = $RegArgs }
+        & (Get-Module Tiny11.Core) { param($Tweak) Set-CoreRegistryTweak -Tweak $Tweak } ($script:tweaks | Where-Object Name -eq 'ConfigureStartPins')
+        $script:sent[0] | Should -Be 'add'
+        $script:sent[[array]::IndexOf($script:sent, '/d') + 1] | Should -BeExactly $Expected
         ($script:tweaks | Where-Object Name -eq 'ConfigureStartPins').Value | Should -Match '"pinnedList"'
     }
 

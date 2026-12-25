@@ -589,10 +589,9 @@ function Remove-CoreImageItem {
     )
     $delete = {
         param($Item)
-        if ($Recurse) {
-            Remove-Tiny11FolderLink -Path $Item     # throws when a link could be left, and that ends the build
-            if (-not (Test-Path -LiteralPath $Item)) { return }     # it was a link itself
-        }
+        # For a single file too: through a link, takeown and icacls would change a file of this PC.
+        Remove-Tiny11FolderLink -Path $Item     # throws when a link could be left, and that ends the build
+        if (-not (Test-Path -LiteralPath $Item)) { return }     # it was a link itself
         if ($TakeOwnership) {
             Invoke-CoreTakeown -Path $Item -Recurse:$Recurse | Out-Null
             Invoke-CoreIcacls  -Path $Item -Recurse:$Recurse | Out-Null
@@ -1201,6 +1200,10 @@ function Install-Tiny11CorePostBootCleanup {
     )
 
     $scriptDir = Join-Path $MountDir 'Windows\Setup\Scripts'
+    foreach ($f in 'SetupComplete.cmd', 'SetupComplete.orig.cmd', 'tiny11-wu-enforce.ps1', 'tiny11-wu-enforce.xml', 'tiny11-cleanup.ps1', 'tiny11-cleanup.xml') {
+        Assert-Tiny11InsideImage -ImageRoot $MountDir -Path (Join-Path $scriptDir $f) -IncludeTarget
+    }
+    Assert-Tiny11InsideImage -ImageRoot $MountDir -Path (Join-Path $MountDir 'Windows\Panther\unattend.xml') -IncludeTarget
     if (-not (Test-Path -LiteralPath $scriptDir)) {
         New-Item -ItemType Directory -Path $scriptDir -Force | Out-Null
     }
@@ -1309,6 +1312,7 @@ function Invoke-Tiny11CoreWinSxsWipe {
         [Parameter(Mandatory)][string]$ScratchDir,
         [Parameter(Mandatory)][ValidateSet('amd64', 'arm64')][string]$Architecture
     )
+    Assert-Tiny11InsideImage -ImageRoot $ScratchDir -Path (Join-Path $ScratchDir 'Windows\WinSxS') -IncludeTarget
     # By a short path: WinSxS is the deepest folder that a build walks.
     Use-Tiny11ShortPath -Path (Join-Path $ScratchDir 'Windows\WinSxS') -Script { param($WinSxs) Invoke-WinSxsWipeStep -WindowsDir (Split-Path -Parent $WinSxs) -Architecture $Architecture }
 }
@@ -1460,6 +1464,10 @@ function Invoke-Tiny11CoreBuildPipeline {
     Write-CoreLog '==== Invoke-Tiny11CoreBuildPipeline start ===='
     Write-CoreLog "Pipeline params: Source=$Source ImageIndex=$ImageIndex ScratchDir=$ScratchDir OutputIso=$OutputIso EnableNet35=$EnableNet35 UnmountSource=$UnmountSource FastBuild=$FastBuild"
 
+    # THE RULE FOR EVERY FINALLY BLOCK BELOW: first everything that has to happen, then what there
+    # is to say. On Ctrl+C the pipeline is already stopped when a finally block runs, and the
+    # first output in it, a progress line or a warning, can end the block at once. try/catch does
+    # not help.
     # Wrap ProgressCallback so every phase transition lands in the log without touching every call site.
     $userProgressCallback = $ProgressCallback
     $ProgressCallback = {
@@ -1490,7 +1498,7 @@ function Invoke-Tiny11CoreBuildPipeline {
 
     # Before anything is written: stops when one of the two folders is someone else's, and
     # clears what an earlier build of ours left in them.
-    Initialize-Tiny11WorkDir -Path $sourceDir, $mountDir
+    Initialize-Tiny11WorkDir -Path $mountDir, $sourceDir
 
     # What the last step needs, before the long work: a PC without internet, or an output
     # drive that is not there, fails now and not after half an hour.
@@ -1533,14 +1541,14 @@ function Invoke-Tiny11CoreBuildPipeline {
     $mountResult = Invoke-CoreDism -Arguments @('/English', '/Mount-Image', "/ImageFile:$installWim", "/Index:$wimIndex", "/MountDir:$mountDir")
     if ($mountResult.ExitCode -ne 0) { throw "DISM /Mount-Image failed: $($mountResult.Output)" }
 
-    # Emit a mount-state marker so the UI can surface the "Run cleanup automatically"
-    # button on cancel/error. The marker carries the mount + source paths because the
-    # cleanup script needs both; carrying them inline avoids JS having to derive paths
-    # from $ScratchDir (which differs between Core and Worker layouts).
-    & $ProgressCallback @{ phase='mount-state'; step="install.wim mounted at $mountDir"; percent=10; mountActive=$true; mountDir=$mountDir; sourceDir=$sourceDir }
-
     $pipelineSucceeded = $false
     try {
+        # Emit a mount-state marker so the UI can surface the "Run cleanup automatically"
+        # button on cancel/error. The marker carries the mount + source paths because the
+        # cleanup script needs both; carrying them inline avoids JS having to derive paths
+        # from $ScratchDir (which differs between Core and Worker layouts).
+        & $ProgressCallback @{ phase='mount-state'; step="install.wim mounted at $mountDir"; percent=10; mountActive=$true; mountDir=$mountDir; sourceDir=$sourceDir }
+
         # Phase 3: detect language code from mounted image (used by system-package patterns).
         # See Get-Tiny11CoreLanguageCodeFromDismIntl for the BCP-47-aware regex and
         # the rationale for accepting longer tags than the legacy 5-char xx-XX form.
@@ -1628,6 +1636,7 @@ function Invoke-Tiny11CoreBuildPipeline {
         $fsTargets = Get-Tiny11CoreFilesystemTargets
         foreach ($t in $fsTargets) {
             $abs = Join-Path $mountDir $t.RelPath
+            Assert-Tiny11InsideImage -ImageRoot $mountDir -Path $abs
             if (Test-Path -LiteralPath $abs) {
                 # Honour $t.Recurse for takeown/icacls — upstream uses /R only on directories (lines 186-208 + 224-226),
                 # not on the OneDriveSetup.exe file (lines 217-220). takeown rejects `/R` on a file with
@@ -1638,14 +1647,17 @@ function Invoke-Tiny11CoreBuildPipeline {
 
         # WinRE.wim — delete-then-create-empty pattern (upstream lines 212-216)
         $winreWim = Join-Path $mountDir 'Windows\System32\Recovery\winre.wim'
+        Assert-Tiny11InsideImage -ImageRoot $mountDir -Path $winreWim
         if (Test-Path -LiteralPath $winreWim) {
+            Remove-Tiny11FolderLink -Path $winreWim     # when the file itself is a link, only that goes
             $recoveryDir = Join-Path $mountDir 'Windows\System32\Recovery'
             # The folder and the one file, not the tree: nothing else in there is touched.
             foreach ($p in $recoveryDir, $winreWim) {
+                if (-not (Test-Path -LiteralPath $p)) { continue }
                 Invoke-CoreTakeown -Path $p | Out-Null
                 Invoke-CoreIcacls  -Path $p | Out-Null
             }
-            Remove-Item -LiteralPath $winreWim -Force
+            if (Test-Path -LiteralPath $winreWim) { Remove-Item -LiteralPath $winreWim -Force }
             New-Item -Path $winreWim -ItemType File -Force | Out-Null
         }
 
@@ -1700,9 +1712,9 @@ function Invoke-Tiny11CoreBuildPipeline {
 
             # The registry half of phase 17, here because it needs the SOFTWARE hive.
             foreach ($t in Get-Tiny11CoreScheduledTaskTargets) { Remove-Tiny11OfflineTaskRegistration -RelPath $t.RelPath }
+            & $ProgressCallback @{ phase='registry-unload'; step='Unloading hives'; percent=81 }
         }
         finally {
-            & $ProgressCallback @{ phase='registry-unload'; step='Unloading hives'; percent=81 }
             Dismount-Tiny11AllHives
         }
 
@@ -1712,6 +1724,7 @@ function Invoke-Tiny11CoreBuildPipeline {
         & $ProgressCallback @{ phase='scheduled-task-cleanup'; step="Removing $($taskTargets.Count) scheduled task definitions"; percent=82 }
         foreach ($t in $taskTargets) {
             $abs = Join-Path $mountDir "Windows\System32\Tasks\$($t.RelPath)"
+            Assert-Tiny11InsideImage -ImageRoot $mountDir -Path $abs
             if (Test-Path -LiteralPath $abs) {
                 Remove-CoreImageItem -Path $abs -Name "Tasks\$($t.RelPath)" -Recurse $t.Recurse -TakeOwnership $false
             }
@@ -1737,13 +1750,13 @@ function Invoke-Tiny11CoreBuildPipeline {
             -PostBootCleanupResolvedSelections $ResolvedSelections `
             -PostBootCleanupEnabled $InstallPostBootCleanup
 
+        # Announced here and not in the finally block, see the rule at the top.
+        & $ProgressCallback @{ phase='unmount-install'; step='Unmounting install.wim with /Commit'; percent=86 }
         $pipelineSucceeded = $true
     }
     finally {
         # Phase 19: unmount-install (commit on success, discard on failure; upstream lines 482-483)
         # OOS-7 — /Discard on pipeline failure protects against committing partially-corrupt edits; upstream always /Commits.
-        $unmountFlag = if ($pipelineSucceeded) { '/Commit' } else { '/Discard' }
-        & $ProgressCallback @{ phase='unmount-install'; step="Unmounting install.wim with $unmountFlag"; percent=86 }
         $unmount = Dismount-CoreImage -MountDir $mountDir -Save $pipelineSucceeded
         # The UI offers its cleanup button and commands only while mountActive is true, so the
         # marker says what DISM confirmed and not what was attempted.
@@ -1788,10 +1801,10 @@ function Invoke-Tiny11CoreBuildPipeline {
     if ($bootMountResult.ExitCode -ne 0) {
         throw "DISM /Mount-Image (boot.wim index 2) failed (exit $($bootMountResult.ExitCode)): $($bootMountResult.Output)"
     }
-    # Brief second mount window (boot.wim) — cleanup applies to same $mountDir path.
-    & $ProgressCallback @{ phase='mount-state'; step="boot.wim mounted at $mountDir"; percent=93; mountActive=$true; mountDir=$mountDir; sourceDir=$sourceDir }
     $bootSucceeded = $false
     try {
+        # Brief second mount window (boot.wim) — cleanup applies to same $mountDir path.
+        & $ProgressCallback @{ phase='mount-state'; step="boot.wim mounted at $mountDir"; percent=93; mountActive=$true; mountDir=$mountDir; sourceDir=$sourceDir }
         try {
             Mount-Tiny11AllHives -ScratchDir $mountDir
             # Apply only the bypass-sysreqs subset to the setup image

@@ -69,6 +69,7 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
             fail = @{}              # what DISM refuses: 'commit install.wim', 'discard', 'appx', 'wiminfo' ...
             failReg = $null; failHiveLoad = $false; arch = 'x64'
             apps = @('Microsoft.BingNews_4.5_x64')
+            onMount = $null         # what else is in the image: runs when install.wim gets mounted
         }
 
         Mock -ModuleName Tiny11.Core Start-Sleep { }
@@ -107,6 +108,7 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
                     foreach ($d in 'Catalogs', 'Manifests', "$(if ($script:sim.arch -eq 'x64') { 'amd64' } else { 'arm64' })_microsoft-windows-servicingstack_31bf3856ad364e35_10.0.1", 'amd64_junk_1') {
                         New-Item -ItemType Directory -Force -Path (Join-Path $script:mount "Windows/WinSxS/$d") | Out-Null
                     }
+                    if ($script:sim.onMount -and $script:sim.mounted -eq 'install.wim') { & $script:sim.onMount }
                 }
                 '*/Unmount-Image*' {
                     $verb = if ($Arguments -contains '/Commit') { 'commit' } else { 'discard' }
@@ -239,6 +241,38 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
     It 'removes the listed apps through the logged DISM wrapper' {
         Invoke-Sim
         @($script:sim.log | Where-Object { $_ -like '*/Remove-ProvisionedAppxPackage /PackageName:Microsoft.BingNews_4.5_x64' }).Count | Should -Be 1
+    }
+    It 'stops, and saves nothing, when <Link> in the image is a link to a folder of this PC' -ForEach @(
+        @{ Link = 'Program Files (x86)/Microsoft'; File = 'Edge/msedge.exe' }
+        @{ Link = 'Windows/System32/Recovery';     File = 'winre.wim' }
+        @{ Link = 'Windows/System32/Tasks';        File = 'Microsoft/Windows/Chkdsk/Proxy' }
+    ) {
+        $pc = Join-Path $script:scratch 'host'
+        New-Item -ItemType File -Force -Path (Join-Path $pc $File) -Value 'host data' | Out-Null
+        $mount = $script:mount
+        $script:sim.onMount = {
+            $at = Join-Path $mount $Link
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $at) | Out-Null
+            New-Item -ItemType $(if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }) -Path $at -Target $pc | Out-Null
+        }.GetNewClosure()
+        Invoke-Sim
+        $script:sim.error | Should -Match 'is a link to .*nothing behind it was touched'
+        Get-Content -LiteralPath (Join-Path $pc $File) | Should -Be 'host data'
+        @($script:sim.log | Where-Object { $_ -like '*/Commit*' }) | Should -BeNullOrEmpty
+        $script:sim.mounted | Should -BeNullOrEmpty
+    }
+    It 'empties winre.wim without touching a file of this PC that it is a link to' {
+        $pcFile = Join-Path $script:scratch 'host.wim'
+        Set-Content -LiteralPath $pcFile -Value 'host data'
+        $winre = Join-Path $script:mount 'Windows/System32/Recovery/winre.wim'
+        $script:sim.onMount = {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $winre) | Out-Null
+            New-Item -ItemType SymbolicLink -Path $winre -Target $pcFile | Out-Null
+        }.GetNewClosure()
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+        @($script:sim.log | Where-Object { $_ -match '^(takeown|icacls)' -and $_ -match 'winre\.wim' }) | Should -BeNullOrEmpty
+        Get-Content -LiteralPath $pcFile | Should -Be 'host data'
     }
     It 'leaves an app whose name only begins with, or contains, one on the list' {
         $script:sim.apps = 'Microsoft.Windows.Copilot_1.0_x64__8w', 'Microsoft.Windows.CopilotStudio_1.0_x64__8w', 'Contoso.Microsoft.Windows.Copilot_1.0_x64__ab'

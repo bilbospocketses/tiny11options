@@ -62,12 +62,37 @@ Describe 'Use-Tiny11ShortPath' {
         Get-Link | Should -BeNullOrEmpty
         Should -Invoke -ModuleName Tiny11.Hives New-FolderLink -Times 0 -Exactly
     }
-    It 'does not use a link that leads somewhere else' {
+    It 'does not use a link that leads somewhere else, also when a folder of the same name is there' {
         $other = New-Item -ItemType Directory -Path (Join-Path $env:ProgramData 'other')
+        New-Item -ItemType Directory -Path (Join-Path $other 'Windows') | Out-Null
         Mock -ModuleName Tiny11.Hives New-FolderLink { New-Item -ItemType $script:linkType -Path $Path -Target $other.FullName | Out-Null }
-        Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $Short } -WarningAction SilentlyContinue | Should -Be $script:windows
+        Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $Short } -WarningVariable w -WarningAction SilentlyContinue | Should -Be $script:windows
+        "$w" | Should -Match "the link leads to '.*other' and not to '.*image'"
         Get-Link | Should -BeNullOrEmpty
-        $other.FullName | Should -Exist
+        Join-Path $other 'Windows' | Should -Exist
+    }
+    It 'gets the right folder where New-Item reads [ ] in a target as a wildcard' {
+        # Windows PowerShell 5.1 can: "an [iso] image" also stands for "an i image", and that one is the user's.
+        $neighbor = Join-Path $env:ProgramData 'elsewhere/an i image'
+        New-Item -ItemType Directory -Path (Join-Path $neighbor 'Windows') | Out-Null
+        Set-Content -LiteralPath (Join-Path $neighbor 'Windows/keep.txt') -Value 'data of the user'
+        Mock -ModuleName Tiny11.Hives New-FolderLink {
+            $found = @(Get-ChildItem -LiteralPath (Join-Path $env:ProgramData 'elsewhere') -Directory | Where-Object { $_.FullName -like $Target })
+            [System.IO.Directory]::CreateSymbolicLink($Path, $found[0].FullName) | Out-Null
+        }
+        Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) Remove-Item -LiteralPath $Short -Recurse -Force }
+        $script:windows | ForEach-Object { Test-Path -LiteralPath $_ } | Should -BeFalse
+        Get-Content -LiteralPath (Join-Path $neighbor 'Windows/keep.txt') | Should -Be 'data of the user'
+        Get-Link | Should -BeNullOrEmpty
+    }
+    It 'takes a link to the root of a drive for what it is' {
+        # Trimmed before GetFullPath, "C:\" becomes "C:", which is the current folder of the drive.
+        & (Get-Module Tiny11.Hives) {
+            $root = [System.IO.Path]::GetPathRoot((Get-Location).ProviderPath)
+            Test-SameFolder $root $root
+            Test-SameFolder $root (Get-Location).ProviderPath
+            Test-SameFolder '' ''
+        } | Should -Be @($true, $false, $false)
     }
     It 'gives the real path back for a message, during the step only' {
         $said = Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $script:short = $Short; Get-Tiny11RealPath -Text "takeown on '$Short' failed" }
@@ -99,6 +124,7 @@ Describe 'Every step that walks or deletes a deep folder of the image uses the s
             Mock -ModuleName $m Use-Tiny11ShortPath { $script:seen.Add("short $Path"); & $Script $Path; $script:seen.Add('end') }
             Mock -ModuleName $m Remove-Tiny11FolderLink { $script:seen.Add('links') }
         }
+        Mock -ModuleName Tiny11.Wim Get-WindowsImage { }     # DISM has nothing mounted
         Mock -ModuleName Tiny11.Core Start-CoreProcess {
             $script:seen.Add($FileName)
             if ($FileName -eq 'robocopy.exe') { Invoke-RobocopyStandIn -Arguments $Arguments } else { [pscustomobject]@{ ExitCode = 0; Output = '' } }
@@ -136,6 +162,7 @@ Describe 'Every step that walks or deletes a deep folder of the image uses the s
 # than 259 again, so the folders in it that are too deep go first, each through a link of its own.
 Describe 'Remove-Tiny11WorkDir on a folder too deep for one link' {
     BeforeEach {
+        Mock -ModuleName Tiny11.Wim Get-WindowsImage { }     # DISM has nothing mounted
         $script:dir = Join-Path $TestDrive "$([guid]::NewGuid())/mount"
         $script:deep = Join-Path $script:dir 'Program Files/WindowsApps/package'
         New-Item -ItemType Directory -Force -Path $script:deep, (Join-Path $script:dir 'Windows') | Out-Null

@@ -207,6 +207,9 @@ if (-not (Test-IsAdmin)) {
     exit
 }
 
+# Started as administrator, the script did not go through Invoke-SelfElevate, which makes the
+# paths absolute, and Windows mounts an ISO only by its full path.
+$Source = (Resolve-BoundPath -Bound @{ Source = $Source }).Source
 if (-not $ScratchDir) { $ScratchDir = $PSScriptRoot }
 if (-not $OutputPath) { $OutputPath = Join-Path $ScratchDir 'tiny11.iso' }
 $catalogPath = Join-Path $PSScriptRoot 'catalog\catalog.json'

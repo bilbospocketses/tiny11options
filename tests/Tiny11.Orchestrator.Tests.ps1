@@ -98,6 +98,30 @@ Describe "Resolve-BoundPath" {
     }
 }
 
+Describe 'tiny11maker.ps1 started as administrator' {
+    It 'mounts a relative -Source by its full path' {
+        # The script itself, beside modules that only say what they were asked: it runs in a process of
+        # its own, and stops at the mount. Windows mounts an ISO only by its full path.
+        $app = Join-Path $TestDrive 'app'
+        New-Item -ItemType Directory -Path (Join-Path $app 'src') | Out-Null
+        $text = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../tiny11maker.ps1')
+        $admin = [regex]::Match($text, '(?s)function Test-IsAdmin \{.*?\r?\n\}')
+        $admin.Success | Should -BeTrue
+        Set-Content -LiteralPath (Join-Path $app 'tiny11maker.ps1') -Value $text.Replace($admin.Value, 'function Test-IsAdmin { $true }')
+        foreach ($m in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '../src') -Filter '*.psm1') { Set-Content -LiteralPath (Join-Path $app "src/$($m.Name)") -Value '' }
+        Set-Content -LiteralPath (Join-Path $app 'src/Tiny11.Iso.psm1') -Value 'function Mount-Tiny11Source { param($InputPath) Write-Host "mount=$InputPath"; exit 7 }; function Get-CimInstance { [pscustomobject]@{ ParentProcessId = 0 } }'
+        Set-Content -LiteralPath (Join-Path $app 'src/Tiny11.Catalog.psm1') -Value 'function Get-Tiny11Catalog { param($Path) }'
+        $work = Join-Path $TestDrive 'where the user is'
+        New-Item -ItemType Directory -Path $work | Out-Null
+        $shell = if ($IsWindows) { Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' } else { (Get-Process -Id $PID).Path }
+        Push-Location -LiteralPath $work
+        try { $said = & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $app 'tiny11maker.ps1') -Source 'Win11.iso' -Edition 'Windows 11 Pro' 2>&1 | Out-String }
+        finally { Pop-Location }
+        $LASTEXITCODE | Should -Be 7 -Because $said
+        $said | Should -Match ([regex]::Escape("mount=$(Join-Path $work 'Win11.iso')"))
+    }
+}
+
 Describe "Invoke-SelfElevate (v1.0.8 audit A1)" {
     BeforeAll { . "$PSScriptRoot/../tiny11maker.ps1" -Internal }
     It "throws on -NonInteractive self-elevation attempt" {

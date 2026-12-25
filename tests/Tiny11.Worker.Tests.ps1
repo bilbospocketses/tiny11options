@@ -74,7 +74,8 @@ Describe 'Invoke-Tiny11BuildPipeline install.wim commit/discard symmetry (B6/B7 
         # try throws, and it must choose between -Save (success) and -Discard
         # (failure) based on the flag. Dismount-Tiny11WimMount holds both arms;
         # Tiny11.Wim.WorkDir.Tests.ps1 and Tiny11.Worker.Pipeline.Tests.ps1 run them.
-        $script:workerSource | Should -Match '(?ms)finally\s*\{\s*\$dismountVerb = if \(\$installPipelineSucceeded\)[\s\S]*?Dismount-Tiny11WimMount -MountPath \$scratchImg -Save \$installPipelineSucceeded'
+        # It is the first thing there: on Ctrl+C a progress line ahead of it would end the block.
+        $script:workerSource | Should -Match 'finally\s*\{\s*\$dismount = Dismount-Tiny11WimMount -MountPath \$scratchImg -Save \$installPipelineSucceeded'
     }
     It 'fails with its own message when the save fails after a good pipeline' {
         # The inner error reaches the launcher by itself. A failed teardown needs
@@ -97,7 +98,7 @@ Describe 'Invoke-Tiny11BuildPipeline boot.wim commit/discard symmetry (v1.0.2 ca
     }
     It 'has boot.wim Dismount-WindowsImage in a finally with both -Save and -Discard arms' {
         # Both arms must exist, gated by the flag. Match the install.wim block's structure.
-        $script:workerSource | Should -Match '(?ms)finally\s*\{\s*\$dismountVerb = if \(\$bootPipelineSucceeded\)[\s\S]*?Dismount-Tiny11WimMount -MountPath \$scratchImg -Save \$bootPipelineSucceeded'
+        $script:workerSource | Should -Match 'finally\s*\{\s*\$dismount = Dismount-Tiny11WimMount -MountPath \$scratchImg -Save \$bootPipelineSucceeded'
     }
     It 'fails with its own message when the boot.wim save fails after a good pipeline' {
         $script:workerSource | Should -Match 'if \(-not \$dismount\.Saved\) \{ throw "boot\.wim could not be saved'

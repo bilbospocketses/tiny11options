@@ -29,6 +29,7 @@ Describe 'Folder links: nothing recursive runs before the walk is complete' {
         $script:neverListable = @()
         # These tests compare paths; tests/Tiny11.LongPaths.Tests.ps1 is about the short ones.
         foreach ($m in 'Tiny11.Actions.Filesystem', 'Tiny11.Core', 'Tiny11.Wim') { Mock -ModuleName $m Use-Tiny11ShortPath { & $Script $Path } }
+        Mock -ModuleName Tiny11.Wim Get-WindowsImage { }     # DISM has nothing mounted
         Mock -ModuleName Tiny11.Actions.Filesystem Get-Tiny11TakeownYes { 'Y' }
         Mock -ModuleName Tiny11.Actions.Filesystem Invoke-Tiny11HostTool {
             $line = "$Name $($Arguments -join ' ')"
@@ -208,6 +209,115 @@ Describe 'Folder links: nothing recursive runs before the walk is complete' {
             & (Get-Module Tiny11.Core) { foreach ($r in $true, $false) { $null = Invoke-CoreTakeown -Path 'P' -Recurse:$r; $null = Invoke-CoreIcacls -Path 'P' -Recurse:$r } }
             $script:calls | Should -Be @('takeown.exe /F P /A /R /SKIPSL /D Y', 'icacls.exe P /grant *S-1-5-32-544:F /T /L /C', 'takeown.exe /F P /A', 'icacls.exe P /grant *S-1-5-32-544:F')
         }
+    }
+}
+
+# takeown and icacls go through a link that is their target, whatever their switches say. So a single file
+# that is a link has to go before they run, and not only one that is met on a walk.
+Describe 'A single file of the image that is a link to a file of this PC' {
+    BeforeEach {
+        $script:image = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        $script:hostFile = Join-Path $TestDrive "host-$([guid]::NewGuid()).exe"
+        Set-Content -LiteralPath $script:hostFile -Value 'host data'
+        $script:file = Join-Path $script:image 'Windows/System32/OneDriveSetup.exe'
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $script:file) | Out-Null
+        New-Item -ItemType SymbolicLink -Path $script:file -Target $script:hostFile | Out-Null
+        $script:calls = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName Tiny11.Actions.Filesystem Invoke-Tiny11HostTool { $script:calls.Add($Name); [pscustomobject]@{ ExitCode = 0; Output = @() } }
+        Mock -ModuleName Tiny11.Core Start-CoreProcess { $script:calls.Add($FileName); [pscustomobject]@{ ExitCode = 0; Output = '' } }
+    }
+    AfterEach { Get-Content -LiteralPath $script:hostFile | Should -Be 'host data' }
+    It 'loses the link, and nothing is done to the file: Invoke-FilesystemAction' {
+        # As catalog.json has it: "takeown-and-remove", not recursive.
+        Invoke-FilesystemAction -Action @{ type='filesystem'; op='takeown-and-remove'; path='Windows\System32\OneDriveSetup.exe'; recurse=$false } -ScratchDir $script:image
+        $script:calls | Should -BeNullOrEmpty
+        @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:file) -Force) | Should -BeNullOrEmpty
+    }
+    It 'loses the link, and nothing is done to the file: Remove-CoreImageItem' {
+        & (Get-Module Tiny11.Core) { param($Path) Remove-CoreImageItem -Path $Path -Name 'x' -Recurse $false -TakeOwnership $true } $script:file
+        $script:calls | Should -BeNullOrEmpty
+        @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:file) -Force) | Should -BeNullOrEmpty
+    }
+}
+
+# A walk looks at a folder and what is below it. A link ABOVE the folder has been followed by then: with
+# "Program Files (x86)\Microsoft" a link to a folder of this PC, ...\Microsoft\Edge is an ordinary folder there.
+Describe 'A link above the target of a step' {
+    BeforeEach {
+        $script:linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+        $script:base  = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        $script:image = Join-Path $script:base 'mount'
+        $script:pc    = Join-Path $script:base 'host'
+        New-Item -ItemType Directory -Force -Path $script:image, $script:pc | Out-Null
+        function New-Link {
+            # Makes $At in the image a link to a folder of this PC that holds the files $Holds.
+            param([string]$At, [string[]]$Holds)
+            foreach ($f in $Holds) { New-Item -ItemType File -Force -Path (Join-Path $script:pc $f) -Value 'host data' | Out-Null }
+            $link = Join-Path $script:image $At
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $link) | Out-Null
+            New-Item -ItemType $script:linkType -Path $link -Target $script:pc | Out-Null
+        }
+        function Get-HostFile { @(Get-ChildItem -LiteralPath $script:pc -Recurse -Force -File | ForEach-Object { "$($_.Name)=$(Get-Content -LiteralPath $_.FullName -Raw)" } | Sort-Object) }
+        $script:calls = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName Tiny11.Actions.Filesystem Get-Tiny11TakeownYes { 'Y' }
+        Mock -ModuleName Tiny11.Core Get-Tiny11TakeownYes { 'Y' }
+        Mock -ModuleName Tiny11.Actions.Filesystem Invoke-Tiny11HostTool { $script:calls.Add($Name); [pscustomobject]@{ ExitCode = 0; Output = @() } }
+        Mock -ModuleName Tiny11.Core Start-CoreProcess { $script:calls.Add($FileName); if ($FileName -eq 'robocopy.exe') { Invoke-RobocopyStandIn -Arguments $Arguments } else { [pscustomobject]@{ ExitCode = 0; Output = '' } } }
+        Mock -ModuleName Tiny11.Actions.ScheduledTask Invoke-Tiny11RegExe { [pscustomobject]@{ ExitCode = 1; Output = @() } }
+        Mock -ModuleName Tiny11.Hives Invoke-RegCommand { $script:calls.Add("reg $($RegArgs -join ' ')") }
+        foreach ($m in 'Tiny11.Actions.Filesystem', 'Tiny11.Core') { Mock -ModuleName $m Use-Tiny11ShortPath { & $Script $Path } }
+    }
+    It 'stops <Name>, and nothing on this PC changes' -ForEach @(
+        @{ Name = 'Invoke-FilesystemAction'; At = 'Program Files (x86)/Microsoft'; Holds = 'Edge/msedge.exe'
+           Step = { Invoke-FilesystemAction -Action @{ type='filesystem'; op='takeown-and-remove'; path='Program Files (x86)\Microsoft\Edge'; recurse=$true } -ScratchDir $script:image } }
+        @{ Name = 'Invoke-ScheduledTaskAction'; At = 'Windows/System32'; Holds = 'Tasks/Microsoft/Windows/Chkdsk/Proxy'
+           Step = { Invoke-ScheduledTaskAction -Action @{ type='scheduled-task'; op='remove'; path='Microsoft\Windows\Chkdsk\Proxy'; recurse=$false } -ScratchDir $script:image } }
+        @{ Name = 'Invoke-Tiny11CoreWinSxsWipe'; At = 'Windows'; Holds = 'WinSxS/amd64_junk_1/a.dll', 'WinSxS/amd64_microsoft-windows-servicingstack_31bf3856ad364e35_1/b.dll'
+           Step = { Invoke-Tiny11CoreWinSxsWipe -ScratchDir $script:image -Architecture 'amd64' } }
+        @{ Name = 'Mount-Tiny11Hive'; At = 'Users/Default'; Holds = 'ntuser.dat'
+           Step = { & (Get-Module Tiny11.Hives) { param($Image) Mount-Tiny11Hive -Hive 'NTUSER' -ScratchDir $Image } $script:image } }
+        @{ Name = 'Install-Tiny11PostBootCleanup'; At = 'Windows/Setup'; Holds = 'Scripts/SetupComplete.cmd'
+           Step = { Install-Tiny11PostBootCleanup -MountDir $script:image -Catalog ([pscustomobject]@{ Items = @() }) -ResolvedSelections @{} } }
+        @{ Name = 'Install-Tiny11PostBootCleanup, switched off'; At = 'Windows/Setup/Scripts'; Holds = 'tiny11-cleanup.ps1'
+           Step = { Install-Tiny11PostBootCleanup -MountDir $script:image -Catalog ([pscustomobject]@{ Items = @() }) -ResolvedSelections @{} -Enabled $false } }
+        @{ Name = 'Install-Tiny11CorePostBootCleanup (Scripts)'; At = 'Windows/Setup'; Holds = 'Scripts/SetupComplete.cmd'
+           Step = { Install-Tiny11CorePostBootCleanup -MountDir $script:image } }
+        @{ Name = 'Install-Tiny11CorePostBootCleanup (Panther)'; At = 'Windows/Panther'; Holds = 'setupact.log'
+           Step = { Install-Tiny11CorePostBootCleanup -MountDir $script:image } }
+    ) {
+        New-Link -At $At -Holds $Holds
+        $before = Get-HostFile
+        $Step | Should -Throw -ExpectedMessage '*in the image is a link to*nothing behind it was touched*'
+        Get-HostFile | Should -Be $before
+        $script:calls | Should -BeNullOrEmpty
+    }
+    It 'stops a step that would write or load through a file that is a link itself' {
+        $hive = Join-Path $script:pc 'SOFTWARE'
+        Set-Content -LiteralPath $hive -Value 'host data'
+        $config = Join-Path $script:image 'Windows/System32/config'
+        New-Item -ItemType Directory -Path $config | Out-Null
+        New-Item -ItemType SymbolicLink -Path (Join-Path $config 'SOFTWARE') -Target $hive | Out-Null
+        { & (Get-Module Tiny11.Hives) { param($Image) Mount-Tiny11Hive -Hive 'SOFTWARE' -ScratchDir $Image } $script:image } | Should -Throw -ExpectedMessage '*is a link to*'
+        $script:calls | Should -BeNullOrEmpty
+    }
+    It 'refuses a path that leads out of the image' {
+        { Assert-Tiny11InsideImage -ImageRoot $script:image -Path (Join-Path $script:image '../host/Edge') } | Should -Throw -ExpectedMessage '*is not inside the image*'
+    }
+    It 'refuses nothing in an image with the links a Windows image has' {
+        # In build 26300, all 11 editions, these two are all there are, and no step goes through them.
+        New-Item -ItemType Directory -Force -Path (Join-Path $script:image 'Users/Default'), (Join-Path $script:image 'Windows/System32/config') | Out-Null
+        New-Item -ItemType $script:linkType -Path (Join-Path $script:image 'Users/All Users') -Target $script:pc | Out-Null
+        New-Item -ItemType $script:linkType -Path (Join-Path $script:image 'Users/Default User') -Target $script:pc | Out-Null
+        $catalog = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../catalog/catalog.json') | ConvertFrom-Json
+        $paths = @($catalog.items.actions | Where-Object type -eq 'filesystem' | ForEach-Object path) +
+                 @($catalog.items.actions | Where-Object type -eq 'scheduled-task' | ForEach-Object { "Windows\System32\Tasks\$($_.path)" }) +
+                 @(Get-Tiny11CoreFilesystemTargets | ForEach-Object RelPath) + @(Get-Tiny11CoreScheduledTaskTargets | ForEach-Object { "Windows\System32\Tasks\$($_.RelPath)" }) +
+                 'Windows\WinSxS', 'Windows\System32\Recovery\winre.wim', 'Windows\Panther\unattend.xml', 'Windows\Setup\Scripts\SetupComplete.cmd', 'Windows\System32\Sysprep\autounattend.xml'
+        $paths.Count | Should -BeGreaterThan 20
+        foreach ($p in $paths) { New-Item -ItemType Directory -Force -Path (Split-Path -Parent (Join-Path $script:image $p)) | Out-Null }
+        foreach ($p in $paths) { { Assert-Tiny11InsideImage -ImageRoot $script:image -Path (Join-Path $script:image $p) -IncludeTarget } | Should -Not -Throw }
+        { Mount-Tiny11AllHives -ScratchDir $script:image } | Should -Not -Throw
+        $script:calls.Count | Should -Be 5
     }
 }
 

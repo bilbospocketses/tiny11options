@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -44,11 +45,25 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
 
         """;
 
-    private async Task<string> RunCommandsAsync(string extraTools)
+    // Another thread of the same PowerShell, which is still there, asks for the lock after the commands.
+    private const string AskForLock = "\n$other = [powershell]::Create(); $null = $other.AddScript('(New-Object Threading.Mutex($false, \"" + RecoveryCommands.BuildLock
+        + "\")).WaitOne(0)'); $asked = $other.BeginInvoke(); \"lock free: $($other.EndInvoke($asked))\"";
+
+    private async Task<string> RunCommandsAsync(string extraTools, string? lockName = null)
     {
         var commands = "";
         await RunAsync(async ui => commands = await RecoveryCommands.FromPageAsync(ui, _mount, _source));
-        return await RecoveryCommands.RunAsync(Path.Combine(Path.GetDirectoryName(_root)!, "commands.ps1"), Tools + extraTools + "\n" + commands);
+        return await RecoveryCommands.RunAsync(Path.Combine(Path.GetDirectoryName(_root)!, "commands.ps1"), Tools + extraTools + "\n" + commands + AskForLock, lockName);
+    }
+
+    private void AssertNothingWasChanged(string output)
+    {
+        Assert.Contains("STOPPED", output);
+        Assert.Contains("Nothingwaschanged", string.Concat(output.Split()));
+        Assert.DoesNotContain("Cleanup complete.", output);
+        Assert.Empty(Calls(output));
+        Assert.True(File.Exists(Path.Combine(_mount, "Windows", "a.dll")));
+        Assert.True(File.Exists(Path.Combine(_source, "install.wim")));
     }
 
     // The calls of the system tools, with M for the mount folder when they reach it through the link.
@@ -66,6 +81,7 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
         Assert.Equal(new[] { "Users" }, Directory.GetFileSystemEntries(_root).Select(Path.GetFileName));
         Assert.True(File.Exists(Path.Combine(_outside, "mine.txt")));
         Assert.Contains("Cleanup complete.", output);
+        Assert.Contains("lock free: True", output);
 
         var calls = Calls(output);
         Assert.Equal(new[] { "zCOMPONENTS", "zDEFAULT", "zNTUSER", "zSOFTWARE", "zSYSTEM" }.Select(k => $@"call reg unload HKLM\{k}"), calls[..5]);
@@ -79,7 +95,125 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
     }
 
     [Theory]
+    [InlineData("mount")]
+    [InlineData("source")]
+    public async Task AFolderWithoutAMarker_IsLeftAlone(string folder)
+    {
+        File.Delete(Path.Combine(_root, folder + ".tiny11"));
+        var output = await RunCommandsAsync("function Get-WindowsImage { }");
+        AssertNothingWasChanged(output);
+        Assert.Contains("wasnotcreatedbythisversion", string.Concat(output.Split()));
+        Assert.Contains("lock free: True", output);
+    }
+
+    [Fact]
+    public async Task ASecondTry_WhenTheMountFolderIsGone_FinishesTheRest()
+    {
+        Directory.Delete(_mount, recursive: true);
+        File.Delete(_mount + ".tiny11");
+        var output = await RunCommandsAsync("function Get-WindowsImage { }");
+        Assert.Contains("Cleanup complete.", output);
+        Assert.Equal(new[] { "Users" }, Directory.GetFileSystemEntries(_root).Select(Path.GetFileName));
+    }
+
+    // A mutex belongs to a thread, so one thread has to take it and give it back, or end without doing so.
+    private static Thread TakeLock(Mutex mutex, ManualResetEventSlim? giveBack)
+    {
+        using var taken = new ManualResetEventSlim();
+        var thread = new Thread(() =>
+        {
+            mutex.WaitOne();
+            taken.Set();
+            if (giveBack is null) return;
+            giveBack.Wait();
+            mutex.ReleaseMutex();
+        });
+        thread.Start();
+        taken.Wait();
+        return thread;
+    }
+
+    [Fact]
+    public async Task WhileABuildRuns_NothingIsTouched()
+    {
+        var name = RecoveryCommands.NewLockName();
+        using var mutex = new Mutex(false, name);
+        using var buildEnds = new ManualResetEventSlim();
+        var build = TakeLock(mutex, buildEnds);
+        try
+        {
+            var output = await RunCommandsAsync("function Get-WindowsImage { }", name);
+            AssertNothingWasChanged(output);
+            Assert.Contains("abuildoracleanupoftiny11optionsisrunning", string.Concat(output.Split()));
+        }
+        finally
+        {
+            buildEnds.Set();
+            build.Join();
+        }
+    }
+
+    [Fact]
+    public async Task AfterABuildThatWasKilled_TheCommandsRun()
+    {
+        var name = RecoveryCommands.NewLockName();
+        using var mutex = new Mutex(false, name);
+        TakeLock(mutex, giveBack: null).Join();
+        var output = await RunCommandsAsync("function Get-WindowsImage { }", name);
+        Assert.Contains("Cleanup complete.", output);
+        Assert.Contains("lock free: True", output);
+    }
+
+    [Fact]
+    public async Task ALinkThatLeadsToAnotherFolder_IsNotUsed()
+    {
+        // New-Item in Windows PowerShell can take "iso[1]" for a wildcard and find "iso1", with a folder "mount" of the user's.
+        var other = Path.Combine(Path.GetDirectoryName(_root)!, "other");
+        Directory.CreateDirectory(Path.Combine(other, "mount"));
+        var keep = Path.Combine(other, "mount", "keep.txt");
+        File.WriteAllText(keep, "data of the user");
+        var output = await RunCommandsAsync($$"""
+            function Get-WindowsImage { }
+            function New-Item { param($ItemType, $Path, $Target, $ErrorAction) Microsoft.PowerShell.Management\New-Item -ItemType $ItemType -Path $Path -Target '{{other}}' }
+            """);
+        Assert.True(File.Exists(keep));
+        Assert.Contains(Ascii($"call takeown /F {_mount} /A /R /SKIPSL /D J"), output);
+        Assert.False(Directory.Exists(_mount));
+        Assert.Contains("Cleanup complete.", output);
+    }
+
+    [Fact]
+    public async Task AMountFolderThatIsALinkAndStays_StopsEverything()
+    {
+        Directory.Delete(_mount, recursive: true);
+        Directory.CreateSymbolicLink(_mount, _outside);
+        var output = await RunCommandsAsync("""
+            function Get-WindowsImage { }
+            function Get-Item { param($LiteralPath, [switch]$Force, $ErrorAction)
+                $item = Microsoft.PowerShell.Management\Get-Item @PSBoundParameters
+                if ($LiteralPath -eq $mount) { $item | Add-Member -Force -MemberType ScriptMethod -Name Delete -Value { throw 'Access is denied.' } }
+                $item }
+            """);
+        Assert.Contains("STOPPED", output);
+        Assert.Contains("isalinktoanotherfolder", string.Concat(output.Split()));
+        Assert.DoesNotContain("call takeown", output);
+        Assert.DoesNotContain("Cleanup complete.", output);
+        Assert.True(File.Exists(Path.Combine(_outside, "mine.txt")));
+        Assert.True(File.Exists(Path.Combine(_source, "install.wim")));
+    }
+
+    [Fact]
+    public async Task AMountInAFolderWhoseNameOnlyBeginsTheSame_DoesNotStopTheCleanup()
+    {
+        var output = await RunCommandsAsync("function Get-WindowsImage { [pscustomobject]@{ Path = $mount + '2' }; [pscustomobject]@{ Path = $source + '2\\mount' } }");
+        Assert.Contains("Cleanup complete.", output);
+    }
+
+    [Theory]
     [InlineData("function Get-WindowsImage { [pscustomobject]@{ Path = $mount + '\\' } }", "still lists an image mounted")]
+    [InlineData("function Get-WindowsImage { [pscustomobject]@{ Path = $mount.Replace('\\', '/') + '/' } }", "still lists an image mounted")]
+    [InlineData("function Get-WindowsImage { [pscustomobject]@{ Path = $mount + '\\nested\\mount' } }", "belongs to another build")]
+    [InlineData("function Get-WindowsImage { [pscustomobject]@{ Path = $source + '\\nested\\scratchdir' } }", "belongs to another build")]
     [InlineData("function Get-WindowsImage { throw 'no DISM' }", "does not say what is mounted")]
     public async Task WhileTheImageMayStillBeMounted_NothingIsTouched(string getWindowsImage, string warning)
     {

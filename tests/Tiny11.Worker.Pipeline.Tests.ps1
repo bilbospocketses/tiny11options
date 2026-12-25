@@ -168,6 +168,55 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         "$($script:tiny).tiny11", "$($script:mount).tiny11" | Should -Exist
         $script:sim.log[-1] | Should -Be 'unlock'
     }
+    It 'discards an image that DISM had on record although its mount failed (<Image>), before the image file goes' -ForEach @(@{ Image = 'install.wim' }, @{ Image = 'boot.wim' }) {
+        Mock -ModuleName Tiny11.Worker Mount-WindowsImage {
+            $script:sim.mounted = Split-Path -Leaf ($ImagePath -replace '\\', '/')
+            if ($script:sim.mounted -eq $Image) { throw 'the disk is full' }
+        }
+        $script:wimThere = $null
+        Mock -ModuleName Tiny11.Wim Dismount-WindowsImage {
+            if ($Discard) { $script:wimThere = Test-Path -LiteralPath (Join-Path $script:tiny "sources/$Image") }
+            $script:sim.mounted = $null
+        }
+        Invoke-Sim
+        $script:sim.error | Should -Match 'the disk is full'
+        $script:sim.mounted | Should -BeNullOrEmpty
+        $script:wimThere | Should -BeTrue
+        @(Get-MountStates)[-1].mountActive | Should -Be $false
+        $script:tiny, $script:mount | Should -Not -Exist
+    }
+    It 'keeps both folders when DISM does not say what is mounted' {
+        Mock -ModuleName Tiny11.Worker Mount-WindowsImage { throw 'the disk is full' }
+        Mock -ModuleName Tiny11.Wim Get-WindowsImage { throw 'no DISM' }
+        Mock -ModuleName Tiny11.Wim Dismount-WindowsImage { throw 'no DISM' }
+        Invoke-Sim
+        $script:sim.error | Should -Match 'the disk is full'
+        Join-Path $script:tiny 'sources/install.wim' | Should -Exist
+        "$($script:tiny).tiny11", "$($script:mount).tiny11" | Should -Exist
+        @(Get-MountStates)[-1].mountActive | Should -Be $true
+        $script:sim.log[-1] | Should -Be 'unlock'
+    }
+    It 'keeps the image file when the mount folder cannot be deleted' {
+        Mock -ModuleName Tiny11.Worker Remove-Tiny11WorkDir { if ($Path -eq $script:mount) { throw "'$Path' could not be deleted: in use" }; throw 'must not be reached' }
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+        Join-Path $script:tiny 'sources/install.wim' | Should -Exist
+        @($script:sim.markers | Where-Object { $_.phase -eq 'cleanup-warn' }).step | Should -Match 'in use'
+        @($script:sim.markers | Where-Object { $_.phase -eq 'cleanup-warn' }).step | Should -Not -Match 'must not be reached'
+    }
+    It 'stops at a link to this PC in place of the folder for the answer file' {
+        $pc = Join-Path $script:scratch 'host'
+        New-Item -ItemType Directory -Path $pc | Out-Null
+        Mock -ModuleName Tiny11.Worker Mount-WindowsImage {
+            $script:sim.mounted = Split-Path -Leaf ($ImagePath -replace '\\', '/')
+            if ($script:sim.mounted -ne 'install.wim') { return }
+            New-Item -ItemType Directory -Force -Path (Join-Path $script:mount 'Windows/System32') | Out-Null
+            New-Item -ItemType $(if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }) -Path (Join-Path $script:mount 'Windows/System32/Sysprep') -Target $pc | Out-Null
+        }
+        Invoke-Sim
+        $script:sim.error | Should -Match 'is a link to'
+        @(Get-ChildItem -LiteralPath $pc) | Should -BeNullOrEmpty
+    }
     It 'recovers in the next build from a mount that was left behind' {
         $script:sim.failSaveOf = 'install.wim'; $script:sim.failDiscard = $true
         Invoke-Sim

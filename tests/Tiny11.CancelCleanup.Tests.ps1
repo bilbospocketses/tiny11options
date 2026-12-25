@@ -14,6 +14,12 @@ Import-Tiny11Module -Name 'Tiny11.Wim'
 Describe 'tiny11-cancel-cleanup.ps1 -- behavior' {
     BeforeAll {
         $script:scriptPath = (Resolve-Path (Join-Path $PSScriptRoot '..' 'tiny11-cancel-cleanup.ps1')).Path
+        # The script loads Tiny11.Wim again, which drops mocks inside it, so its question to DISM is
+        # answered by a function: a function wins over a cmdlet.
+        $before = Get-Command -Name Get-WindowsImage -CommandType Function -ErrorAction SilentlyContinue
+        $script:savedFunction = if ($before) { $before.ScriptBlock }
+        $global:Tiny11TestMounts = @()
+        function global:Get-WindowsImage { [CmdletBinding()] param([switch]$Mounted) @($global:Tiny11TestMounts | ForEach-Object { [pscustomobject]@{ Path = $_ } }) }
         function Invoke-Cleanup {
             param([string]$OutputIso = '')
             # The script writes its markers to the console and ends with `exit`.
@@ -29,7 +35,19 @@ Describe 'tiny11-cancel-cleanup.ps1 -- behavior' {
             $script:last = $script:markers[-1]
         }
     }
+    AfterAll {
+        # Without "global:": with it, Remove-Item removes nothing and reports no error.
+        Remove-Item 'function:Get-WindowsImage'
+        if ($script:savedFunction) { Set-Item 'function:global:Get-WindowsImage' -Value $script:savedFunction }
+        $left = Get-Command -Name Get-WindowsImage -CommandType Function -ErrorAction SilentlyContinue
+        if ($left -and $left.Definition -match 'Tiny11TestMounts') {
+            Write-Host 'The stand-in for Get-WindowsImage is still there, and every later test file would use it.'
+            throw 'The stand-in for Get-WindowsImage is still there.'
+        }
+        Remove-Variable -Name Tiny11TestMounts -Scope Global
+    }
     BeforeEach {
+        $global:Tiny11TestMounts = @()
         # One hashtable, read without a scope prefix: inside the called script, $script: is the
         # scope of that script and not of this file.
         $sim = @{}
@@ -65,6 +83,16 @@ Describe 'tiny11-cancel-cleanup.ps1 -- behavior' {
             "dism.exe /Unmount-Image /MountDir:$($sim.mount) /Discard", 'dism.exe /Cleanup-Mountpoints'
             'unlock')
         $sim.wimThereAtLastDism | Should -BeTrue
+    }
+    It 'keeps the source folder while an image of another build is mounted inside it' {
+        $nested = Join-Path $sim.source 'nested/scratchdir'
+        New-Item -ItemType Directory -Path $nested | Out-Null
+        $global:Tiny11TestMounts = @($nested)
+        Invoke-Cleanup
+        $script:last.type | Should -Be 'cleanup-error'
+        $script:last.payload.message | Should -BeLike "*an image is mounted at '$nested'*"
+        Join-Path $sim.source 'install.wim' | Should -Exist
+        $sim.calls[-1] | Should -Be 'unlock'
     }
     It 'leaves everything else in the scratch folder alone, an ISO from an earlier build for example' {
         $iso = Join-Path (Split-Path -Parent $sim.mount) 'tiny11.iso'
@@ -287,6 +315,14 @@ Describe 'tiny11-cancel-cleanup.ps1 -- structural contract' {
             $scriptKeys = [regex]::Matches($script:content, "'(z[A-Z]+)'") |
                 ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
             $recipeKeys -join ',' | Should -Be ($scriptKeys -join ',')
+        }
+
+        It 'the in-UI recipe takes the same lock as the builds' {
+            $appJs = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../ui/app.js')
+            $hives = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../src/Tiny11.Hives.psm1')
+            $ofBuilds = [regex]::Match($hives, "\[string\]\`$Name = '([^']+)'").Groups[1].Value
+            $ofBuilds | Should -Be 'Global\tiny11options-build'
+            [regex]::Match($appJs, 'Threading\.Mutex\(\$false, "([^"]+)"\)').Groups[1].Value.Replace('\\', '\') | Should -Be $ofBuilds
         }
 
         It 'invokes reg.exe unload (not load -- defensive against accidental hive mount in the cleanup script)' {

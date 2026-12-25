@@ -25,8 +25,13 @@ internal static class RecoveryCommands
         return await ui.Page.Locator(".cleanup-cmd").InnerTextAsync();
     }
 
-    public static async Task<string> RunAsync(string scriptPath, string script)
+    /// The lock that the commands share with the builds.
+    public const string BuildLock = @"Global\tiny11options-build";
+
+    /// Runs with a lock of its own, so that a build another test runs at the same time makes no difference.
+    public static async Task<string> RunAsync(string scriptPath, string script, string? lockName = null)
     {
+        script = script.Replace(BuildLock, lockName ?? NewLockName());
         var before = Links();
         // With a byte order mark: without one, Windows PowerShell reads the file in the ANSI code page.
         await File.WriteAllTextAsync(scriptPath, $"$env:ProgramData = '{ProgramData}'\n" + Adapt(script), new UTF8Encoding(true));
@@ -36,6 +41,8 @@ internal static class RecoveryCommands
         Assert.Equal(before, Links());
         return result.Stdout;
     }
+
+    public static string NewLockName() => $@"Global\tiny11-test-{Guid.NewGuid():N}";
 
     private static string[] Links() => Directory.GetDirectories(ProgramData, "t11-*").Order().ToArray();
 }

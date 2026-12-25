@@ -29,12 +29,22 @@ function Assert-Tiny11WorkDir {
     }
 }
 
+function Get-MountedImagePath {
+    param([Parameter(Mandatory)][string]$Path)
+    # Where DISM has an image on record as mounted, at $Path or below it. A scratch folder can lie
+    # inside the work folder of an older build, and what is deleted there includes that mount.
+    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    $below = $full + [System.IO.Path]::DirectorySeparatorChar
+    Get-WindowsImage -Mounted -ErrorAction Stop | ForEach-Object { [System.IO.Path]::GetFullPath($_.Path).TrimEnd('\', '/') } |
+        Where-Object { $_ -ieq $full -or $_.StartsWith($below, [StringComparison]::OrdinalIgnoreCase) }
+}
+
 function Test-Tiny11ImageMounted {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
-    # Is an image mounted at $Path, as DISM has it on record?
-    $full = [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
-    @(Get-WindowsImage -Mounted -ErrorAction Stop | Where-Object { $_.Path.TrimEnd('\', '/') -ieq $full }).Count -gt 0
+    # Is an image mounted at $Path or below it, as DISM has it on record? Throws when DISM does
+    # not say; the caller must not read that as "no".
+    @(Get-MountedImagePath -Path $Path).Count -gt 0
 }
 
 function Remove-DeepFolder {
@@ -72,11 +82,13 @@ function Remove-Tiny11WorkDir {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
     # Deletes one work folder and then its marker, or throws. Only a folder with a marker is
-    # deleted. The caller makes sure that no image is mounted there. The marker goes last, so
-    # a folder that could not be deleted completely is still known as ours.
+    # deleted, and only while no image is mounted in it. The marker goes last, so a folder that
+    # could not be deleted completely is still known as ours.
     $marker = Get-Tiny11WorkDirMarker -Path $Path
     if (Test-Path -LiteralPath $Path) {
         if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "'$Path' was not created by this version of tiny11options, so it was not deleted. Look into it, and delete it yourself if you do not need it." }
+        try { $mounted = @(Get-MountedImagePath -Path $Path) } catch { throw "'$Path' was not deleted, because DISM does not say what is mounted: $($_.Exception.Message)" }
+        if ($mounted) { throw "'$Path' was not deleted, because an image is mounted at '$($mounted[0])'." }
         # What a failed build left of a Windows image has links to folders of this PC. They go
         # before anything recursive; when one could be left, nothing recursive runs at all.
         try { Remove-DeepFolder -Path $Path } catch { throw "'$Path' could not be deleted: $($_.Exception.Message)" }
@@ -89,12 +101,18 @@ function Initialize-Tiny11WorkDir {
     param([Parameter(Mandatory)][string[]]$Path)
     # Gives a build its empty, marked work folders. Someone else's folder stops the build
     # before anything is written. Our own from an earlier build is cleared, so nothing old can
-    # reach the new ISO; an image still mounted in one of them is discarded first, while the
-    # image file in the other folder is still there.
+    # reach the new ISO; an image still mounted at one of them is discarded first, while the
+    # image file in the other folder is still there. The caller names the mount folder first: what
+    # does not go from it may still need that file.
     Assert-Tiny11WorkDir -Path $Path
     Remove-Tiny11ShortLink
     foreach ($p in $Path) {
-        if (-not (Test-Path -LiteralPath (Get-Tiny11WorkDirMarker -Path $p)) -or -not (Test-Tiny11ImageMounted -Path $p)) { continue }
+        if (-not (Test-Path -LiteralPath (Get-Tiny11WorkDirMarker -Path $p))) { continue }
+        $mounted = @(Get-MountedImagePath -Path $p)
+        if (-not $mounted) { continue }
+        # Of another build, with its scratch folder in here. Not ours to discard.
+        $other = @($mounted | Where-Object { $_ -ine [System.IO.Path]::GetFullPath($p).TrimEnd('\', '/') })
+        if ($other) { throw "An image of another build is mounted at '$($other[0])', inside '$p', which this build has to empty. Clean up that build first, or choose another scratch folder." }
         $result = Dismount-Tiny11WimMount -MountPath $p -Save $false
         if (-not $result.Released) { throw "An image from an earlier build is still mounted at '$p' and could not be discarded: $($result.Message) Restart the PC and try again, or choose another scratch folder." }
     }

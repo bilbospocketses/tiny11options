@@ -710,6 +710,9 @@ function Install-Tiny11PostBootCleanup {
         [bool]                            $Enabled = $true
     )
     $scriptsDir = Join-Path $MountDir 'Windows\Setup\Scripts'
+    foreach ($f in 'SetupComplete.cmd', 'SetupComplete.orig.cmd', 'tiny11-cleanup.ps1', 'tiny11-cleanup.xml') {
+        Assert-Tiny11InsideImage -ImageRoot $MountDir -Path (Join-Path $scriptsDir $f) -IncludeTarget
+    }
     if (-not $Enabled) {
         # A4 W4: Scrub any artifacts a prior cleanup-enabled build wrote into
         # the same mount. Our SetupComplete.cmd, tiny11-cleanup.ps1, and
