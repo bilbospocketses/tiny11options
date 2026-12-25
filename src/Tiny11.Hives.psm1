@@ -88,7 +88,11 @@ function Test-AdminFolder {
     # Administrators group, so the owner tells ours from one that only has the same name.
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     if ($item -isnot [System.IO.DirectoryInfo] -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
-    $acl = Get-Acl -LiteralPath $Path
+    # Not Get-Acl: Windows PowerShell can fail to load it when it inherits the module folder of
+    # PowerShell 7 (PSModulePath), for example from a program started in a PowerShell 7 window.
+    $parts = [System.Security.AccessControl.AccessControlSections]'Owner, Access'
+    if ($PSVersionTable.PSVersion.Major -ge 6) { $acl = [System.IO.FileSystemAclExtensions]::GetAccessControl($item, $parts) }
+    else { $acl = $item.GetAccessControl($parts) }
     if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-32-544') { return $false }
     $others = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -notin 'S-1-5-32-544', 'S-1-5-18' })
     $others.Count -eq 0
@@ -96,23 +100,27 @@ function Test-AdminFolder {
 
 function New-ShortLink {
     param([Parameter(Mandatory)][string]$Target, [Parameter(Mandatory)][string]$Leaf)
-    # Returns a link of about 29 characters to $Target in which $Leaf can be seen, or nothing.
-    if (-not $env:ProgramData) { return }
+    # Returns a link of about 29 characters to $Target in which $Leaf can be seen, or throws.
+    if (-not $env:ProgramData) { throw 'the variable ProgramData is not set' }
     $folder = Join-Path $env:ProgramData ('t11-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
     $link = Join-Path $folder 'l'
-    if (Test-Path -LiteralPath $folder) { return }
-    try {
-        New-AdminFolder -Path $folder
-        if (-not (Test-AdminFolder -Path $folder)) { throw "'$folder' can be changed by others" }
-    } catch { Write-Verbose "No folder for a short link: $($_.Exception.Message)"; return }
+    if (Test-Path -LiteralPath $folder) { throw "'$folder' is already there" }
+    New-AdminFolder -Path $folder
+    if (-not (Test-AdminFolder -Path $folder)) {
+        try { [System.IO.Directory]::Delete($folder) } catch { Write-Verbose "'$folder' stays: $($_.Exception.Message)" }     # not recursive
+        throw "'$folder' does not have the owner and rights it was created with"
+    }
     # Some versions of New-Item read [ ] in a target as a wildcard. What counts is whether the
     # link leads to the right folder.
+    $reason = $null
     foreach ($text in @($Target, [WildcardPattern]::Escape($Target)) | Select-Object -Unique) {
-        try { New-FolderLink -Path $link -Target $text } catch { Write-Verbose "No link to '$text': $($_.Exception.Message)" }
+        try { New-FolderLink -Path $link -Target $text } catch { if (-not $reason) { $reason = $_.Exception.Message } }
         if (Test-Path -LiteralPath (Join-Path $link $Leaf)) { return $link }
         Remove-FolderLink -Path $link
     }
     Remove-ShortLink -Link $link
+    if (-not $reason) { $reason = "the link did not lead to '$Target'" }
+    throw $reason
 }
 
 function Remove-FolderLink {
@@ -139,8 +147,8 @@ function Use-Tiny11ShortPath {
     $leaf = Split-Path -Leaf $Path
     $link = $null
     if ($parent -and (Test-Path -LiteralPath $Path)) {
-        $link = New-ShortLink -Target $parent -Leaf $leaf
-        if (-not $link) { Write-Warning "No short link to '$parent' could be made. If a path in '$Path' has 260 characters or more, this step can fail; a scratch folder with a shorter path, C:\build for example, avoids that." }
+        try { $link = New-ShortLink -Target $parent -Leaf $leaf }
+        catch { Write-Warning "No short link to '$parent' could be made: $($_.Exception.Message.TrimEnd('.', ' ')). If a path in '$Path' has 260 characters or more, this step can fail; a scratch folder with a shorter path, C:\build for example, avoids that." }
     }
     if (-not $link) { return (& $Script $Path) }
 
