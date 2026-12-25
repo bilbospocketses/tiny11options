@@ -120,7 +120,7 @@ Describe 'tiny11Coremaker-from-config.ps1 before it opens its log' {
     It 'refuses a scratch folder with a foreign source folder, and writes nothing into it' {
         Mock Enter-Tiny11BuildLock { 'the lock' }
         New-Item -ItemType File -Force -Path (Join-Path $sim.scratch 'source/repos/Program.cs') -Value 'user data' | Out-Null
-        Invoke-CoreWrapper | Should -Match 'not created by tiny11options'
+        Invoke-CoreWrapper | Should -Match 'not created by this version of tiny11options'
         @(Get-ChildItem -LiteralPath $sim.scratch -Force).Name | Should -Be 'source'
         $sim.calls | Should -Be 'unlock'
     }

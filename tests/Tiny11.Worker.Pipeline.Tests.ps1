@@ -102,7 +102,7 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         $mine = Join-Path $script:scratch "$Folder/my.iso"
         New-Item -ItemType File -Force -Path $mine -Value 'user data' | Out-Null
         Invoke-Sim
-        $script:sim.error | Should -Match 'not created by tiny11options'
+        $script:sim.error | Should -Match 'not created by this version of tiny11options'
         Get-Content -LiteralPath $mine | Should -Be 'user data'
         @(Get-ChildItem -LiteralPath $script:scratch -Force).Name | Should -Be $Folder
         $script:sim.log | Should -Be @('lock', 'unlock')

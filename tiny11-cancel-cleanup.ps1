@@ -88,7 +88,7 @@ try {
     }
     foreach ($target in @($MountDir, $SourceDir)) {
         if ((Test-Path -LiteralPath $target) -and -not (Test-Path -LiteralPath (Get-Tiny11WorkDirMarker -Path $target))) {
-            throw "Nothing was cleaned up: '$target' has no marker file ('$(Get-Tiny11WorkDirMarker -Path $target)'), so tiny11options does not know it as its own. If you are sure that it is left from a build, delete it yourself."
+            throw "Nothing was cleaned up: '$target' has no marker file ('$(Get-Tiny11WorkDirMarker -Path $target)'). It can be your own, or left from an older version of tiny11options, which wrote no marker: look into it, and delete it yourself if you do not need it."
         }
     }
 

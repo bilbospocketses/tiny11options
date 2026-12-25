@@ -24,7 +24,7 @@ function Assert-Tiny11WorkDir {
         $empty = (Test-Path -LiteralPath $p -PathType Container) -and
                  -not (Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop | Select-Object -First 1)
         if (-not $empty) {
-            throw "'$p' already exists and was not created by tiny11options, so it was left alone. The build needs that name for a folder of its own: choose another scratch folder."
+            throw "'$p' already exists and was not created by this version of tiny11options, so it was left alone. An older version may have left it there: look into it, and delete it if you do not need it, or choose another scratch folder."
         }
     }
 }
@@ -45,7 +45,7 @@ function Remove-Tiny11WorkDir {
     # a folder that could not be deleted completely is still known as ours.
     $marker = Get-Tiny11WorkDirMarker -Path $Path
     if (Test-Path -LiteralPath $Path) {
-        if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "'$Path' was not created by tiny11options, so it was not deleted." }
+        if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "'$Path' was not created by this version of tiny11options, so it was not deleted. Look into it, and delete it yourself if you do not need it." }
         # What a failed build left of a Windows image has links to folders of this PC. They go
         # before anything recursive; when one could be left, nothing recursive runs at all.
         try { Remove-Tiny11FolderLink -Path $Path }
