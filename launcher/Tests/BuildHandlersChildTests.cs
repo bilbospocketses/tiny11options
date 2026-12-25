@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Tasks;
@@ -13,7 +14,7 @@ using Xunit;
 namespace Tiny11Options.Launcher.Tests;
 
 /// What the page and the log get from a build or cleanup process, with a scripted child.
-public sealed class BuildHandlersChildTests : IDisposable
+public sealed class BuildHandlersChildTests : IAsyncLifetime
 {
     private readonly string _dir = Directory.CreateTempSubdirectory("tiny11-child-test-").FullName;
     private readonly FakeStarter _starter = new();
@@ -30,7 +31,21 @@ public sealed class BuildHandlersChildTests : IDisposable
         _cleanup = new CleanupHandlers(bridge, _dir, _gate, _starter);
     }
 
-    public void Dispose() => Directory.Delete(_dir, recursive: true);
+    public async Task DisposeAsync()
+    {
+        // A build that still runs rightly keeps its log open, and Windows does not delete an open file.
+        foreach (var child in _starter.Children) child.ExitIfRunning();
+        await (Task)typeof(BuildHandlers).GetField("_finishing", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(_build)!;
+        await _cleanup.Running;
+        Assert.False(_build.IsBuilding);
+
+        // Linux would delete it all the same, so ask: this fails while anything has the log open.
+        var log = Path.Combine(_dir, "tiny11build.log");
+        if (File.Exists(log)) new FileStream(log, FileMode.Open, FileAccess.ReadWrite, FileShare.None).Dispose();
+        Directory.Delete(_dir, recursive: true);
+    }
+
+    public Task InitializeAsync() => Task.CompletedTask;
 
     private string[] SentTypes => _sent.Select(m => m["type"]!.ToString()).ToArray();
     private string LastMessage => _sent[^1]["payload"]!["message"]!.ToString();
