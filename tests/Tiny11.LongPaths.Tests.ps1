@@ -12,21 +12,34 @@ Describe 'Use-Tiny11ShortPath' {
         $script:windows = Join-Path $script:folder 'Windows'
         New-Item -ItemType Directory -Force -Path $script:windows | Out-Null
         Set-Content -LiteralPath (Join-Path $script:windows 'keep.txt') -Value 'image data'
-        # Linux has no junctions; a symbolic link is the same thing for these tests.
-        if (-not $IsWindows) { Mock -ModuleName Tiny11.Hives New-FolderLink { New-Item -ItemType SymbolicLink -Path $Path -Target $Target -ErrorAction Stop | Out-Null } }
+        $script:linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+        $script:foreign = @()     # folders that somebody else made
+        if (-not $IsWindows) {
+            # Linux has no junctions and no Windows permissions; the rest is the real code.
+            Mock -ModuleName Tiny11.Hives New-FolderLink { New-Item -ItemType SymbolicLink -Path $Path -Target $Target -ErrorAction Stop | Out-Null }
+            Mock -ModuleName Tiny11.Hives New-AdminFolder { New-Item -ItemType Directory -Path $Path | Out-Null }
+            Mock -ModuleName Tiny11.Hives Test-AdminFolder { $Path -notin $script:foreign }
+        }
         function Get-Link { @(Get-ChildItem -LiteralPath $env:ProgramData -Force | Where-Object { $_.Name -like 't11-*' }).Name }
+        function New-Leftover {
+            param([string]$Name, [string]$Target)
+            $dir = Join-Path $env:ProgramData $Name
+            & (Get-Module Tiny11.Hives) { param($Path) New-AdminFolder -Path $Path } $dir
+            New-Item -ItemType $script:linkType -Path (Join-Path $dir 'l') -Target $Target | Out-Null
+        }
     }
     AfterEach { $env:ProgramData = $script:savedData }
     It 'gives the step a short path to the same folder, and removes only the link afterwards' {
         $given = Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $Short; $script:read = Get-Content -LiteralPath (Join-Path $Short 'keep.txt') }
-        $given | Should -Match '[\\/]t11-[0-9a-f]{4}[\\/]Windows$'
-        (Split-Path -Parent (Split-Path -Parent $given)) | Should -Be $env:ProgramData
+        $given.Substring($env:ProgramData.Length) | Should -Match '^[\\/]t11-[0-9a-f]{8}[\\/]l[\\/]Windows$'
         $script:read | Should -Be 'image data'
         Get-Link | Should -BeNullOrEmpty
         Get-Content -LiteralPath (Join-Path $script:windows 'keep.txt') | Should -Be 'image data'
     }
     It 'removes the link when the step fails, and names the real folder in the error' {
-        { Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) throw "'$Short' is in use" } } | Should -Throw -ExpectedMessage "'$($script:windows -replace '\[', '`[' -replace '\]', '`]')' is in use"
+        $failed = $null
+        try { Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) throw "'$Short' is in use" } } catch { $failed = $_.Exception.Message }
+        $failed | Should -Be "'$($script:windows)' is in use"
         Get-Link | Should -BeNullOrEmpty
     }
     It 'lets the step delete the folder it was given, and nothing beside it' {
@@ -39,10 +52,17 @@ Describe 'Use-Tiny11ShortPath' {
         Mock -ModuleName Tiny11.Hives New-FolderLink { throw 'refused' }
         Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $Short } -WarningVariable w -WarningAction SilentlyContinue | Should -Be $script:windows
         "$w" | Should -Match 'No short link.*260'
+        Get-Link | Should -BeNullOrEmpty
+    }
+    It 'does not use a folder that others can change' {
+        Mock -ModuleName Tiny11.Hives Test-AdminFolder { $false }
+        Mock -ModuleName Tiny11.Hives New-FolderLink { throw 'must not be called' }
+        Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $Short } -WarningAction SilentlyContinue | Should -Be $script:windows
+        Should -Invoke -ModuleName Tiny11.Hives New-FolderLink -Times 0 -Exactly
     }
     It 'does not use a link that leads somewhere else' {
         $other = New-Item -ItemType Directory -Path (Join-Path $env:ProgramData 'other')
-        Mock -ModuleName Tiny11.Hives New-FolderLink { New-Item -ItemType $(if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }) -Path $Path -Target $other.FullName | Out-Null }
+        Mock -ModuleName Tiny11.Hives New-FolderLink { New-Item -ItemType $script:linkType -Path $Path -Target $other.FullName | Out-Null }
         Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $Short } -WarningAction SilentlyContinue | Should -Be $script:windows
         Get-Link | Should -BeNullOrEmpty
         $other.FullName | Should -Exist
@@ -52,17 +72,22 @@ Describe 'Use-Tiny11ShortPath' {
         $said | Should -Be "takeown on '$($script:windows)' failed"
         Get-Tiny11RealPath -Text $script:short | Should -Be $script:short
     }
-    It 'removes the links a killed build left, and no folder' {
-        New-Item -ItemType $(if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }) -Path (Join-Path $env:ProgramData 't11-0a1b') -Target $env:ProgramData | Out-Null
-        $mine = New-Item -ItemType Directory -Path (Join-Path $env:ProgramData 't11-ffff')
-        Set-Content -LiteralPath (Join-Path $mine 'a.txt') -Value 'x'
+    It 'removes the links a killed build left into a work folder, or to the scratch folder around one, and nothing else' {
+        $scratch = Join-Path $env:ProgramData 'scratch'
+        New-Item -ItemType Directory -Force -Path (Join-Path $scratch 'mount/Windows') | Out-Null
+        Set-Content -LiteralPath (Join-Path $scratch 'mount.tiny11') -Value 'ours'
+        New-Leftover -Name 't11-00000001' -Target (Join-Path $scratch 'mount/Windows')
+        New-Leftover -Name 't11-00000002' -Target $scratch
+        New-Leftover -Name 't11-00000003' -Target $script:folder                          # leads to no work folder
+        New-Item -ItemType Directory -Path (Join-Path $env:ProgramData 't11-00000004') | Out-Null    # made by somebody else
+        $script:foreign = @(Join-Path $env:ProgramData 't11-00000004')
+        New-Item -ItemType $script:linkType -Path (Join-Path $env:ProgramData 't11-00000004/l') -Target $scratch | Out-Null
+        New-Leftover -Name 't11-mine' -Target $scratch                                    # not our kind of name
         Remove-Tiny11ShortLink
-        Get-Link | Should -Be 't11-ffff'
-        Join-Path $mine 'a.txt' | Should -Exist
-        Test-Path -LiteralPath $script:windows | Should -BeTrue
+        Get-Link | Sort-Object | Should -Be @('t11-00000003', 't11-00000004', 't11-mine')
+        Join-Path $scratch 'mount/Windows' | Should -Exist
     }
 }
-
 
 Describe 'Every step that walks or deletes a deep folder of the image uses the short path' {
     BeforeEach {
@@ -105,39 +130,102 @@ Describe 'Every step that walks or deletes a deep folder of the image uses the s
     }
 }
 
+# A whole image has files with 254 characters below the mount folder. With a link of 29 in front that is more
+# than 259 again, so the folders in it that are too deep go first, each through a link of its own.
+Describe 'Remove-Tiny11WorkDir on a folder too deep for one link' {
+    BeforeEach {
+        $script:dir = Join-Path $TestDrive "$([guid]::NewGuid())/mount"
+        $script:deep = Join-Path $script:dir 'Program Files/WindowsApps/package'
+        New-Item -ItemType Directory -Force -Path $script:deep, (Join-Path $script:dir 'Windows') | Out-Null
+        foreach ($f in 'a.txt', 'Windows/b.txt', 'Program Files/WindowsApps/package/c.txt') { Set-Content -LiteralPath (Join-Path $script:dir $f) -Value 'x' }
+        Set-Content -LiteralPath "$($script:dir).tiny11" -Value 'ours'
+        $script:seen = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName Tiny11.Wim Use-Tiny11ShortPath { $script:seen.Add($Path.Substring($script:dir.Length).Replace('\', '/')); & $Script $Path }
+        # Too long is what has the package in it, seen from the mount folder or from Program Files.
+        Mock -ModuleName Tiny11.Wim Get-Tiny11LongestPath { if ((Test-Path -LiteralPath $script:deep) -and $Path -match 'mount$|Program Files$') { 283 } else { 100 } }
+    }
+    It 'takes the deep folders first, each by itself, and leaves nothing' {
+        Remove-Tiny11WorkDir -Path $script:dir
+        $script:dir, "$($script:dir).tiny11" | Should -Not -Exist
+        $script:seen[0] | Should -Be ''
+        $script:seen | Should -Contain '/Program Files/WindowsApps'
+        $script:seen | Should -Not -Contain '/Program Files/WindowsApps/package'     # short enough by then
+        $script:seen[-1] | Should -Be ''
+    }
+    It 'stops with an error when a deep file stays, and keeps the marker' {
+        Mock -ModuleName Tiny11.Wim Remove-Item { }
+        Mock -ModuleName Tiny11.Wim Invoke-Takeown { }
+        Mock -ModuleName Tiny11.Wim Invoke-Icacls { }
+        { Remove-Tiny11WorkDir -Path $script:dir } | Should -Throw -ExpectedMessage "*mount' could not be deleted*"
+        "$($script:dir).tiny11" | Should -Exist
+    }
+}
+
+Describe 'Get-Tiny11LongestPath' {
+    It 'finds the longest file, and counts 12 more for a folder, as Windows does' {
+        $dir = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Force -Path (Join-Path $dir 'sub') | Out-Null
+        Get-Tiny11LongestPath -Path $dir | Should -Be ("$dir/sub".Length + 12)
+        Set-Content -LiteralPath (Join-Path $dir 'sub/a-file-with-a-long-name.txt') -Value 'x'
+        Get-Tiny11LongestPath -Path $dir | Should -Be "$dir/sub/a-file-with-a-long-name.txt".Length
+    }
+}
+
 # The real programs. This Describe needs Windows: on Linux it fails at its first line.
 Describe 'Deep folders under Windows PowerShell 5.1, with the real links, robocopy, takeown and icacls' {
     BeforeAll {
         $script:powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $script:powershell | Should -Exist
         $script:src = (Resolve-Path (Join-Path $PSScriptRoot '..' 'src')).Path
-        # The mount path of a user name of 20 characters, in the default scratch folder: 87.
-        $script:mount = Join-Path (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "t11 [$(Get-Random)]")).FullName 'mount'
-        $script:mount = $script:mount.PadRight(87, 'm')
         $script:out = Join-Path $TestDrive 'host'
         New-Item -ItemType Directory -Path $script:out | Out-Null
         Set-Content -LiteralPath (Join-Path $script:out 'keep.txt') -Value 'host data'
-        function New-DeepFolder {
-            param([string]$Below)
-            # The deepest folder of WinSxS ends at 263 there, its longest file at 303.
-            $deep = Join-Path $script:mount $Below
-            while ($deep.Length -lt 262) { $deep += '\' + ('d' * [Math]::Min(60, 262 - $deep.Length)) }
-            [System.IO.Directory]::CreateDirectory("\\?\$deep") | Out-Null
-            $file = Join-Path $deep ('g' * (302 - $deep.Length))
-            [System.IO.File]::WriteAllText("\\?\$file", 'x')
-            [System.IO.File]::SetAttributes("\\?\$file", 'ReadOnly')
-            $file
+        $script:roots = @()
+        function New-MountPath {
+            param([string]$In)
+            # As long as the mount path of a user name of 20 characters in the default scratch folder: 87.
+            $root = (New-Item -ItemType Directory -Path (Join-Path $In "t11 [$(Get-Random)]")).FullName
+            $script:roots += $root
+            $mount = (Join-Path $root 'mount').PadRight(87, 'm')
+            New-Item -ItemType Directory -Path $mount | Out-Null
+            $mount
         }
-        function Lock-Folder {
-            param([string]$Path)
-            # As in a real image: another account owns everything, and Administrators may only read.
+        function New-LockedTree {
+            param([string]$At, [int]$FileLength, [string]$LinkTo)
+            # Puts a folder at $At with a read-only file whose whole path has $FileLength characters, in
+            # folders of up to 40 less. As in a real image, another account owns it all, and
+            # Administrators may only read. It is made and locked at a short path, where icacls works,
+            # and moved to its place as a whole.
+            $stage = (Split-Path -Qualifier $At) + '\t'
+            $stage | Should -Not -Exist
+            $folder = $stage
+            while ($folder.Length -lt $stage.Length + $FileLength - $At.Length - 41) { $folder += '\' + ('d' * [Math]::Min(60, $stage.Length + $FileLength - $At.Length - 41 - $folder.Length)) }
+            New-Item -ItemType Directory -Force -Path $folder | Out-Null
+            $file = Join-Path $folder ('g' * ($stage.Length + $FileLength - $At.Length - $folder.Length - 1))
+            $file.Length | Should -BeLessThan 260
+            Set-Content -LiteralPath $file -Value 'x'
+            Set-ItemProperty -LiteralPath $file -Name IsReadOnly -Value $true
+            if ($LinkTo) { New-Item -ItemType Junction -Path (Join-Path $stage 'link') -Target $LinkTo | Out-Null }
+
             $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
-            $said = @(& $icacls $Path '/setowner' '*S-1-5-18' '/T' '/L' '/C' 2>&1)
+            $said = @(& $icacls $stage '/setowner' '*S-1-5-18' '/T' '/L' '/C' 2>&1)
             $LASTEXITCODE | Should -Be 0 -Because "$said"
-            $said = @(& $icacls $Path '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)RX' 2>&1)
-            $LASTEXITCODE | Should -Be 0 -Because "$said"
+            # Each item by itself, the deepest first: icacls does not pass the rights of a folder on to what is in it.
+            $items = @(Get-ChildItem -LiteralPath $stage -Recurse -Force | Sort-Object { $_.FullName.Length } -Descending) + (Get-Item -LiteralPath $stage -Force)
+            foreach ($item in $items) {
+                $said = @(& $icacls $item.FullName '/inheritance:r' '/grant:r' '*S-1-5-18:F' '*S-1-5-32-544:RX' '/L' 2>&1)
+                $LASTEXITCODE | Should -Be 0 -Because "$said"
+            }
             # The control: without taking it over, it does not go.
-            { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop } | Should -Throw
+            { Remove-Item -LiteralPath $file -Force -ErrorAction Stop } | Should -Throw
+            $file | Should -Exist
+
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $At) | Out-Null
+            [System.IO.Directory]::Move($stage, $At)
+            $moved = $At + $file.Substring($stage.Length)
+            $moved.Length | Should -Be $FileLength
+            [System.IO.File]::Exists("\\?\$moved") | Should -BeTrue
+            $moved
         }
         function Invoke-Ps51 {
             param([string]$Body)
@@ -145,48 +233,55 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real links, roboco
             Set-Content -LiteralPath $file -Value ("`$ErrorActionPreference = 'Stop'`r`nforeach (`$m in 'Tiny11.Worker', 'Tiny11.Core') { Import-Module (Join-Path '$($script:src)' `"`$m.psm1`") -Force -Global -DisableNameChecking }`r`n" + $Body)
             @(& $script:powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $file 2>&1 | ForEach-Object { "$_" })
         }
+        function Get-LeftLink { @(Get-ChildItem -LiteralPath $env:ProgramData -Force | Where-Object { $_.Name -match '^t11-' }).Name }
     }
+    AfterEach { Get-LeftLink | Should -BeNullOrEmpty }
     AfterAll {
-        if (-not $script:mount) { return }     # BeforeAll did not get that far
-        $root = Split-Path -Parent $script:mount
-        if ([System.IO.Directory]::Exists("\\?\$root")) {
-            try {
-                Get-ChildItem -LiteralPath "\\?\$root" -Recurse -File -Force | ForEach-Object { $_.IsReadOnly = $false }
-                [System.IO.Directory]::Delete("\\?\$root", $true)
-            } catch { Write-Host "A failed test left '$root': $($_.Exception.Message)" }
+        foreach ($root in $script:roots) {
+            try { if ([System.IO.Directory]::Exists("\\?\$root")) { [System.IO.Directory]::Delete("\\?\$root", $true) } }
+            catch { Write-Host "Left behind: '$root': $($_.Exception.Message)" }
         }
-        # For the log: with long paths switched on, a plain path would have passed as well.
-        Write-Host "LongPathsEnabled on this PC: $((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem').LongPathsEnabled)"
+    }
+    It 'runs with the limit of 260 characters in force, or the tests below prove nothing' {
+        (Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem').LongPathsEnabled | Should -Be 0
+    }
+    It 'makes its links where only administrators can change them' {
+        $mount = New-MountPath -In $env:TEMP
+        $sddl = Invoke-Ps51 "Use-Tiny11ShortPath -Path '$mount' -Script { param(`$Short) (Get-Acl -LiteralPath (Split-Path -Parent (Split-Path -Parent `$Short))).Sddl }"
+        $sddl.Count | Should -Be 1
+        $sddl[0] | Should -Match '^O:BA.*D:P'     # P: nothing is inherited
+        @([regex]::Matches($sddl[0], ';;;([^)]+)\)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique) | Should -Be @('BA', 'SY')
     }
     It 'removes a folder of the image with a file at 303 characters, and leaves the target of a link in it' {
-        (New-DeepFolder -Below 'Program Files (x86)\Microsoft\Edge').Length | Should -Be 303
-        New-Item -ItemType Junction -Path (Join-Path $script:mount 'Program Files (x86)\Microsoft\Edge\link') -Target $script:out | Out-Null
-        Lock-Folder (Join-Path $script:mount 'Program Files (x86)\Microsoft\Edge')
+        $mount = New-MountPath -In $env:TEMP
+        $null = New-LockedTree -At "$mount\Program Files (x86)\Microsoft\Edge" -FileLength 303 -LinkTo $script:out
         $owner = (Get-Acl -LiteralPath $script:out).Owner
-        $said = Invoke-Ps51 "Invoke-FilesystemAction -Action @{ type='filesystem'; op='takeown-and-remove'; path='Program Files (x86)\Microsoft\Edge'; recurse=`$true } -ScratchDir '$($script:mount)'; 'end'"
+        $said = Invoke-Ps51 "Invoke-FilesystemAction -Action @{ type='filesystem'; op='takeown-and-remove'; path='Program Files (x86)\Microsoft\Edge'; recurse=`$true } -ScratchDir '$mount'; 'end'"
         $said | Should -Be 'end'
-        [System.IO.Directory]::Exists("\\?\$($script:mount)\Program Files (x86)\Microsoft\Edge") | Should -BeFalse
+        [System.IO.Directory]::Exists("$mount\Program Files (x86)\Microsoft\Edge") | Should -BeFalse
         Get-Content -LiteralPath (Join-Path $script:out 'keep.txt') | Should -Be 'host data'
         (Get-Acl -LiteralPath $script:out).Owner | Should -Be $owner
     }
-    It 'wipes a WinSxS with a file at 303 characters, and keeps the deep files of the folders it keeps' {
-        $gone = New-DeepFolder -Below 'Windows\WinSxS\amd64_junk_1'
-        $kept = New-DeepFolder -Below 'Windows\WinSxS\amd64_microsoft-windows-servicingstack_31bf3856ad364e35_1'
-        Lock-Folder (Join-Path $script:mount 'Windows\WinSxS')
-        $said = Invoke-Ps51 "Invoke-Tiny11CoreWinSxsWipe -ScratchDir '$($script:mount)' -Architecture 'amd64'; 'end'"
+    It 'wipes a WinSxS with a file at 303 characters, and keeps the files of the folders it keeps' {
+        $mount = New-MountPath -In $env:TEMP
+        $gone = New-LockedTree -At "$mount\Windows\WinSxS\amd64_junk_1" -FileLength 303
+        $kept = New-LockedTree -At "$mount\Windows\WinSxS\amd64_microsoft-windows-servicingstack_31bf3856ad364e35_1" -FileLength 303
+        $said = Invoke-Ps51 "Invoke-Tiny11CoreWinSxsWipe -ScratchDir '$mount' -Architecture 'amd64'; 'end'"
         $said | Should -Be 'end'
         [System.IO.File]::Exists("\\?\$gone") | Should -BeFalse
         [System.IO.File]::Exists("\\?\$kept") | Should -BeTrue
+        @(Get-ChildItem -LiteralPath "$mount\Windows").Name | Should -Be 'WinSxS'
     }
-    It 'deletes a work folder with a file at 303 characters, and leaves no link behind' {
-        $null = New-DeepFolder -Below 'left'
-        Lock-Folder (Join-Path $script:mount 'left')
-        Set-Content -LiteralPath "$($script:mount).tiny11" -Value 'ours'
-        $links = { @(Get-ChildItem -LiteralPath $env:ProgramData -Force | Where-Object { $_.Name -match '^t11-' }).Name }
-        $before = & $links
-        $said = Invoke-Ps51 "Remove-Tiny11WorkDir -Path '$($script:mount)'; 'end'"
+    It 'deletes a work folder that holds a whole image, with a file 254 characters below it, on drive <Name>' -ForEach @(@{ Name = 'TEMP' }, @{ Name = 'RUNNER_TEMP' }) {
+        # RUNNER_TEMP is on D: on GitHub, while ProgramData is on C:. Elsewhere it is not set, and TEMP is used twice.
+        $in = if ($Name -eq 'RUNNER_TEMP' -and $env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
+        $mount = New-MountPath -In $in
+        $null = New-LockedTree -At "$mount\Program Files" -FileLength ($mount.Length + 254)
+        $null = New-LockedTree -At "$mount\Windows" -FileLength ($mount.Length + 224)
+        Set-Content -LiteralPath "$mount.tiny11" -Value 'ours'
+        $said = Invoke-Ps51 "Remove-Tiny11WorkDir -Path '$mount'; 'end'"
         $said | Should -Be 'end'
-        [System.IO.Directory]::Exists("\\?\$($script:mount)") | Should -BeFalse
-        & $links | Should -Be $before
+        [System.IO.Directory]::Exists($mount) | Should -BeFalse
+        Test-Path -LiteralPath "$mount.tiny11" | Should -BeFalse
     }
 }

@@ -61,6 +61,10 @@ function Invoke-Tiny11HostTool {
 # the default scratch folder reaches about 300. So a step that walks or deletes a deep folder
 # of the image reaches it through a short folder link (a junction) while it runs. Not through a
 # drive letter from subst: takeown refuses one with "there is no support for ACLs".
+#
+# The link is %ProgramData%\t11-<8 hex digits>\l. Whoever can change a link decides what a delete
+# that runs as administrator deletes, and users may write into what is created in %ProgramData%.
+# So the link lies in a folder of its own that only Administrators and SYSTEM can change.
 $script:ShortLinks = @{}     # the link -> the folder it leads to
 
 function New-FolderLink {
@@ -68,35 +72,69 @@ function New-FolderLink {
     New-Item -ItemType Junction -Path $Path -Target $Target -ErrorAction Stop | Out-Null
 }
 
-function New-ShortLink {
-    param([Parameter(Mandatory)][string]$Target, [Parameter(Mandatory)][string]$Leaf)
-    # Returns a link of about 23 characters to $Target in which $Leaf can be seen, or nothing.
-    if (-not $env:ProgramData) { return }
-    foreach ($try in 1..3) {
-        $link = Join-Path $env:ProgramData ('t11-{0:x4}' -f (Get-Random -Maximum 65536))
-        if (Test-Path -LiteralPath $link) { continue }
-        # Some versions of New-Item read [ ] in a target as a wildcard. What counts is whether
-        # the link leads to the right folder.
-        foreach ($text in @($Target, [WildcardPattern]::Escape($Target)) | Select-Object -Unique) {
-            try { New-FolderLink -Path $link -Target $text } catch { Write-Verbose "No link to '$text': $($_.Exception.Message)" }
-            if (Test-Path -LiteralPath (Join-Path $link $Leaf)) { return $link }
-            Remove-ShortLink -Path $link
-        }
-    }
+function New-AdminFolder {
+    param([Parameter(Mandatory)][string]$Path)
+    # Created with its final rights, so there is no moment in which others can change it.
+    # Owner Administrators; full control for Administrators and SYSTEM; nothing inherited.
+    $security = New-Object System.Security.AccessControl.DirectorySecurity
+    $security.SetSecurityDescriptorSddlForm('O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)')
+    if ($PSVersionTable.PSVersion.Major -ge 6) { [System.IO.FileSystemAclExtensions]::CreateDirectory($security, $Path) | Out-Null }
+    else { [System.IO.Directory]::CreateDirectory($Path, $security) | Out-Null }
 }
 
-function Remove-ShortLink {
+function Test-AdminFolder {
+    param([Parameter(Mandatory)][string]$Path)
+    # Is this a real folder that New-AdminFolder made? Someone else cannot give a folder to the
+    # Administrators group, so the owner tells ours from one that only has the same name.
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($item -isnot [System.IO.DirectoryInfo] -or ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
+    $acl = Get-Acl -LiteralPath $Path
+    if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne 'S-1-5-32-544') { return $false }
+    $others = @($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object { $_.IdentityReference.Value -notin 'S-1-5-32-544', 'S-1-5-18' })
+    $others.Count -eq 0
+}
+
+function New-ShortLink {
+    param([Parameter(Mandatory)][string]$Target, [Parameter(Mandatory)][string]$Leaf)
+    # Returns a link of about 29 characters to $Target in which $Leaf can be seen, or nothing.
+    if (-not $env:ProgramData) { return }
+    $folder = Join-Path $env:ProgramData ('t11-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $link = Join-Path $folder 'l'
+    if (Test-Path -LiteralPath $folder) { return }
+    try {
+        New-AdminFolder -Path $folder
+        if (-not (Test-AdminFolder -Path $folder)) { throw "'$folder' can be changed by others" }
+    } catch { Write-Verbose "No folder for a short link: $($_.Exception.Message)"; return }
+    # Some versions of New-Item read [ ] in a target as a wildcard. What counts is whether the
+    # link leads to the right folder.
+    foreach ($text in @($Target, [WildcardPattern]::Escape($Target)) | Select-Object -Unique) {
+        try { New-FolderLink -Path $link -Target $text } catch { Write-Verbose "No link to '$text': $($_.Exception.Message)" }
+        if (Test-Path -LiteralPath (Join-Path $link $Leaf)) { return $link }
+        Remove-FolderLink -Path $link
+    }
+    Remove-ShortLink -Link $link
+}
+
+function Remove-FolderLink {
     param([Parameter(Mandatory)][string]$Path)
     # Removes the link itself and never what it leads to. A real folder is left alone.
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     if ($item -and ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $item.Delete() }
 }
 
+function Remove-ShortLink {
+    param([Parameter(Mandatory)][string]$Link)
+    Remove-FolderLink -Path $Link
+    # Not recursive: with anything still in it, this fails and deletes nothing.
+    [System.IO.Directory]::Delete((Split-Path -Parent $Link))
+}
+
 function Use-Tiny11ShortPath {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][scriptblock]$Script)
     # Runs $Script with one argument: a short path of the file or folder $Path, which is a link
-    # to the folder it is in and its own name. When no link can be made, it gets $Path itself.
+    # to the folder it is in and its own name. So no tool ever gets the link itself. When no
+    # link can be made, $Script gets $Path as it is.
     $parent = Split-Path -Parent $Path
     $leaf = Split-Path -Leaf $Path
     $link = $null
@@ -114,7 +152,7 @@ function Use-Tiny11ShortPath {
     }
     finally {
         $script:ShortLinks.Remove($link)
-        try { Remove-ShortLink -Path $link } catch { Write-Warning "The folder link '$link' could not be removed: $($_.Exception.Message)" }
+        try { Remove-ShortLink -Link $link } catch { Write-Warning "The folder link '$link' could not be removed: $($_.Exception.Message)" }
     }
 }
 
@@ -126,17 +164,32 @@ function Get-Tiny11RealPath {
     $Text
 }
 
-function Remove-Tiny11ShortLink {
-    [CmdletBinding()] param()
-    # Removes the links that a killed build left. Only while the build lock is held: then no
-    # other build runs, so every link of this kind is left over.
-    if (-not $env:ProgramData) { return }
-    foreach ($item in Get-ChildItem -LiteralPath $env:ProgramData -Filter 't11-*' -Force -ErrorAction SilentlyContinue) {
-        if ($item.Name -notmatch '^t11-[0-9a-f]{4}$') { continue }
-        try { Remove-ShortLink -Path $item.FullName } catch { Write-Warning "The folder link '$($item.FullName)' could not be removed: $($_.Exception.Message)" }
+function Test-WorkFolderTarget {
+    param([string]$Target)
+    # Does this lead into a folder of ours, or to the scratch folder around one? Ours have a
+    # marker file beside them (see src/Tiny11.Wim.psm1).
+    if (-not $Target) { return $false }
+    if (Get-ChildItem -LiteralPath $Target -Filter '*.tiny11' -File -Force -ErrorAction SilentlyContinue) { return $true }
+    for ($folder = $Target; $folder; $folder = Split-Path -Parent $folder) {
+        if (Test-Path -LiteralPath "$folder.tiny11" -PathType Leaf) { return $true }
     }
+    $false
 }
 
+function Remove-Tiny11ShortLink {
+    [CmdletBinding()] param()
+    # Removes the links that a killed build left. Only while the build lock is held, because a
+    # running build needs its own; and only what is certainly ours: a link in a folder that
+    # New-AdminFolder made, leading into a work folder.
+    if (-not $env:ProgramData) { return }
+    foreach ($folder in Get-ChildItem -LiteralPath $env:ProgramData -Filter 't11-*' -Directory -Force -ErrorAction SilentlyContinue) {
+        if ($folder.Name -notmatch '^t11-[0-9a-f]{8}$' -or -not (Test-AdminFolder -Path $folder.FullName)) { continue }
+        $link = Get-Item -LiteralPath (Join-Path $folder.FullName 'l') -Force -ErrorAction SilentlyContinue
+        if (-not $link -or -not ($link.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { continue }
+        if (-not (Test-WorkFolderTarget -Target (@($link.Target)[0] -replace '^\\\?\?\\', ''))) { continue }
+        try { Remove-ShortLink -Link $link.FullName } catch { Write-Warning "The folder link '$($link.FullName)' could not be removed: $($_.Exception.Message)" }
+    }
+}
 
 $script:Tiny11TakeownYes = $null
 
