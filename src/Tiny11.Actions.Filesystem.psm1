@@ -56,6 +56,24 @@ function Get-FolderItem {
     }
 }
 
+function Get-Tiny11LongestPath {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path)
+    # The length of the longest path in a folder, to compare with 260. A folder counts 12 more:
+    # Windows wants room for a short file name in it. Only after Remove-Tiny11FolderLink.
+    $longest = 0
+    $folders = New-Object System.Collections.Generic.Stack[string]
+    $folders.Push($Path)
+    while ($folders.Count) {
+        foreach ($item in Get-FolderItem -Path $folders.Pop()) {
+            $length = ($item.FullName -replace '^\\\\\?\\', '').Length
+            if ($item -is [System.IO.DirectoryInfo]) { $folders.Push($item.FullName); $length += 12 }
+            if ($length -gt $longest) { $longest = $length }
+        }
+    }
+    $longest
+}
+
 function Remove-Tiny11FolderLink {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
@@ -142,4 +160,4 @@ function Get-Tiny11FilesystemOnlineCommand {
     })
 }
 
-Export-ModuleMember -Function Invoke-FilesystemAction, Invoke-Takeown, Invoke-Icacls, Remove-Tiny11FolderLink, Get-Tiny11FilesystemOnlineCommand
+Export-ModuleMember -Function Invoke-FilesystemAction, Invoke-Takeown, Invoke-Icacls, Remove-Tiny11FolderLink, Get-Tiny11LongestPath, Get-Tiny11FilesystemOnlineCommand

@@ -37,6 +37,37 @@ function Test-Tiny11ImageMounted {
     @(Get-WindowsImage -Mounted -ErrorAction Stop | Where-Object { $_.Path.TrimEnd('\', '/') -ieq $full }).Count -gt 0
 }
 
+function Remove-DeepFolder {
+    param([Parameter(Mandatory)][string]$Path)
+    # Deletes a folder, or throws. After a killed build it can hold a whole Windows image, whose
+    # paths are too long for Windows PowerShell and takeown, and with the link of a short path in
+    # front as well. Then the folders in it go first, each through a link of its own.
+    $delete = {
+        param($Folder)
+        $problem = $null
+        foreach ($takeOwnership in $false, $true) {
+            if (-not (Test-Path -LiteralPath $Folder)) { return }
+            if ($takeOwnership) {
+                Invoke-Takeown -Path $Folder -Recurse $true
+                Invoke-Icacls -Path $Folder -Recurse $true
+            }
+            Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable problem
+        }
+        if (Test-Path -LiteralPath $Folder) { throw "$($problem | Select-Object -First 1)" }
+    }
+    $tooDeep = Use-Tiny11ShortPath -Path $Path -Script {
+        param($Folder)
+        Remove-Tiny11FolderLink -Path $Folder
+        if (-not (Test-Path -LiteralPath $Folder)) { return $false }     # it was a link itself
+        if ((Get-Tiny11LongestPath -Path $Folder) -ge 260) { return $true }
+        & $delete $Folder
+        $false
+    }
+    if (@($tooDeep) -notcontains $true) { return }
+    foreach ($child in @(Get-ChildItem -LiteralPath $Path -Directory -Force -ErrorAction Stop)) { Remove-DeepFolder -Path $child.FullName }
+    Use-Tiny11ShortPath -Path $Path -Script $delete
+}
+
 function Remove-Tiny11WorkDir {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
@@ -48,23 +79,7 @@ function Remove-Tiny11WorkDir {
         if (-not (Test-Path -LiteralPath $marker -PathType Leaf)) { throw "'$Path' was not created by this version of tiny11options, so it was not deleted. Look into it, and delete it yourself if you do not need it." }
         # What a failed build left of a Windows image has links to folders of this PC. They go
         # before anything recursive; when one could be left, nothing recursive runs at all.
-        # By a short path: after a failed build the folder can hold paths too long to delete.
-        try {
-            Use-Tiny11ShortPath -Path $Path -Script {
-                param($Folder)
-                Remove-Tiny11FolderLink -Path $Folder
-                $problem = $null
-                foreach ($takeOwnership in $false, $true) {
-                    if (-not (Test-Path -LiteralPath $Folder)) { return }
-                    if ($takeOwnership) {
-                        Invoke-Takeown -Path $Folder -Recurse $true
-                        Invoke-Icacls -Path $Folder -Recurse $true
-                    }
-                    Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable problem
-                }
-                if (Test-Path -LiteralPath $Folder) { throw "$($problem | Select-Object -First 1)" }
-            }
-        } catch { throw "'$Path' could not be deleted: $($_.Exception.Message)" }
+        try { Remove-DeepFolder -Path $Path } catch { throw "'$Path' could not be deleted: $($_.Exception.Message)" }
     }
     if (Test-Path -LiteralPath $marker) { Remove-Item -LiteralPath $marker -Force -ErrorAction Stop }
 }
