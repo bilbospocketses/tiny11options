@@ -41,44 +41,19 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
         function takeown { LinkCheck; Say 'takeown' $args }
         function icacls { LinkCheck; Say 'icacls' $args }
         function cmd { '[J,N]?' }
-        # The real one where there is one. Elsewhere a PowerShell drive does the same for PowerShell's own commands.
-        function subst {
-            Say 'subst' $args
-            if (Get-Command subst.exe -ErrorAction SilentlyContinue) { subst.exe @args; return }
-            $name = $args[0].TrimEnd(':')
-            if ($args[1] -eq '/D') { Remove-PSDrive -Name $name -Scope Global }
-            else { New-PSDrive -Name $name -PSProvider FileSystem -Root $args[1] -Scope Global | Out-Null }
-            $global:LASTEXITCODE = 0
-        }
 
         """;
 
     private async Task<string> RunCommandsAsync(string extraTools)
     {
         var commands = "";
-        await RunAsync(async ui =>
-        {
-            await ui.StartBuildAsync();
-            await ui.SendAsync("build-progress", new { phase = "mount-state", mountActive = true, mountDir = _mount, sourceDir = _source });
-            await ui.SendAsync("build-error", new { message = "Boom" });
-            commands = await ui.Page.Locator(".cleanup-cmd").InnerTextAsync();
-        });
-
-        var script = Path.Combine(Path.GetDirectoryName(_root)!, "commands.ps1");
-        // With a byte order mark: without one, Windows PowerShell reads the file in the ANSI code page.
-        await File.WriteAllTextAsync(script, Tools + extraTools + "\n" + commands, new System.Text.UTF8Encoding(true));
-        var result = await GuardedScript.RunAsync(script);
-        Assert.Equal("", result.Stderr.Trim());
-
-        // Whatever happened, no drive letter may stay behind.
-        var letters = Calls(result.Stdout).Where(call => call.StartsWith("call subst ")).ToArray();
-        Assert.Equal(letters.Count(call => !call.EndsWith(" /D")), letters.Count(call => call.EndsWith(" /D")));
-        return result.Stdout;
+        await RunAsync(async ui => commands = await RecoveryCommands.FromPageAsync(ui, _mount, _source));
+        return await RecoveryCommands.RunAsync(Path.Combine(Path.GetDirectoryName(_root)!, "commands.ps1"), Tools + extraTools + "\n" + commands);
     }
 
-    // The calls of the system tools, with Z: for whichever letter was free. The stand-in drive keeps the real paths.
-    private string[] Calls(string output) => output.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.StartsWith("call "))
-        .Select(call => Regex.Replace(call.Replace(Ascii(_mount) + Path.DirectorySeparatorChar, @"Z:\"), @"\b[G-Z]:(?=[\\ ])", "Z:"))
+    // The calls of the system tools, with M for the mount folder when they reach it through the link.
+    private static string[] Calls(string output) => output.Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.StartsWith("call "))
+        .Select(call => Regex.Replace(call, @"\S*t11-[0-9a-f]{8}[\\/]l[\\/]mount([\\/])?", match => match.Groups[1].Success ? "M/" : "M"))
         .ToArray();
 
     private static string Ascii(string path) => path.Replace("\u2019", "\\u2019");
@@ -98,10 +73,8 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
         {
             $"call dism /unmount-image /mountdir:{_mount} /discard",
             "call dism /cleanup-mountpoints",
-            $"call subst Z: {_mount}",
-            @"call takeown /F Z:\ /A /R /SKIPSL /D J",
-            @"call icacls Z:\ /grant *S-1-5-32-544:F /T /C /L",
-            "call subst Z: /D",
+            "call takeown /F M /A /R /SKIPSL /D J",
+            "call icacls M /grant *S-1-5-32-544:F /T /C /L",
         }.Select(Ascii), calls[5..]);
     }
 
@@ -151,11 +124,11 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
         {
             // The one folder, while the link is still there, and only then the whole tree.
             "call link behind the lock ",
-            @"call takeown /F Z:\locked /A",
+            "call takeown /F M/locked /A",
             "call link behind the lock ",
-            @"call icacls Z:\locked /grant *S-1-5-32-544:F",
-            @"call takeown /F Z:\ /A /R /SKIPSL /D J",
-            @"call icacls Z:\ /grant *S-1-5-32-544:F /T /C /L",
+            "call icacls M/locked /grant *S-1-5-32-544:F",
+            "call takeown /F M /A /R /SKIPSL /D J",
+            "call icacls M /grant *S-1-5-32-544:F /T /C /L",
         }, tools);
         Assert.False(Directory.Exists(_mount));
         Assert.True(File.Exists(Path.Combine(_outside, "mine.txt")));
@@ -176,25 +149,55 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
     }
 
     [Fact]
-    public async Task WithoutADriveLetter_TheRealPathIsUsed()
+    public async Task WithoutALink_TheRealPathIsUsed()
     {
-        var output = await RunCommandsAsync("function Get-WindowsImage { }\nfunction subst { $global:LASTEXITCODE = 1 }");
+        var output = await RunCommandsAsync("function Get-WindowsImage { }\nfunction New-Item { throw 'refused' }");
         Assert.Contains(Ascii($"call takeown /F {_mount} /A /R /SKIPSL /D J"), output);
         Assert.False(Directory.Exists(_mount));
         Assert.Contains("Cleanup complete.", output);
     }
 
-    [Fact]
-    public async Task AFolderTooDeepForWindowsPowerShell_IsDeletedToo()
+    // A folder in the mount folder whose path through the link has this many characters.
+    private string MakeDeepFolder(int length)
     {
-        // As WinSxS below the default scratch folder. The part inside the mount folder alone stays under 260 characters.
-        var deep = Path.Combine(_mount, "Windows", "WinSxS", new string('a', 100), new string('b', 100));
+        var below = length - RecoveryCommands.LinkedMountLength - 1;
+        var deep = _mount;
+        while (below > 0)
+        {
+            var name = new string('d', below is > 100 and < 200 ? below / 2 : Math.Min(below, 100));
+            deep = Path.Combine(deep, name);
+            below -= name.Length + 1;
+        }
         Directory.CreateDirectory(deep);
         File.WriteAllText(Path.Combine(deep, "c.dll"), "");
-        Assert.True(deep.Length > 260, $"Only {deep.Length} characters");
+        Assert.True(deep.Length > 260, $"The real path has only {deep.Length} characters");
+        return deep;
+    }
+
+    // Windows allows a folder 247 characters: 260 less room for a short file name in it.
+    [Fact]
+    public async Task AFolderThatIsShortEnoughThroughTheLink_IsDeleted()
+    {
+        MakeDeepFolder(247);
         var output = await RunCommandsAsync("function Get-WindowsImage { }");
         Assert.False(Directory.Exists(_mount));
         Assert.Contains("Cleanup complete.", output);
+    }
+
+    [Fact]
+    public async Task AFolderThatIsStillTooLong_StopsEverything_AndSaysWhatCanDeleteIt()
+    {
+        var deep = MakeDeepFolder(248);
+        var output = await RunCommandsAsync("function Get-WindowsImage { }");
+        Assert.Contains("STOPPED", output);
+        Assert.Contains("istoolongforthesecommands", string.Concat(output.Split()));
+        Assert.Contains("Thecleanupbuttonintiny11options", string.Concat(output.Split()));
+        Assert.DoesNotContain("/SKIPSL", output);
+        Assert.DoesNotContain("Cleanup complete.", output);
+        Assert.True(File.Exists(Path.Combine(deep, "c.dll")));
+        Assert.True(File.Exists(Path.Combine(_source, "install.wim")));
+        Assert.True(File.Exists(_mount + ".tiny11"));
+        Assert.True(File.Exists(Path.Combine(_outside, "mine.txt")));
     }
 
     [Fact]
@@ -203,7 +206,7 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
         var output = await RunCommandsAsync("""
             function Get-WindowsImage { }
             function Remove-Item { param($LiteralPath, [switch]$Recurse, [switch]$Force, $ErrorAction)
-                if (-not $LiteralPath.EndsWith('Windows') -and $LiteralPath -ne $mount) { Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters } }
+                if (-not $LiteralPath.EndsWith('mount')) { Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters } }
             """);
         Assert.Contains("STOPPED", output);
         Assert.DoesNotContain("Cleanup complete.", output);
