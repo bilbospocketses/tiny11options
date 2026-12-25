@@ -242,6 +242,18 @@ Describe 'xUnit results (CI-01)' {
     }
 }
 
+Describe 'Path length on the runner' {
+    It '<_> switches long paths off before any test process starts' -ForEach @('ci.yml', 'release.yml') {
+        # The runner has them on, a user's PC does not, and a process reads the value when it starts.
+        $yaml = if ($_ -eq 'ci.yml') { $script:ci } else { $script:content }
+        $step = $yaml.IndexOf('run: ./.github/scripts/disable-long-paths.ps1')
+        $step | Should -BeGreaterThan -1
+        foreach ($test in '- name: Test (xUnit)', '- name: Test (Pester)') {
+            $yaml.IndexOf($test) | Should -BeGreaterThan $step
+        }
+    }
+}
+
 Describe 'Dependabot auto-merge (CI-06)' {
     It 'does not test for a security advisory, which this workflow has no token to look up' {
         $script:autoMerge | Should -Not -Match 'outputs\.ghsa-id'
