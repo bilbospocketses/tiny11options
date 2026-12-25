@@ -126,3 +126,74 @@ try {
     }
     It 'accepts $null on exit' { { Exit-Tiny11BuildLock -Lock $null } | Should -Not -Throw }
 }
+
+Describe 'ConvertTo-Tiny11MarkerJson' {
+    BeforeDiscovery {
+        $hosts = @(@{ Shell = (Get-Process -Id $PID).Path })
+        if ($IsWindows) { $hosts += @{ Shell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' } }
+    }
+    It 'gives one plain ASCII line that a console with another code page cannot damage (<Shell>)' -ForEach $hosts {
+        # The names are built from numbers: this file and the child script stay ASCII.
+        $child = Join-Path $TestDrive 'child.ps1'
+        Set-Content -LiteralPath $child -Value @'
+param($Module, $Encoding)
+Import-Module $Module -Force -DisableNameChecking
+[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding($Encoding)
+$names = @(
+    "C:\Users\Jos$([char]0xE9)"
+    "J$([char]0xFC)rgen"
+    -join [char[]](0x5C71, 0x7530, 0x592A, 0x90CE)
+    [char]::ConvertFromUtf32(0x1F600)
+)
+[Console]::WriteLine((ConvertTo-Tiny11MarkerJson @{ type = 'build-error'; payload = @{ names = $names; text = "two`r`nlines, a tab`t and a `"quote`"" } }))
+'@
+        $module = (Resolve-Path (Join-Path $PSScriptRoot '..' 'src' 'Tiny11.Hives.psm1')).Path
+        foreach ($encoding in 'us-ascii', 'iso-8859-1') {
+            $lines = @(& $Shell -NoProfile -ExecutionPolicy Bypass -File $child $module $encoding)
+            $lines.Count | Should -Be 1
+            $lines[0] | Should -Not -Match '[^\x20-\x7E]'
+            $marker = $lines[0] | ConvertFrom-Json
+            $marker.type | Should -BeExactly 'build-error'
+            $marker.payload.names | Should -BeExactly @(
+                "C:\Users\Jos$([char]0xE9)"
+                "J$([char]0xFC)rgen"
+                -join [char[]](0x5C71, 0x7530, 0x592A, 0x90CE)
+                [char]::ConvertFromUtf32(0x1F600)
+            )
+            $marker.payload.text | Should -BeExactly "two`r`nlines, a tab`t and a `"quote`""
+        }
+    }
+}
+
+Describe '<Name> and the marker function' -ForEach @(
+    @{ Name = 'tiny11maker-from-config.ps1';     ErrorType = 'build-error';   Arguments = @('-ConfigPath', 'c.json', '-Source', 'C:\w.iso', '-OutputIso', 'C:\out.iso') }
+    @{ Name = 'tiny11Coremaker-from-config.ps1'; ErrorType = 'build-error';   Arguments = @('-Source', 'C:\w.iso', '-OutputIso', 'C:\out.iso') }
+    @{ Name = 'tiny11-cancel-cleanup.ps1';       ErrorType = 'cleanup-error'; Arguments = @('-MountDir', 'C:\m', '-SourceDir', 'C:\s') }
+) {
+    BeforeAll { $script:original = (Resolve-Path (Join-Path $PSScriptRoot '..' $Name)).Path }
+    It 'still writes its error marker, in ASCII, when the modules cannot be loaded' {
+        $folder = Join-Path $TestDrive "Jos$([char]0xE9) $([guid]::NewGuid())"
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        Copy-Item -LiteralPath $script:original -Destination $folder
+        Set-Content -LiteralPath (Join-Path $folder 'c.json') -Value '{}'
+        $with = @($Arguments | ForEach-Object { if ($_ -eq 'c.json') { Join-Path $folder $_ } else { $_ } })
+        $lines = @(& (Get-Process -Id $PID).Path -NoProfile -File (Join-Path $folder $Name) @with)
+        $LASTEXITCODE | Should -Be 1
+        $lines.Count | Should -Be 1
+        $lines[0] | Should -Not -Match '[^\x20-\x7E]'
+        $marker = $lines[0] | ConvertFrom-Json
+        $marker.type | Should -Be $ErrorType
+        $marker.payload.message | Should -BeLike "*Jos$([char]0xE9)*.psm1*"
+    }
+    It 'uses the shared function when it is there' {
+        Mock ConvertTo-Tiny11MarkerJson { 'from the shared function' }
+        $with = @{}
+        for ($i = 0; $i -lt $Arguments.Count; $i += 2) { $with[$Arguments[$i].TrimStart('-')] = $Arguments[$i + 1] }
+        Mock Enter-Tiny11BuildLock { throw 'not in a test' }
+        $console = [Console]::Out
+        $text = [System.IO.StringWriter]::new()
+        try { [Console]::SetOut($text); & $script:original @with | Out-Null }
+        finally { [Console]::SetOut($console) }
+        $text.ToString() -split '\r?\n' | Where-Object { $_ } | Select-Object -Unique | Should -Be 'from the shared function'
+    }
+}

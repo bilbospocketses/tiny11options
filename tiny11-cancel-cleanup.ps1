@@ -51,10 +51,12 @@ $ErrorActionPreference = 'Continue'
 
 function Write-Marker($Type, [hashtable]$Payload) {
     $obj = @{ type = $Type; payload = $Payload }
-    # ASCII only, every other character as \uXXXX: the script and the launcher can be on
-    # different code pages, and a path with an accent in it would arrive damaged.
-    $json = $obj | ConvertTo-Json -Compress -Depth 10
-    [Console]::WriteLine([regex]::Replace($json, '[^\x20-\x7E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value }))
+    if (Get-Command -Name ConvertTo-Tiny11MarkerJson -ErrorAction SilentlyContinue) { $line = ConvertTo-Tiny11MarkerJson $obj }
+    else {
+        # Only for the error that src\Tiny11.Hives.psm1 could not be loaded: the same, inline.
+        $line = [regex]::Replace(($obj | ConvertTo-Json -Compress -Depth 10), '[^\x20-\x7E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+    }
+    [Console]::WriteLine($line)
 }
 
 $rebootRequired = "REBOOT REQUIRED: after a reboot Windows has released the files, and this cleanup, or the next build in the same scratch folder, can finish. SourceDir '$SourceDir' has been preserved, because DISM needs the install.wim in it to discard the mount cleanly."
