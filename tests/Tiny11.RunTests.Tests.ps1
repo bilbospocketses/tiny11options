@@ -40,6 +40,44 @@ Describe 'Run-Tests.ps1 exit code' {
         $body = "$script:pass`nIt 'slow one' -Tag 'Slow' { throw 'must not run' }"
         (Invoke-Runner -Body $body -Arguments '-ExcludeTag', 'Slow').ExitCode | Should -Be 0
     }
+
+    Context 'with a tag filter' {
+        BeforeAll {
+            # The filter leaves out what lies outside the chosen set, whatever state it is in.
+            $script:filters = @{
+                '-Tag'        = @{ Chosen = "-Tag 'Slow'"; Other = '' }
+                '-ExcludeTag' = @{ Chosen = ''; Other = "-Tag 'Slow'" }
+            }
+            function Get-FilterBody {
+                param([string]$Filter, [string]$OddOne = '')
+                $chosen = $script:filters[$Filter].Chosen
+                $other  = $script:filters[$Filter].Other
+                "It 'chosen and passing' $chosen { 1 | Should -Be 1 }"
+                "It 'left out and skipped' $other -Skip { }"
+                "It 'left out and inconclusive' $other { Set-ItResult -Inconclusive -Because 'x' }"
+                "It 'left out and failing' $other { throw 'must not run' }"
+                $OddOne -replace 'TAGS', $chosen
+            }
+        }
+
+        It 'is 0 with <Filter> when every chosen test passed' -ForEach @(@{ Filter = '-Tag' }, @{ Filter = '-ExcludeTag' }) {
+            $r = Invoke-Runner -Body ((Get-FilterBody -Filter $Filter) -join "`n") -Arguments $Filter, 'Slow'
+            $r.Output   | Should -Match '1 passed, 0 failed, 0 skipped'
+            $r.Output   | Should -Not -Match 'NOT PASSED'
+            $r.ExitCode | Should -Be 0
+        }
+
+        It 'is 1 with <Filter> and names a chosen test that was <State>' -ForEach @(
+            @{ Filter = '-Tag';        State = 'skipped';      OddOne = "It 'odd one' TAGS -Skip { }" }
+            @{ Filter = '-Tag';        State = 'inconclusive'; OddOne = "It 'odd one' TAGS { Set-ItResult -Inconclusive -Because 'x' }" }
+            @{ Filter = '-ExcludeTag'; State = 'skipped';      OddOne = "It 'odd one' TAGS -Skip { }" }
+            @{ Filter = '-ExcludeTag'; State = 'inconclusive'; OddOne = "It 'odd one' TAGS { Set-ItResult -Inconclusive -Because 'x' }" }
+        ) {
+            $r = Invoke-Runner -Body ((Get-FilterBody -Filter $Filter -OddOne $OddOne) -join "`n") -Arguments $Filter, 'Slow'
+            $r.ExitCode | Should -Be 1
+            @([regex]::Matches($r.Output, '(?m)^NOT PASSED .*?\r?$') | ForEach-Object { $_.Value.Trim() }) | Should -Be "NOT PASSED ($State): sample.odd one"
+        }
+    }
 }
 
 Describe 'Test discovery (CI-02)' {

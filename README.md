@@ -196,7 +196,15 @@ The task:
 - Corrects per-user settings only for **signed-in users** and for profiles created later. A signed-out user is corrected at their next sign-in, which is why the task also runs then.
 - Is **opt-out**. Uncheck "Install post-boot cleanup task" in Step 1 of the launcher, or pass `-NoPostBootCleanup` on the CLI.
 
-**Sponsored-app coverage (catalog-complete since v1.0.3).** The `tweak-disable-sponsored-apps` item disables the full `ContentDeliveryManager` value set (sponsored content, Start-pin suggestions, lock-screen rotation/slideshow, feature management, consumer features) plus the `HKLM\SOFTWARE\Policies\Microsoft\WindowsStore\AutoDownload=2` policy, and zeroes any residual `SubscribedContent-*Enabled` values via a pattern-zero pass. These per-user values propagate to profiles created after cleanup runs (the task loads `C:\Users\Default\NTUSER.DAT` into a transient `HKU:\tiny11_default` mount, writes through it, and unloads -- new accounts inherit the disabled state).
+**`tweak-disable-sponsored-apps` does more than stop sponsored apps.** It is on by default, and the cleanup task applies it again for as long as Windows is installed. It also:
+
+- **stops automatic updates of all Microsoft Store apps**, the ones you keep or install later included. Update them yourself in the Store;
+- **stops Windows Update from bringing the monthly malware removal tool** (Windows Malicious Software Removal Tool);
+- **turns off Windows Spotlight, the lock screen slideshow and the default Start pins.**
+
+If you want any of these, uncheck the item in Step 2. That also brings back the sponsored apps and suggestions. A Core build has no Step 2 and always applies the item.
+
+**Sponsored-app coverage (catalog-complete since v1.0.3).** The `tweak-disable-sponsored-apps` item disables the full `ContentDeliveryManager` value set (sponsored content, Start-pin suggestions, lock-screen rotation/slideshow, feature management, consumer features) plus the `HKLM\SOFTWARE\Policies\Microsoft\WindowsStore\AutoDownload=2` policy ("Turn off Automatic Download and Install of updates"), and zeroes any residual `SubscribedContent-*Enabled` values via a pattern-zero pass. These per-user values propagate to profiles created after cleanup runs (the task loads `C:\Users\Default\NTUSER.DAT` into a transient `HKU:\tiny11_default` mount, writes through it, and unloads -- new accounts inherit the disabled state).
 
 ### What the task does that the build cannot
 
@@ -382,7 +390,7 @@ One blocked:
 pwsh -NoProfile -File tests/Run-Tests.ps1
 ```
 
-The runner pins Pester 6.1.0 (its `PESTER_PIN` line is the only place the version lives; CI reads it from there) and runs the suite in a fresh process. `-Tag` / `-ExcludeTag` filter as before. Without a filter, a skipped test fails the run; without administrator rights, add `-ExcludeTag Synthetic`.
+The runner pins Pester 6.1.0 (its `PESTER_PIN` line is the only place the version lives; CI reads it from there) and runs the suite in a fresh process. `-Tag` / `-ExcludeTag` filter as before. A skipped or inconclusive test fails the run, unless the filter left it out. Without administrator rights, add `-ExcludeTag Synthetic`.
 
 The test suite spans **Pester** (PowerShell module behavior — catalog parsing + schema validation, the selection / reconcile / lock model, registry-hive helpers, the four typed action handlers, the action dispatcher, ISO mounting + edition enumeration, autounattend templating + drift detection, Worker / Core dispatch, the bridge protocol, WebView2 SDK detection, and the post-boot cleanup generator) and **xUnit** (the .NET launcher — bridge contracts, manifest + embedded-resource extraction/drift, path validation, the architecture gate, and headless runs, plus tests that use the wizard's page in a headless browser with a stand-in for the launcher). The live counts come from the runs themselves — `pwsh -NoProfile -File tests/Run-Tests.ps1` for Pester, `dotnet test` for xUnit — rather than a hardcoded figure that drifts every release.
 

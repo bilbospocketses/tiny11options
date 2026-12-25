@@ -268,6 +268,17 @@ Describe 'Scheduled-task helpers' {
         $script:log[-1] | Should -Match 'query FAILED: .*not available'
     }
 
+    It 'treats a missing Get-ScheduledTask command as a failure, though it has the category of a missing task: <Name>' -ForEach @(
+        @{ Name = 'one task'; Call = { Unregister-ScheduledTaskIfPresent -TaskPath '\X\' -TaskName 'Y' } }
+        @{ Name = 'folder';   Call = { Unregister-ScheduledTaskFolder -TaskPathPrefix '\X\' } }
+    ) {
+        # The error is the real one, from a command that no system has.
+        function Get-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) Get-ScheduledTaskThatDoesNotExist }
+        . $Call
+        $script:cleanupFailures | Should -Be 1
+        $script:log[-1] | Should -Match 'query FAILED: .*Get-ScheduledTaskThatDoesNotExist'
+    }
+
     It 'unregisters what it finds' {
         function Get-ScheduledTask { [CmdletBinding()] param($TaskPath, $TaskName) [pscustomobject]@{ TaskPath = '\X\'; TaskName = 'Y' } }
         Unregister-ScheduledTaskIfPresent -TaskPath '\X\' -TaskName 'Y'
@@ -288,15 +299,21 @@ Describe 'Remove-PathWithOwnership' {
         function icacls.exe  { $script:native += "icacls $($args -join ' ')";  $global:LASTEXITCODE = $script:nativeExit }
     }
 
-    It 'answers takeown with the letter this Windows language uses, and grants by SID' {
+    It 'goes through a folder without following links, with the yes-letter of this Windows language, and grants by SID' {
         Remove-PathWithOwnership -Path 'C:\W\Webview' -Recurse $true
-        $script:native[0] | Should -Be 'takeown /f C:\W\Webview /a /r /d J'
-        $script:native[1] | Should -Be 'icacls C:\W\Webview /grant *S-1-5-32-544:(F) /T /C'
+        $script:native | Should -Be @(
+            'takeown /f C:\W\Webview /a /r /skipsl /d J'
+            'icacls C:\W\Webview /grant *S-1-5-32-544:(F) /T /L /C'
+        )
     }
 
-    It 'passes no answer letter for a single file' {
+    It 'touches only the file itself when the item is a single file' {
+        # With /T, icacls changes every file of that name in the folders below, here all of C:\W.
         Remove-PathWithOwnership -Path 'C:\W\x.exe' -Recurse $false
-        $script:native[0] | Should -Be 'takeown /f C:\W\x.exe /a'
+        $script:native | Should -Be @(
+            'takeown /f C:\W\x.exe /a'
+            'icacls C:\W\x.exe /grant *S-1-5-32-544:(F) /C'
+        )
     }
 
     It 'logs the exit code of a takeown or icacls that failed' {

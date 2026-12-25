@@ -9,6 +9,10 @@ Describe 'Get-Tiny11CoreAppxPrefixes' {
         $prefixes.Count | Should -Be 32
     }
 
+    It 'ends every entry with the underscore after the package name, so a longer name is not matched' {
+        @(Get-Tiny11CoreAppxPrefixes | Where-Object { $_ -notmatch '^[A-Za-z0-9.]+_$' }) | Should -BeNullOrEmpty
+    }
+
     It 'contains known consumer-app entries' {
         $prefixes = Get-Tiny11CoreAppxPrefixes
         $prefixes | Should -Contain 'Microsoft.BingNews_'

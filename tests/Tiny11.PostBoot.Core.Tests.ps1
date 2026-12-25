@@ -84,10 +84,53 @@ Describe 'Keep WU Disabled task' {
 
 Describe 'tiny11-wu-enforce.ps1, run in its own process' {
     BeforeAll {
-        # Registry, services and processes are stand-ins; the log file is real. $env:T11_START is
-        # the Start value the fake services report.
+        # Registry, services, processes and the Task Scheduler are stand-ins; the log and the files
+        # under System32\Tasks are real. $env:T11_START is the Start value the fake services report.
+        # The registered tasks are the lines of tasks.txt, so they last from one run to the next;
+        # folders.txt names task folders that have a key without a task. $env:T11_TASKS makes the
+        # Task Scheduler misbehave. calls.txt gets a line for every call to it.
         $script:standIns = @'
-function Test-Path { param($LiteralPath) if ($LiteralPath -like 'HKLM:*') { return $true } Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath }
+$tree = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\'
+function Read-Fake { param($File) @(Microsoft.PowerShell.Management\Get-Content -LiteralPath "$env:SystemRoot/$File" -ErrorAction SilentlyContinue) }
+function New-FakeError { param($Text, $Category) [System.Management.Automation.ErrorRecord]::new([System.Exception]::new($Text), 'fake', $Category, $null) }
+function Test-Path {
+    param($LiteralPath)
+    if ($LiteralPath.StartsWith($tree)) {
+        $folder = $LiteralPath.Substring($tree.Length)
+        return [bool]@(@(Read-Fake folders.txt) + @(Read-Fake tasks.txt) | Where-Object { $_ -eq $folder -or $_.StartsWith("$folder\") }).Count
+    }
+    if ($LiteralPath -like 'HKLM:*') { return $true }
+    Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
+}
+function Get-ChildItem {
+    # The keys below a task folder, as the registry has them: only a task has the value Id.
+    param($LiteralPath, [switch]$Recurse, $ErrorAction)
+    if ($env:T11_TASKS -eq 'registry-error') { throw 'Requested registry access is not allowed.' }
+    $folder = $LiteralPath.Substring($tree.Length)
+    foreach ($kind in 'folders.txt', 'tasks.txt') {
+        foreach ($path in Read-Fake $kind) {
+            if (-not $path.StartsWith("$folder\")) { continue }
+            $key = [pscustomobject]@{ Name = 'HKEY_LOCAL_MACHINE' + $tree.Substring(5) + $path; Id = $(if ($kind -eq 'tasks.txt') { '{0a1b}' }) }
+            $key | Add-Member -MemberType ScriptMethod -Name GetValue -Value { param($Name) $this.$Name } -PassThru
+        }
+    }
+}
+function Get-ScheduledTask {
+    param($TaskPath, $ErrorAction)
+    Microsoft.PowerShell.Management\Add-Content -LiteralPath "$env:SystemRoot/calls.txt" -Value "get $TaskPath"
+    if ($env:T11_TASKS -eq 'query-error') { throw (New-FakeError 'The RPC server is unavailable.' 'ConnectionError') }
+    $found = @(Read-Fake tasks.txt | Where-Object { "\$_" -like $TaskPath })
+    if ($env:T11_TASKS -eq 'unlisted' -or $found.Count -eq 0) { throw (New-FakeError 'No MSFT_ScheduledTask objects found' 'ObjectNotFound') }
+    foreach ($path in $found) { $cut = $path.LastIndexOf('\') + 1; [pscustomobject]@{ TaskPath = '\' + $path.Substring(0, $cut); TaskName = $path.Substring($cut) } }
+}
+function Unregister-ScheduledTask {
+    param($TaskPath, $TaskName, [switch]$Confirm, $ErrorAction)
+    Microsoft.PowerShell.Management\Add-Content -LiteralPath "$env:SystemRoot/calls.txt" -Value "unregister $TaskPath$TaskName"
+    if ($env:T11_TASKS -eq 'refuse') { throw 'Access is denied.' }
+    if ($env:T11_TASKS -eq 'no-effect') { return }
+    $rest = @(Read-Fake tasks.txt | Where-Object { "\$_" -ne "$TaskPath$TaskName" })
+    [System.IO.File]::WriteAllLines("$env:SystemRoot/tasks.txt", [string[]]$rest)
+}
 function Get-ItemProperty {
     param($LiteralPath, $Name, $ErrorAction)
     if ($Name -eq 'Debugger') { return [pscustomobject]@{ Debugger = 'systray.exe' } }
@@ -100,18 +143,36 @@ function Get-Service { }
 function Get-Process { }
 '@
         function Invoke-Enforce {
-            param([string]$Start, [string]$Deny, [int]$Times = 1)
+            # -Tasks and -EmptyFolders: what the registry holds. -TaskFiles: files under System32\Tasks.
+            # -NewLog: the log is moved away before the last run, as its rotation does. -Scheduler: see $env:T11_TASKS above.
+            param([string]$Start, [string]$Deny, [int]$Times = 1, [string[]]$Tasks, [string[]]$EmptyFolders, [string[]]$TaskFiles, [string]$Scheduler, [switch]$NewLog)
             $root = Join-Path ([System.IO.Path]::GetTempPath()) "wu-enforce-$([guid]::NewGuid())"
             New-Item -ItemType Directory -Path $root -Force | Out-Null
             $file = Join-Path $root 'run.ps1'
             [System.IO.File]::WriteAllText($file, $script:standIns + "`n" + (New-Tiny11CoreWuEnforceScript), [System.Text.UTF8Encoding]::new($true))
+            if ($Tasks)        { [System.IO.File]::WriteAllLines("$root/tasks.txt", $Tasks) }
+            if ($EmptyFolders) { [System.IO.File]::WriteAllLines("$root/folders.txt", $EmptyFolders) }
+            foreach ($f in $TaskFiles) { New-Item -ItemType File -Force -Path (Join-Path $root "System32/Tasks/$($f.Replace('\', '/'))") -Value '<Task/>' | Out-Null }
+            $log = Join-Path $root 'Windows/Logs/tiny11-wu-enforce.log'
             $oldDrive = $env:SystemDrive; $oldRoot = $env:SystemRoot
             try {
-                $env:SystemDrive = $root; $env:SystemRoot = $root; $env:T11_START = $Start; $env:T11_DENY = $Deny
-                $out = 1..$Times | ForEach-Object { & (Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })) -NoProfile -NonInteractive -File $file }
-                [pscustomobject]@{ Log = @(Get-Content -LiteralPath (Join-Path $root 'Windows/Logs/tiny11-wu-enforce.log')); Output = @($out) }
+                $env:SystemDrive = $root; $env:SystemRoot = $root; $env:T11_START = $Start; $env:T11_DENY = $Deny; $env:T11_TASKS = $Scheduler
+                $codes = @()
+                $out = 1..$Times | ForEach-Object {
+                    if ($NewLog -and $_ -eq $Times) { Move-Item -LiteralPath $log -Destination "$log.1" }
+                    & (Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })) -NoProfile -NonInteractive -File $file
+                    $codes += $LASTEXITCODE
+                }
+                [pscustomobject]@{
+                    Log       = @(Get-Content -LiteralPath $log)
+                    Output    = @($out)
+                    ExitCodes = $codes
+                    Tasks     = @(Get-Content -LiteralPath "$root/tasks.txt" -ErrorAction SilentlyContinue)
+                    Calls     = @(Get-Content -LiteralPath "$root/calls.txt" -ErrorAction SilentlyContinue)
+                    TaskFiles = @(Get-ChildItem -LiteralPath "$root/System32/Tasks" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object Name)
+                }
             } finally {
-                $env:SystemDrive = $oldDrive; $env:SystemRoot = $oldRoot; $env:T11_START = $null; $env:T11_DENY = $null
+                $env:SystemDrive = $oldDrive; $env:SystemRoot = $oldRoot; $env:T11_START = $null; $env:T11_DENY = $null; $env:T11_TASKS = $null
                 Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
             }
         }
@@ -139,5 +200,129 @@ function Get-Process { }
         $r = Invoke-Enforce -Start '2' -Deny '1'
         @($r.Log -match 'FAILED: Access is denied').Count | Should -Be 5
         $r.Log[-1] | Should -Match '16 already correct, 0 corrected, 5 failed'
+    }
+
+    Context 'the scheduled tasks of Windows Update' {
+        BeforeAll {
+            # One task directly in a folder, one in a folder below it, and one that is none of ours.
+            $script:scan  = 'Microsoft\Windows\UpdateOrchestrator\Schedule Scan'
+            $script:deep  = 'Microsoft\Windows\UpdateOrchestrator\Sub\Deep Task'
+            $script:other = 'Microsoft\Windows\UpdateOrchestratorOther\Keep Me'
+        }
+
+        It 'unregisters them through the Task Scheduler, also in folders below, and no others' {
+            # Deleting only the files leaves the task registered in TaskCache, and it goes on firing.
+            $r = Invoke-Enforce -Tasks $script:scan, $script:deep, $script:other -TaskFiles $script:scan
+            $r.Tasks | Should -Be $script:other
+            @($r.Log -match 'task \\Microsoft\\Windows\\UpdateOrchestrator\\(Schedule Scan|Sub\\Deep Task) UNREGISTERED').Count | Should -Be 2
+            $r.TaskFiles | Should -BeNullOrEmpty
+            $r.ExitCodes | Should -Be 0
+        }
+
+        It 'does not call the Task Scheduler when no task is registered, and an empty folder key is none' {
+            # Get-ScheduledTask loads a module, and this runs every minute. Unregistering the last
+            # task of a folder can leave the key of the folder behind.
+            $r = Invoke-Enforce -Times 2 -EmptyFolders 'Microsoft\Windows\UpdateOrchestrator', 'Microsoft\Windows\UpdateOrchestrator\Sub', 'Microsoft\Windows\WaaSMedic'
+            $r.Calls | Should -BeNullOrEmpty
+            $r.Log.Count | Should -Be 2
+            $r.Log[1] | Should -Match '21 already correct, 0 corrected, 0 failed'
+        }
+
+        It 'is quiet again in the run after it unregistered something' {
+            $r = Invoke-Enforce -Times 2 -Tasks $script:scan -EmptyFolders 'Microsoft\Windows\UpdateOrchestrator'
+            $r.Calls.Count | Should -Be 2
+            $r.Log[-1] | Should -Match '21 already correct, 0 corrected, 0 failed'
+        }
+
+        It 'deletes task files that belong to no registered task' {
+            $r = Invoke-Enforce -TaskFiles $script:scan
+            $r.TaskFiles | Should -BeNullOrEmpty
+            $r.Calls | Should -BeNullOrEmpty
+            @($r.Log -match 'task-folder Microsoft\\Windows\\UpdateOrchestrator REMOVED').Count | Should -Be 1
+        }
+
+        It 'counts a task as failed that <Name>, and leaves its file' -ForEach @(
+            @{ Name = 'the Task Scheduler refuses to unregister'; Scheduler = 'refuse'; Text = 'unregister FAILED: Access is denied' }
+            @{ Name = 'is still registered after it was unregistered'; Scheduler = 'no-effect'; Text = 'is still registered' }
+            @{ Name = 'is registered but not listed'; Scheduler = 'unlisted'; Text = 'is still registered.*No MSFT_ScheduledTask objects found' }
+            @{ Name = 'cannot be queried'; Scheduler = 'query-error'; Text = 'FAILED: The RPC server is unavailable' }
+            @{ Name = 'cannot be read from the registry'; Scheduler = 'registry-error'; Text = 'FAILED: Requested registry access is not allowed' }
+        ) {
+            $r = Invoke-Enforce -Tasks $script:scan -TaskFiles $script:scan -Scheduler $Scheduler
+            @($r.Log -match $Text).Count | Should -Be 1
+            $r.Log -match 'absent' | Should -BeNullOrEmpty
+            $r.Log[-1] | Should -Match ', 1 failed'
+            $r.TaskFiles | Should -Be 'Schedule Scan'
+            $r.ExitCodes | Should -Be 1
+        }
+    }
+
+    Context 'a failure that comes back every minute' {
+        It 'is written once, and then only counted' {
+            $r = Invoke-Enforce -Times 3 -Tasks 'Microsoft\Windows\WaaSMedic\PerformRemediation' -Scheduler 'refuse'
+            @($r.Log -match 'unregister FAILED').Count | Should -Be 1
+            @($r.Log -match ', 1 failed').Count | Should -Be 3
+            $r.Log.Count | Should -Be 5          # heading, failure and count; then one line a run
+            $r.Log[-1] | Should -Match '1 failed.*as before'
+            $r.ExitCodes | Should -Be @(1, 1, 1)
+        }
+
+        It 'is written again in a new log file' {
+            # After two rotations the log would only say "1 failed", and nothing would say what.
+            $r = Invoke-Enforce -Times 2 -Tasks 'Microsoft\Windows\WaaSMedic\PerformRemediation' -Scheduler 'refuse' -NewLog
+            $r.Log.Count | Should -Be 3
+            @($r.Log -match 'unregister FAILED').Count | Should -Be 1
+        }
+
+        It 'does not hide another failure' {
+            $r = Invoke-Enforce -Times 2 -Tasks $(1..2 | ForEach-Object { "Microsoft\Windows\WaaSMedic\Task $_" }) -Scheduler 'refuse'
+            @($r.Log -match 'Task 1 unregister FAILED').Count | Should -Be 1
+            @($r.Log -match 'Task 2 unregister FAILED').Count | Should -Be 1
+        }
+    }
+
+    It 'ends with 1 when something failed, as the cleanup script does, and with 0 otherwise' {
+        (Invoke-Enforce -Start '2' -Deny '1').ExitCodes | Should -Be 1
+        (Invoke-Enforce).ExitCodes | Should -Be 0
+    }
+}
+
+# This one needs Windows; on any other system it fails, naming the missing program.
+Describe 'The task section of tiny11-wu-enforce.ps1, with Windows PowerShell 5.1 and the real Task Scheduler' {
+    It 'unregisters a task in a folder below, and finds nothing to do in the next run' {
+        $powershell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        $powershell | Should -Exist
+        # The section as it is, for a throwaway folder in place of the three of Windows.
+        $folder = "tiny11-test-$([guid]::NewGuid())"
+        $whole = (New-Tiny11CoreWuEnforceScript).Replace("`r`n", "`n")
+        $from = $whole.IndexOf('# --- 2. Scheduled task folders ---')
+        $section = $whole.Substring($from, $whole.IndexOf('# --- 3. IFEO') - $from) -replace '(?s)\$taskFolders = @\(.*?\n\)', "`$taskFolders = @('$folder')"
+        $section | Should -Not -Match 'UpdateOrchestrator'
+        $file = Join-Path $TestDrive 'section.ps1'
+        Set-Content -LiteralPath $file -Encoding utf8BOM -Value @"
+`$ErrorActionPreference = 'Continue'
+function Write-EnforceOk      { param(`$Message) "OK`$Message" }
+function Write-EnforceChange  { param(`$Message) "CHANGE`$Message" }
+function Write-EnforceFailure { param(`$Message) "FAILED`$Message" }
+try {
+    `$null = Register-ScheduledTask -TaskPath '\$folder\Sub\' -TaskName 'Probe' -Action (New-ScheduledTaskAction -Execute 'cmd.exe') -ErrorAction Stop
+$section
+    '--- again'
+$section
+    "--- the key of the folder is still there: `$(Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\$folder')"
+} finally {
+    `$service = New-Object -ComObject Schedule.Service; `$service.Connect()
+    try { `$service.GetFolder('\$folder').DeleteFolder('Sub', 0) } catch { }
+    try { `$service.GetFolder('\').DeleteFolder('$folder', 0) } catch { }
+}
+"@
+        $said = @(& $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $file 2>&1 | ForEach-Object { "$_" })
+        Write-Host ($said -join "`n")     # also says what Windows leaves behind
+        $said[0] | Should -Be "CHANGE  task \$folder\Sub\Probe UNREGISTERED (was registered again)"
+        @($said -match '^FAILED') | Should -BeNullOrEmpty
+        $again = [array]::IndexOf($said, '--- again')
+        $again | Should -BeGreaterThan 0
+        $said[$again + 1] | Should -Be "OK  task-folder $folder absent (no-op)"
+        $said.Count | Should -Be ($again + 3)
     }
 }

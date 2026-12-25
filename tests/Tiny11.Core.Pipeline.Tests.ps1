@@ -68,6 +68,7 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
             mounted = $null; hives = $false; error = $null; isoFiles = $null; sxsAtCommit = $null
             fail = @{}              # what DISM refuses: 'commit install.wim', 'discard', 'appx', 'wiminfo' ...
             failReg = $null; failHiveLoad = $false; arch = 'x64'
+            apps = @('Microsoft.BingNews_4.5_x64')
         }
 
         Mock -ModuleName Tiny11.Core Start-Sleep { }
@@ -119,7 +120,7 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
                 }
                 '*/Get-WimInfo*' { if (& $refuse 'wiminfo') { $code = 32 } else { $text = $(if ($script:sim.arch) { "Architecture : $($script:sim.arch)" } else { 'no such line' }) } }
                 '*/Get-Intl*' { $text = 'Default system UI language : en-US' }
-                '*/Get-ProvisionedAppxPackages*' { if (& $refuse 'appx') { $code = 1726; $text = 'The remote procedure call failed.' } else { $text = "DisplayName : x`nPackageName : Microsoft.BingNews_4.5_x64" } }
+                '*/Get-ProvisionedAppxPackages*' { if (& $refuse 'appx') { $code = 1726; $text = 'The remote procedure call failed.' } else { $text = "DisplayName : x`nPackageName : " + ($script:sim.apps -join "`nPackageName : ") } }
                 '*/Export-Image*' {
                     $destination = (& $value '/DestinationImageFile') -replace '\\', '/'
                     if (Test-Path -LiteralPath $destination) { $script:sim.log.Add('EXPORT INTO AN EXISTING FILE') }
@@ -238,6 +239,12 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
     It 'removes the listed apps through the logged DISM wrapper' {
         Invoke-Sim
         @($script:sim.log | Where-Object { $_ -like '*/Remove-ProvisionedAppxPackage /PackageName:Microsoft.BingNews_4.5_x64' }).Count | Should -Be 1
+    }
+    It 'leaves an app whose name only begins with, or contains, one on the list' {
+        $script:sim.apps = 'Microsoft.Windows.Copilot_1.0_x64__8w', 'Microsoft.Windows.CopilotStudio_1.0_x64__8w', 'Contoso.Microsoft.Windows.Copilot_1.0_x64__ab'
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+        @($script:sim.log | Where-Object { $_ -match 'Remove-ProvisionedAppxPackage /PackageName:(.+)$' } | ForEach-Object { $Matches[1] }) | Should -Be 'Microsoft.Windows.Copilot_1.0_x64__8w'
     }
     It 'stops when <Name>, instead of assuming amd64' -ForEach @(
         @{ Name = 'the image information cannot be read'; Fail = $true; Arch = 'arm64' }

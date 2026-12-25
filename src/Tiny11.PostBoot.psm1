@@ -258,13 +258,21 @@ function Remove-PathWithOwnership {
         Write-CleanupLog "  $Path absent (no-op)"
         return
     }
+    # The recursive options are for folders only, and with /skipsl and /L they do not follow links.
+    # On a single file, /T makes icacls change every file of that name in all folders below its
+    # own: for OneDriveSetup.exe, all of System32.
+    # The Administrators group by SID: its name is localized.
     $takeownArgs = @('/f', $Path, '/a')
-    if ($Recurse) { $takeownArgs += '/r', '/d', (Get-TakeownYesLetter) }
+    $icaclsArgs  = @($Path, '/grant', '*S-1-5-32-544:(F)')
+    if ($Recurse) {
+        $takeownArgs += '/r', '/skipsl', '/d', (Get-TakeownYesLetter)
+        $icaclsArgs  += '/T', '/L'
+    }
+    $icaclsArgs += '/C'
     try {
         & takeown.exe @takeownArgs | Out-Null
         if ($LASTEXITCODE -ne 0) { Write-CleanupLog "  $Path takeown rc=$LASTEXITCODE" }
-        # The Administrators group by SID: its name is localized.
-        & icacls.exe $Path '/grant' '*S-1-5-32-544:(F)' '/T' '/C' | Out-Null
+        & icacls.exe @icaclsArgs | Out-Null
         if ($LASTEXITCODE -ne 0) { Write-CleanupLog "  $Path icacls rc=$LASTEXITCODE" }
         if ($Recurse) { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop }
         else          { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop }
@@ -327,11 +335,12 @@ function Unregister-ScheduledTaskIfPresent {
     param([string]$TaskPath, [string]$TaskName)
     # Probe via Get-ScheduledTask. Only a not-found error ("No MSFT_ScheduledTask
     # objects found ...") means the task is absent at both the XML and
-    # registry-cache layers, which is a clean no-op. Any other error is a failure.
+    # registry-cache layers, which is a clean no-op. Any other error is a failure, also a
+    # Windows without the Get-ScheduledTask command, which has the same error category.
     try {
         $null = Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction Stop
     } catch {
-        if ($_.CategoryInfo.Category -eq 'ObjectNotFound') {
+        if ($_.CategoryInfo.Category -eq 'ObjectNotFound' -and $_.Exception -isnot [System.Management.Automation.CommandNotFoundException]) {
             Write-CleanupLog "  task $TaskPath$TaskName absent (no-op)"
         } else {
             Write-CleanupFailure "  task $TaskPath$TaskName query FAILED: $($_.Exception.Message)"
@@ -360,7 +369,7 @@ function Unregister-ScheduledTaskFolder {
     try {
         $tasks = @(Get-ScheduledTask -TaskPath "${TaskPathPrefix}*" -ErrorAction Stop)
     } catch {
-        if ($_.CategoryInfo.Category -ne 'ObjectNotFound') {
+        if ($_.CategoryInfo.Category -ne 'ObjectNotFound' -or $_.Exception -is [System.Management.Automation.CommandNotFoundException]) {
             Write-CleanupFailure "  task folder $TaskPathPrefix query FAILED: $($_.Exception.Message)"
             return
         }

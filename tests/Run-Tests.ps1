@@ -18,7 +18,7 @@ blocks forever in an interactive host but fails immediately here.
 
 Exit code: 0 when every test passed and at least one ran, 1 otherwise. A skipped or
 inconclusive test, or one that did not run, checked nothing, so it counts as a failure; only a
--Tag/-ExcludeTag filter may leave tests out. On a machine without administrator rights, run with
+-Tag/-ExcludeTag filter may leave tests out, and the tests it chose must all pass. On a machine without administrator rights, run with
 -ExcludeTag Synthetic: those tests mount a WIM. The exit code is set with
 [System.Environment]::Exit. v1.0.10: a script-level `exit` does NOT propagate through
 `pwsh -NoProfile -File` (the form CI uses); v1.0.9 shipped with 14 hidden Pester failures
@@ -72,7 +72,9 @@ if ($null -eq $result) {
 }
 Write-Output ("Pester {0}: {1} passed, {2} failed, {3} skipped, {4} total" -f $loaded, $result.PassedCount, $result.FailedCount, $result.SkippedCount, $result.TotalCount)
 $notPassed = @($result.Tests | Where-Object { $_.Result -ne 'Passed' })
-if ($Tag -or $ExcludeTag) { $notPassed = @($notPassed | Where-Object { $_.Result -eq 'Failed' }) }
+# Pester reports a test that the filter left out as NotRun with ShouldRun = False, also when it is
+# marked -Skip. A skipped or inconclusive test in the chosen set keeps its own result.
+if ($Tag -or $ExcludeTag) { $notPassed = @($notPassed | Where-Object { $_.Result -ne 'NotRun' -or $_.ShouldRun }) }
 $notPassed | ForEach-Object { Write-Output "NOT PASSED ($($_.Result)): $($_.ExpandedPath)" }
 # PassedCount, not TotalCount: with a filter that matches nothing Pester still reports every
 # discovered test in TotalCount and calls the run 'Passed', so a typo'd -Tag would exit 0.

@@ -115,6 +115,19 @@ Unregister-ScheduledTaskFolder -TaskPathPrefix '\tiny11options-test\'
         )
     }
 
+    It 'a Windows without the Get-ScheduledTask command is logged as a failure, not as absent' {
+        # Without module loading, the command is as unknown to 5.1 as on a Windows without the module.
+        $out = Invoke-PS51 -Text ($script:logStandIns + "`n" + $script:helpers + "`n" + @'
+$PSModuleAutoLoadingPreference = 'None'
+Unregister-ScheduledTaskIfPresent -TaskPath '\tiny11options-test\' -TaskName 'no such task'
+Unregister-ScheduledTaskFolder -TaskPathPrefix '\tiny11options-test\'
+"failures $script:cleanupFailures"
+'@)
+        # The message has more than one line.
+        $out -join ' ' | Should -Match "no such task query FAILED: .*'Get-ScheduledTask'.*task folder .* query FAILED: .*'Get-ScheduledTask'"
+        $out[-1] | Should -Be 'failures 2'
+    }
+
     It 'Get-TakeownYesLetter returns the letter takeown accepts on this Windows' {
         $folder = Join-Path $script:work 'takeown'
         New-Item -ItemType Directory -Path $folder -Force | Out-Null

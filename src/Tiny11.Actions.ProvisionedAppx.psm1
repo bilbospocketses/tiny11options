@@ -40,13 +40,15 @@ function Invoke-DismRemoveAppx {
 function Invoke-ProvisionedAppxAction {
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Action, [Parameter(Mandatory)][string]$ScratchDir)
-    # Empty/whitespace packagePrefix would make `-like "**"` match every package
-    # and nuke the entire provisioned-appx set. Treat as catalog corruption.
+    # An empty packagePrefix names no package. Treat as catalog corruption.
     if ([string]::IsNullOrWhiteSpace($Action.packagePrefix)) {
         throw "provisioned-appx action requires a non-empty 'packagePrefix' (empty prefix would match all packages)"
     }
     $packages = Get-ProvisionedAppxPackagesFromImage -ScratchDir $ScratchDir
-    $matchedPackages = @($packages | Where-Object { $_ -like "*$($Action.packagePrefix)*" })
+    # The whole package name up to its "_", as the post-boot cleanup matches it:
+    # 'Microsoft.WindowsTerminal' must not take 'Microsoft.WindowsTerminalPreview' too.
+    $pattern = [WildcardPattern]::Escape($Action.packagePrefix) + '_*'
+    $matchedPackages = @($packages | Where-Object { $_ -like $pattern })
     foreach ($pkg in $matchedPackages) { Invoke-DismRemoveAppx -ScratchDir $ScratchDir -PackageName $pkg }
 }
 

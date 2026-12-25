@@ -57,8 +57,9 @@ function Write-CoreWarning {
 
 # Hardcoded provisioned-appx package prefixes that Core removes from every
 # build. List ported verbatim from upstream tiny11Coremaker.ps1 line 119.
-# Each entry is a wildcard-prefix used by DISM /Remove-ProvisionedAppxPackage
-# match logic — most end with "_" (the appx-package-name version separator).
+# Each entry is the package name with the "_" that separates it from the version, and
+# a package goes when its full name begins with that. Without the "_", a longer name
+# would go too.
 function Get-Tiny11CoreAppxPrefixes {
     @(
         'Clipchamp.Clipchamp_'
@@ -88,7 +89,7 @@ function Get-Tiny11CoreAppxPrefixes {
         'MicrosoftCorporationII.QuickAssist_'
         'MicrosoftTeams_'
         'Microsoft.549981C3F5F10_'
-        'Microsoft.Windows.Copilot'
+        'Microsoft.Windows.Copilot_'
         'MSTeams_'
         'Microsoft.OutlookForWindows_'
         'Microsoft.Windows.Teams_'
@@ -873,12 +874,16 @@ function New-Tiny11CoreWuEnforceScript {
 # %SystemDrive%\Windows\Logs\tiny11-wu-enforce.log. Rotates to .log.1 when the active
 # log reaches 5000 lines (~3.5 days at the PT1M cadence); prior .log.1 is dropped.
 # Max disk footprint: 2 files * ~5000 lines (3.5 to 7 days of history).
+# A failure that comes back in every run is written once per log file; after that it is only
+# counted in the summary line. The failures of the last run are in tiny11-wu-enforce.failures.
+# Ends with 1 when something failed, which Task Scheduler shows as the last result.
 # Checks that find nothing to do go to standard output only: SetupComplete.cmd keeps those of
 # the first run in tiny11-postboot.log.
 
 $ErrorActionPreference = 'Continue'
 $logPath       = "$env:SystemDrive\Windows\Logs\tiny11-wu-enforce.log"
 $logPathBackup = "$env:SystemDrive\Windows\Logs\tiny11-wu-enforce.log.1"
+$failuresPath  = "$env:SystemDrive\Windows\Logs\tiny11-wu-enforce.failures"
 $logDir        = Split-Path -Parent $logPath
 if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
 
@@ -902,6 +907,14 @@ if (Test-Path -LiteralPath $logPath) {
 $script:alreadyCorrect = 0
 $script:corrected      = 0
 $script:failed         = 0
+$script:repeated       = 0
+$script:bannerWritten  = $false
+$script:failures       = @()
+
+# What failed in the last run too. A new log file starts without it, so that every log file says
+# what failed and not only how often.
+$knownFailures = @()
+if (Test-Path -LiteralPath $logPath) { $knownFailures = @(Get-Content -LiteralPath $failuresPath -Encoding UTF8 -ErrorAction SilentlyContinue) }
 
 function Write-EnforceLog {
     param([string]$Message)
@@ -911,12 +924,19 @@ function Write-EnforceLog {
 function Write-EnforceEvent {
     # The opening banner is written only for a run that has something to report.
     param([string]$Message)
-    if ($script:corrected + $script:failed -eq 1) { Write-EnforceLog '==== tiny11-wu-enforce triggered ====' }
+    if (-not $script:bannerWritten) { Write-EnforceLog '==== tiny11-wu-enforce triggered ===='; $script:bannerWritten = $true }
     Write-EnforceLog $Message
 }
 function Write-EnforceOk      { param([string]$Message) $script:alreadyCorrect++; $Message }
 function Write-EnforceChange  { param([string]$Message) $script:corrected++; Write-EnforceEvent $Message }
-function Write-EnforceFailure { param([string]$Message) $script:failed++; Write-EnforceEvent $Message }
+function Write-EnforceFailure {
+    # At one line a minute, a failure that stays would push everything else out of the log.
+    param([string]$Message)
+    $Message = $Message -replace '\s*[\r\n]+\s*', ' '
+    $script:failed++
+    $script:failures += $Message
+    if ($knownFailures -contains $Message) { $script:repeated++ } else { Write-EnforceEvent $Message }
+}
 
 # --- 1. Service start types ---
 # WUB Service_List target values: 4=Disabled, 3=Manual.
@@ -960,12 +980,60 @@ foreach ($svc in $serviceTargets.Keys) {
 }
 
 # --- 2. Scheduled task folders ---
+# The Task Scheduler keeps its tasks in the registry (TaskCache). The files under System32\Tasks
+# are only a copy: with them deleted, a task stays registered and goes on firing. So a task is
+# unregistered through the Task Scheduler. Get-ScheduledTask loads a module, which takes too long
+# for every minute, so the registry says first whether there is anything to do.
+$taskTree = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree'
+function Get-RegisteredTask {
+    # The full names of the tasks at or below a folder; throws when the registry cannot be read.
+    # A task has the value Id and a folder has none, so a folder key that stays behind empty, as
+    # it does after its last task is unregistered, counts as nothing.
+    param([string]$Folder)
+    $key = "$taskTree\$Folder"
+    if (-not (Test-Path -LiteralPath $key)) { return }
+    foreach ($item in Get-ChildItem -LiteralPath $key -Recurse -ErrorAction Stop) {
+        if ($item.GetValue('Id')) { '\' + ($item.Name -split '\\TaskCache\\Tree\\', 2)[1] }
+    }
+}
 $taskFolders = @(
     'Microsoft\Windows\WindowsUpdate',
     'Microsoft\Windows\UpdateOrchestrator',
     'Microsoft\Windows\WaaSMedic'
 )
 foreach ($folder in $taskFolders) {
+    try {
+        $registered = @(Get-RegisteredTask -Folder $folder)
+        if ($registered.Count -gt 0) {
+            $listed = @(); $reported = @(); $reason = ''
+            try { $listed = @(Get-ScheduledTask -TaskPath "\$folder\*" -ErrorAction Stop) }
+            catch {
+                if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }
+                $reason = ": $($_.Exception.Message)"
+            }
+            foreach ($t in $listed) {
+                $task = "$($t.TaskPath)$($t.TaskName)"
+                try {
+                    Unregister-ScheduledTask -TaskPath $t.TaskPath -TaskName $t.TaskName -Confirm:$false -ErrorAction Stop
+                    Write-EnforceChange "  task $task UNREGISTERED (was registered again)"
+                } catch {
+                    $reported += $task
+                    Write-EnforceFailure "  task $task unregister FAILED: $($_.Exception.Message)"
+                }
+            }
+            # What is still in the registry decides, not that nothing threw. The files of such a
+            # task stay: without them it would look removed.
+            $left = @(Get-RegisteredTask -Folder $folder)
+            foreach ($task in $left) {
+                if ($reported -notcontains $task) { Write-EnforceFailure "  task $task is still registered$reason" }
+            }
+            if ($left.Count -gt 0) { continue }
+        }
+    } catch {
+        Write-EnforceFailure "  task-folder $folder check FAILED: $($_.Exception.Message)"
+        continue
+    }
+    # Files with no registered task: left by a build, or by the unregistering above.
     $tasksPath = "$env:SystemRoot\System32\Tasks\$folder"
     if (Test-Path -LiteralPath $tasksPath) {
         try {
@@ -974,7 +1042,7 @@ foreach ($folder in $taskFolders) {
         } catch {
             Write-EnforceFailure "  task-folder $folder remove FAILED: $($_.Exception.Message)"
         }
-    } else {
+    } elseif ($registered.Count -eq 0) {
         Write-EnforceOk "  task-folder $folder absent (no-op)"
     }
 }
@@ -1019,7 +1087,17 @@ foreach ($procName in $killList) {
     }
 }
 
-Write-EnforceLog "==== tiny11-wu-enforce done: $($script:alreadyCorrect) already correct, $($script:corrected) corrected, $($script:failed) failed ===="
+# Written only when it changed, because this runs every minute.
+if ($script:failures.Count -eq 0) {
+    if (Test-Path -LiteralPath $failuresPath) { Remove-Item -LiteralPath $failuresPath -Force -ErrorAction SilentlyContinue }
+} elseif (($script:failures -join "`n") -ne ($knownFailures -join "`n")) {
+    Set-Content -LiteralPath $failuresPath -Value $script:failures -Encoding UTF8 -ErrorAction SilentlyContinue
+}
+
+$again = if ($script:repeated -gt 0) { " ($($script:repeated) as before, see above)" } else { '' }
+Write-EnforceLog "==== tiny11-wu-enforce done: $($script:alreadyCorrect) already correct, $($script:corrected) corrected, $($script:failed) failed$again ===="
+if ($script:failed -gt 0) { exit 1 }
+exit 0
 '@
 }
 
