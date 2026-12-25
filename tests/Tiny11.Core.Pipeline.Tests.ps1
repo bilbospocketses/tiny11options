@@ -322,7 +322,7 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         BeforeEach {
             # As in the tests of the Standard build: a DISM that refuses to list the apps while a hive of the image is loaded.
             $script:sim.apps = 'Microsoft.BingNews_4.5_x64', 'Microsoft.Paint_11.2_x64', 'Microsoft.WindowsStore_22.1_x64'
-            $script:sim.stuck = $null
+            $script:sim.stuck = $null; $script:sim.lists = 0; $script:sim.cut = $false
             $script:withApps = @{
                 Catalog = [pscustomobject]@{ Items = @(
                     [pscustomobject]@{ id = 'tweak'; actions = @([pscustomobject]@{ type = 'registry' }) }
@@ -337,10 +337,11 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
                     # At the first progress line: the pipeline has just loaded these modules again, which drops mocks in them.
                     Mock -ModuleName Tiny11.Actions Invoke-RegistryAction { $script:sim.log.Add("catalog tweak, hives=$($script:sim.hives)") }
                     Mock -ModuleName Tiny11.Actions.ProvisionedAppx Invoke-Tiny11HostTool {
-                        if ($script:sim.hives) { return [pscustomobject]@{ ExitCode = 1; Output = @('Error: 1') } }
+                        if ($script:sim.hives) { return [pscustomobject]@{ ExitCode = 32; Output = @('Error: 32', 'An initialization error occurred.') } }     # measured
                         $asked = "$($Arguments | Where-Object { $_ -like '/PackageName:*' })" -replace '^/PackageName:'
                         if ($asked -and $asked -ne $script:sim.stuck) { $script:sim.apps = @($script:sim.apps | Where-Object { $_ -ne $asked }) }
-                        [pscustomobject]@{ ExitCode = 0; Output = @(if (-not $asked) { $script:sim.apps | ForEach-Object { "PackageName : $_" } }) }
+                        if (-not $asked) { $script:sim.lists++ }
+                        [pscustomobject]@{ ExitCode = 0; Output = @(if (-not $asked -and -not ($script:sim.cut -and $script:sim.lists -eq 2)) { $script:sim.apps | ForEach-Object { "PackageName : $_" } }) }
                     }
                 }
             }
@@ -358,6 +359,13 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
             $script:sim.stuck = 'Microsoft.Paint_11.2_x64'
             Invoke-Sim -With $script:withApps
             $script:sim.error | Should -Match 'still in the image.*: Microsoft\.Paint_11\.2_x64$'
+            @($script:sim.log | Where-Object { $_ -like '*/Commit*' }) | Should -BeNullOrEmpty
+            $script:sim.mounted | Should -BeNullOrEmpty
+        }
+        It 'stops, and saves nothing, when DISM lists nothing after the removal, although an app was to stay' {
+            $script:sim.cut = $true
+            Invoke-Sim -With $script:withApps
+            $script:sim.error | Should -Match 'not whole.*\(1\): Microsoft\.WindowsStore_22\.1_x64$'
             @($script:sim.log | Where-Object { $_ -like '*/Commit*' }) | Should -BeNullOrEmpty
             $script:sim.mounted | Should -BeNullOrEmpty
         }

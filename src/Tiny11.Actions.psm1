@@ -83,7 +83,9 @@ function Invoke-Tiny11AppRemoval {
 
     # Not the list of an earlier build with the same scratch folder.
     Clear-Tiny11AppxPackageCache -ScratchDir $ScratchDir
-    if (-not @(Get-ProvisionedAppxPackagesFromImage -ScratchDir $ScratchDir).Count) {
+    # @() makes a copy: the module's own list loses every app that is removed.
+    $before = @(Get-ProvisionedAppxPackagesFromImage -ScratchDir $ScratchDir)
+    if (-not $before.Count) {
         throw "DISM lists no app at all in this image, so none of the $($items.Count) selected app removals could be done. If this edition of Windows really comes without apps, only a Standard build with none of those items selected can build it."
     }
     $i = 0
@@ -95,8 +97,14 @@ function Invoke-Tiny11AppRemoval {
     # What DISM reports as removed is looked at again: the ISO must not be called complete with a
     # selected app in it. An app this edition never had is in neither list.
     Clear-Tiny11AppxPackageCache -ScratchDir $ScratchDir
-    $left = @(foreach ($item in $items) { foreach ($action in $item.actions) { if ($action.type -eq 'provisioned-appx') { Find-ProvisionedAppxPackage -Action $action -ScratchDir $ScratchDir } } })
+    $after = @(Get-ProvisionedAppxPackagesFromImage -ScratchDir $ScratchDir)
+    $actions = @(foreach ($item in $items) { $item.actions | Where-Object { $_.type -eq 'provisioned-appx' } })
+    $left = @(foreach ($action in $actions) { Find-ProvisionedAppxPackage -Action $action -Packages $after })
     if ($left.Count) { throw "Selected for removal, but still in the image after DISM reported success: $($left -join ', ')" }
+    # That says something only when the second list is whole: every app that was to stay must be in it.
+    $chosen = @(foreach ($action in $actions) { Find-ProvisionedAppxPackage -Action $action -Packages $before })
+    $missing = @($before | Where-Object { $_ -notin $chosen -and $_ -notin $after })
+    if ($missing.Count) { throw "DISM's list of apps after the removal is not whole, so whether the selected apps are gone is not known. Missing in it, although nobody removed them ($($missing.Count)): $($missing -join ', ')" }
 }
 
 function Invoke-Tiny11ApplyActions {

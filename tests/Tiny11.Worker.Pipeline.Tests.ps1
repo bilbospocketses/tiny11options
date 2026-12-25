@@ -431,6 +431,7 @@ Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
         $script:sim = @{
             markers = [System.Collections.Generic.List[object]]::new(); log = [System.Collections.Generic.List[string]]::new(); error = $null
             apps = @($script:all); hives = $false; saved = $false; stuck = $null; failList = $false
+            lists = 0; secondList = $null     # what DISM lists after the removal, when that is not the truth
         }
         foreach ($c in 'Clear-Tiny11StaleHives', 'Clear-WindowsCorruptMountPoint', 'Exit-Tiny11BuildLock', 'Dismount-Tiny11Source', 'Install-Tiny11PostBootCleanup', 'Assert-Tiny11WimIntegrity') {
             Mock -ModuleName Tiny11.Worker $c { }
@@ -454,10 +455,11 @@ Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
         Mock -ModuleName Tiny11.Actions.ProvisionedAppx Invoke-Tiny11HostTool {
             $what = "$($Arguments | Where-Object { $_ -match 'Appx' })"
             $script:sim.log.Add("$what hives=$($script:sim.hives)")
-            if ($script:sim.hives -or $script:sim.failList) { return [pscustomobject]@{ ExitCode = 1; Output = @('Error: 1', 'An error occurred while attempting to access the image.') } }
+            if ($script:sim.hives -or $script:sim.failList) { return [pscustomobject]@{ ExitCode = 32; Output = @('Error: 32', 'An initialization error occurred.') } }     # measured
             $asked = "$($Arguments | Where-Object { $_ -like '/PackageName:*' })" -replace '^/PackageName:'
             if ($asked -and $asked -ne $script:sim.stuck) { $script:sim.apps = @($script:sim.apps | Where-Object { $_ -ne $asked }) }
-            [pscustomobject]@{ ExitCode = 0; Output = @(if (-not $asked) { $script:sim.apps | ForEach-Object { 'DisplayName : x'; "PackageName : $_" } }) }
+            $lists = if (-not $asked) { $script:sim.lists++; if ($script:sim.lists -eq 2 -and $script:sim.secondList) { & $script:sim.secondList } else { $script:sim.apps } }
+            [pscustomobject]@{ ExitCode = 0; Output = @($lists | Where-Object { $_ } | ForEach-Object { 'DisplayName : x'; "PackageName : $_" }) }
         }
     }
     It 'removes the selected apps while no hive of the image is loaded, and changes the registry while they are' {
@@ -476,9 +478,12 @@ Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
         $percents | Should -Be @($percents | Sort-Object)
     }
     It 'stops, and saves nothing, when <What>' -ForEach @(
-        @{ What = 'DISM does not list the apps'; Set = @{ failList = $true }; Says = 'Get-ProvisionedAppxPackages failed \(exit 1\)' }
+        @{ What = 'DISM does not list the apps'; Set = @{ failList = $true }; Says = 'Get-ProvisionedAppxPackages failed \(exit 32\)' }
         @{ What = 'DISM lists no app at all'; Set = @{ apps = @() }; Says = 'DISM lists no app at all in this image' }
         @{ What = 'an app is still there although DISM reported its removal'; Set = @{ stuck = 'Microsoft.WindowsMaps_5.1_x64__8w' }; Says = 'still in the image.*: Microsoft\.WindowsMaps_5\.1_x64__8w' }
+        @{ What = 'DISM lists nothing after the removal, although an app was to stay'; Set = @{ secondList = { } }; Says = 'not whole.*\(1\): Microsoft\.WindowsStore_22\.1_x64__8w' }
+        @{ What = 'DISM''s list after the removal is cut in the middle'; Says = 'not whole.*\(2\): Microsoft\.WindowsStore_22\.1_x64__8w, Microsoft\.YourPhone_1_x64__8w'
+            Set = @{ apps = 'Microsoft.BingNews_4.5_x64__8w', 'Microsoft.GamingApp_2_x64__8w', 'Microsoft.WindowsMaps_5.1_x64__8w', 'Microsoft.WindowsStore_22.1_x64__8w', 'Microsoft.YourPhone_1_x64__8w'; secondList = { $script:sim.apps[0] } } }
     ) {
         foreach ($k in $Set.Keys) { $script:sim[$k] = $Set[$k] }
         Invoke-AppBuild
@@ -487,6 +492,20 @@ Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
         $script:sim.saved | Should -BeFalse
         $script:sim.log | Should -Not -Contain 'iso'
         $script:sim.markers.phase | Should -Not -Contain 'complete'
+    }
+    It 'goes on with an empty list after the removal when every app was to go' {
+        Invoke-AppBuild -Select 'news', 'maps', 'kept'
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.apps | Should -BeNullOrEmpty
+        $script:sim.lists | Should -Be 2
+        $script:sim.saved | Should -BeTrue
+    }
+    It 'takes a name in other letter case for the same app' {
+        $script:sim.secondList = { $script:sim.apps | ForEach-Object { $_.ToUpperInvariant() } }
+        Invoke-AppBuild
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.lists | Should -Be 2
+        $script:sim.saved | Should -BeTrue
     }
     It 'does not ask DISM about apps when none is selected' {
         $script:sim.failList = $true
