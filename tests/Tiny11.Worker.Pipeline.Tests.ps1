@@ -98,6 +98,30 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         $script:sim.isoFiles | Should -Contain 'boot.wim'
         $script:sim.isoFiles | Where-Object { $_ -like '*.tiny11' } | Should -BeNullOrEmpty
     }
+    It 'refuses an output path that is another name for a place in "tiny11", also when that folder is not there yet' {
+        # As with a drive made by subst: the names say nothing, and Windows says where it leads only once the folder is there.
+        $alias = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        New-Item -ItemType $(if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }) -Path $alias -Target $script:scratch | Out-Null
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11Oscdimg { $script:sim.log.Add('oscdimg'); Set-Content -LiteralPath $OutputPath -Value 'the build' }
+        Invoke-Sim -With @{ OutputPath = (Join-Path $alias 'tiny11/new.iso') }
+        $script:sim.error | Should -Match "The output ISO '.*new\.iso' is inside '.*tiny11', a folder the build deletes"
+        $script:sim.log | Should -Not -Contain 'mount-source'
+        $script:sim.log | Should -Not -Contain 'oscdimg'
+        $script:tiny, $script:mount, "$($script:tiny).tiny11", "$($script:mount).tiny11" | Should -Not -Exist
+    }
+    It 'leaves the user''s ISO alone when another name leads to it in "tiny11" of an earlier build, as the <Role>' -ForEach @(@{ Role = 'source' }, @{ Role = 'output' }) {
+        $dir = Join-Path $script:scratch 'tiny11'
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        Set-Content -LiteralPath "$dir.tiny11" -Value 'of an earlier build'
+        [System.IO.File]::WriteAllText((Join-Path $dir 'mine.iso'), 'the ISO of the user')
+        $alias = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        New-Item -ItemType $(if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }) -Path $alias -Target $script:scratch | Out-Null
+        $mine = Join-Path $alias 'tiny11/mine.iso'
+        $ask = if ($Role -eq 'source') { @{ Source = $mine } } else { @{ OutputPath = $mine } }
+        Invoke-Sim -With $ask
+        $script:sim.error | Should -Match "The $Role ISO '.*mine\.iso' is inside '.*tiny11', a folder the build deletes"
+        [System.IO.File]::ReadAllText((Join-Path $dir 'mine.iso')) | Should -Be 'the ISO of the user'
+    }
     It 'refuses a "<Folder>" folder that holds the user''s own files, before it touches anything' -ForEach @(@{ Folder = 'tiny11' }, @{ Folder = 'scratchdir' }) {
         $mine = Join-Path $script:scratch "$Folder/my.iso"
         New-Item -ItemType File -Force -Path $mine -Value 'user data' | Out-Null

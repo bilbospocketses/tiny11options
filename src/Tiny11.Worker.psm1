@@ -61,6 +61,10 @@ function Invoke-Tiny11BuildPipeline {
         Initialize-Tiny11WorkDir -Path $scratchImg, $tinyDir
         $workDirsReady = $true
 
+        # Again, now that the folders are there: only then does Windows say that a path with another
+        # name, on a drive made by subst for example, leads into one of them.
+        Assert-Tiny11IsoOutsideWorkDir -Source $Source -OutputPath $OutputPath -WorkDir $tinyDir, $scratchImg
+
         # What the last step needs, before the long work: a PC without internet, or an output
         # drive that is not there, fails now and not after half an hour.
         & $progress @{ phase='oscdimg-resolve'; step='Resolving oscdimg.exe'; percent=1 }

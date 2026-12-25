@@ -101,6 +101,39 @@ public class RequestErrorUiTests : UiTest
         await Expect(ui.Page.GetByText(@"directory does not exist: D:\")).ToBeVisibleAsync();
     });
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task ARefusedBuild_StillOffersTheCleanupOfTheLastOne(bool mounted) => RunAsync(async ui =>
+    {
+        ui.Page.Dialog += (_, dialog) => _ = dialog.AcceptAsync();
+        var cleanUp = ui.Button("⚠ Run cleanup automatically");
+        await ui.StartBuildAsync();
+        await ui.MountedAsync();
+        if (!mounted) await ui.UnmountedAsync();
+        await ui.SendAsync("build-error", new { message = "disk full", leftover = UiPage.Leftover });
+        if (mounted)
+        {
+            await ui.Button("Back to build").ClickAsync();
+            await ui.SendAsync("validated-output", new { path = UiPage.AutoOutput, valid = true, message = "", exists = false });
+        }
+        else
+        {
+            await cleanUp.ClickAsync();
+            await ui.SendAsync("cleanup-error", new { message = "a file is in use" });
+        }
+        await Expect(cleanUp).ToBeEnabledAsync();
+
+        await ui.BuildIso.ClickAsync();
+        await Expect(cleanUp).ToHaveCountAsync(0);
+        await FailAsync(ui, "start-build", "The output ISO is the source ISO");
+
+        await Expect(cleanUp).ToBeEnabledAsync();
+        await Expect(ui.Page.GetByText("install.wim is currently mounted")).ToHaveCountAsync(mounted ? 1 : 0);
+        await Expect(ui.Page.GetByText("a file is in use")).ToHaveCountAsync(mounted ? 0 : 1);
+        await Expect(ui.BuildIso).ToBeEnabledAsync();
+    });
+
     [Fact]
     public Task AnIsoCheckThatCannotRun_StopsTheSpinnerAndSaysWhy() => RunAsync(async ui =>
     {

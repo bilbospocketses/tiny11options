@@ -1505,6 +1505,11 @@ function Invoke-Tiny11CoreBuildPipeline {
     Assert-Tiny11IsoOutsideWorkDir -Source $Source -OutputPath $OutputIso -WorkDir $sourceDir, $mountDir
     Initialize-Tiny11WorkDir -Path $mountDir, $sourceDir
 
+    # Again, now that the folders are there: only then does Windows say that a path with another
+    # name, on a drive made by subst for example, leads into one of them. The two empty folders
+    # stay, as at every other stop from here on.
+    Assert-Tiny11IsoOutsideWorkDir -Source $Source -OutputPath $OutputIso -WorkDir $sourceDir, $mountDir
+
     # What the last step needs, before the long work: a PC without internet, or an output
     # drive that is not there, fails now and not after half an hour.
     & $ProgressCallback @{ phase='preflight'; step='Resolving oscdimg.exe'; percent=1 }

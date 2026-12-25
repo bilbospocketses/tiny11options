@@ -171,6 +171,7 @@ const state = {
     // script doesn't race a still-mounted DISM in the build subprocess.
     cleaning: false,
     cleanupStatus: null,
+    beforeBuild: {},  // mountActive, leftover and cleanupStatus, as they were when Build ISO was clicked
     pendingCleanupAfterCancel: false,
     updateApplying: false,     // from the Install click until the app restarts or the update fails
     updateError: '',
@@ -564,6 +565,8 @@ function renderIdleCtaCard() {
             disabled: buildDisabled,
             onclick: () => {
                 if (buildDisabled) return;
+                // What the last build and its cleanup left. The launcher can still refuse this one, and then it is still there.
+                state.beforeBuild = { mountActive: state.mountActive, leftover: state.leftover, cleanupStatus: state.cleanupStatus };
                 state.building = true;
                 state.buildError = null;
                 state.progress = null;
@@ -1655,6 +1658,7 @@ onPs(msg => {
             // state.building, so the progress screen would stay forever. The client-side gates make this rare, so an
             // alert will do.
             state.building = false;
+            Object.assign(state, state.beforeBuild);
             renderStep();
             window.alert('Build could not start: ' + message);
         } else if (state.building && request === 'cancel-build') {
