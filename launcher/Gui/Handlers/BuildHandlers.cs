@@ -28,8 +28,21 @@ public class BuildHandlers : IBridgeHandler
     /// Until the build's process has ended and its last output has been dealt with.
     public bool IsBuilding => _activeBuild is not null;
 
-    /// The work folders of the last build, from the first mount on. What a cleanup needs.
-    public (string MountDir, string SourceDir)? LastMount { get; private set; }
+    // Where the last build works. Known from the start, because the copy alone puts gigabytes there before the first
+    // mount, and a scratch folder with a random name is never used, and so never cleared, by a later build.
+    private (string MountDir, string SourceDir)? _workFolders;
+
+    /// The work folders of the last build, if it left at least one behind. What a cleanup needs.
+    public (string MountDir, string SourceDir)? Leftover
+        => _workFolders is { } w && (PathValidationHandlers.IsBuildFolder(w.MountDir) || PathValidationHandlers.IsBuildFolder(w.SourceDir)) ? w : null;
+
+    // The page offers a cleanup when the result of a build says that there is something to clean.
+    private JsonObject WithLeftover(JsonObject result)
+    {
+        if (Leftover is { } left)
+            result["leftover"] = new JsonObject { ["mountDir"] = left.MountDir, ["sourceDir"] = left.SourceDir };
+        return result;
+    }
 
     public IEnumerable<string> HandledTypes => new[] { "start-build", "cancel-build" };
 
@@ -103,11 +116,11 @@ public class BuildHandlers : IBridgeHandler
         _terminalMarkerSeen = false;
         _cancelRequested = false;
         _activeSource = src;
-        LastMount = null;
         var unmountSource = payload?["unmountSource"]?.GetValue<bool>() ?? false;
         var fastBuild = payload?["fastBuild"]?.GetValue<bool>() ?? false;
         var installPostBootCleanup = payload?["installPostBootCleanup"]?.GetValue<bool>() ?? true;
         var coreMode = payload?["coreMode"]?.GetValue<bool>() ?? false;
+        _workFolders = PathValidationHandlers.BuildFolders(scratchDir, coreMode);
         var enableNet35 = payload?["enableNet35"]?.GetValue<bool>() ?? false;
         // A13 (v1.0.3): Step 1 "Log build output" checkbox + indented "Append to
         // existing log" checkbox. Default is logging ON / append OFF in the UI;
@@ -188,8 +201,8 @@ public class BuildHandlers : IBridgeHandler
                     Type = "build-progress",
                     Payload = new JsonObject
                     {
-                        ["phase"] = "log",
-                        ["step"] = $"[warning] Could not open build log at '{logPath}': {ex.Message} -- build will proceed without logging.",
+                        ["phase"] = "warning",
+                        ["step"] = $"Warning: could not open build log at '{logPath}': {ex.Message} -- build will proceed without logging.",
                         ["percent"] = 0,
                     },
                 });
@@ -253,7 +266,7 @@ public class BuildHandlers : IBridgeHandler
         return new Bridge.BridgeMessage
         {
             Type = "build-error",
-            Payload = new JsonObject { ["message"] = "Build cancelled by user." },  // spelling: allow
+            Payload = WithLeftover(new JsonObject { ["message"] = "Build cancelled by user." }),  // spelling: allow
         };
     }
 
@@ -272,12 +285,12 @@ public class BuildHandlers : IBridgeHandler
             _bridge.SendToJs(new Bridge.BridgeMessage
             {
                 Type = "build-error",
-                Payload = new JsonObject
+                Payload = WithLeftover(new JsonObject
                 {
                     ["message"] = string.IsNullOrWhiteSpace(exit.Stderr)
                         ? $"Build process exited with code {exit.ExitCode} and no output"
                         : exit.Stderr.Trim(),
-                },
+                }),
             });
         }
         catch { /* the page is gone; the rest still has to happen */ }
@@ -340,13 +353,15 @@ public class BuildHandlers : IBridgeHandler
                 WriteToLog(BuildLogMessage(t, payloadForLog));
                 if (payloadForLog?["mountDir"]?.ToString() is { Length: > 0 } mountDir
                     && payloadForLog["sourceDir"]?.ToString() is { Length: > 0 } sourceDir)
-                    LastMount = (mountDir, sourceDir);
+                    _workFolders = (mountDir, sourceDir);
                 // DeepClone the payload so the new BridgeMessage owns it cleanly.
                 // Without the clone, node["payload"] is still parented under `node`
                 // and System.Text.Json throws "node already has a parent" when
                 // re-serializing inside Bridge.SendToJs. Throw inside this Task.Run
                 // reader is unobserved, which would silently drop the marker.
                 var payloadClone = node["payload"]?.DeepClone() as JsonObject;
+                // By now the pipeline's own cleanup has run, so what is still there stays there.
+                if (t is not "build-progress") payloadClone = WithLeftover(payloadClone ?? new JsonObject());
                 try { _bridge.SendToJs(new Bridge.BridgeMessage { Type = t, Payload = payloadClone }); }
                 catch { /* SendToJs must not crash the read loop */ }
             }

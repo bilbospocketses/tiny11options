@@ -11,8 +11,9 @@ using Xunit;
 
 namespace Tiny11Options.Launcher.Tests;
 
-public class CloseGuardTests
+public sealed class CloseGuardTests : IDisposable
 {
+    private readonly string _scratch = Directory.CreateTempSubdirectory("tiny11-close-test-").FullName;
     private readonly FakeStarter _starter = new();
     private readonly List<JsonNode> _sent = new();
     private readonly TaskCompletionSource _closed = new();
@@ -32,15 +33,23 @@ public class CloseGuardTests
         _guard = new CloseGuard(_build, cleanup, bridge, () => { _asked++; _whileAsking(); return _answer; }, _closed.SetResult);
     }
 
+    public void Dispose() => Directory.Delete(_scratch, recursive: true);
+
     private string[] SentTypes { get { lock (_sent) return _sent.Select(m => m["type"]!.ToString()).ToArray(); } }
 
-    private async Task StartBuildAsync(bool mounted)
+    // With leftovers, but nothing mounted: as during the copy.
+    private async Task StartBuildAsync(bool leftovers, bool core = true)
     {
         await _build.HandleAsync("start-build", new JsonObject
         {
-            ["source"] = @"D:\win.iso", ["outputIso"] = @"D:\out.iso", ["scratchDir"] = "", ["edition"] = 1, ["coreMode"] = true,
+            ["source"] = @"D:\win.iso", ["outputIso"] = @"D:\out.iso", ["scratchDir"] = _scratch, ["edition"] = 1, ["coreMode"] = core,
         });
-        if (mounted) _starter.Child.Stdout("""{"type":"build-progress","payload":{"phase":"mount-state","mountActive":true,"mountDir":"D:\\s\\mount","sourceDir":"D:\\s\\source"}}""");
+        if (!leftovers) return;
+        foreach (var name in core ? new[] { "mount", "source" } : new[] { "scratchdir", "tiny11" })
+        {
+            Directory.CreateDirectory(Path.Combine(_scratch, name));
+            File.WriteAllText(Path.Combine(_scratch, name + ".tiny11"), "");
+        }
     }
 
     // The guard goes on in the background: it is done when it starts the next child or sends the next message.
@@ -59,24 +68,27 @@ public class CloseGuardTests
     [Fact]
     public async Task ANo_KeepsTheWindowAndTheBuild()
     {
-        await StartBuildAsync(mounted: true);
+        await StartBuildAsync(leftovers: true);
         _answer = false;
         Assert.False(_guard.MayClose());
         Assert.True(_build.IsBuilding);
         Assert.Equal(1, _asked);
     }
 
-    [Fact]
-    public async Task AYes_CancelsTheBuild_CleansUp_AndThenCloses()
+    [Theory]
+    [InlineData(true, "mount", "source")]
+    [InlineData(false, "scratchdir", "tiny11")]
+    public async Task AYes_CancelsTheBuild_CleansUp_AndThenCloses(bool core, string mount, string source)
     {
-        await StartBuildAsync(mounted: true);
+        await StartBuildAsync(leftovers: true, core);
         var build = _starter.Child;
         Assert.False(_guard.MayClose());
         await UntilAsync(() => _starter.Children.Count == 2);
 
         Assert.True(build.Finished.IsCompleted);
         Assert.Contains("tiny11-cancel-cleanup.ps1", _starter.Child.StartInfo.Arguments);
-        Assert.Contains(@"-MountDir D:\s\mount -SourceDir D:\s\source", _starter.Child.StartInfo.Arguments);
+        Assert.Contains($"-MountDir {Path.Combine(_scratch, mount)} -SourceDir {Path.Combine(_scratch, source)}", _starter.Child.StartInfo.Arguments);
+        Assert.Equal(new[] { "build-error", "cleanup-progress" }, SentTypes);  // the page shows at once that it works
         Assert.False(_closed.Task.IsCompleted);
         Assert.False(_guard.MayClose());  // a second click on the X while it works
         Assert.Equal(1, _asked);
@@ -88,9 +100,9 @@ public class CloseGuardTests
     }
 
     [Fact]
-    public async Task BeforeAnythingIsMounted_ThereIsNothingToCleanUp()
+    public async Task BeforeAnythingIsCopied_ThereIsNothingToCleanUp()
     {
-        await StartBuildAsync(mounted: false);
+        await StartBuildAsync(leftovers: false);
         Assert.False(_guard.MayClose());
         await _closed.Task;
         Assert.Single(_starter.Children);
@@ -99,7 +111,7 @@ public class CloseGuardTests
     [Fact]
     public async Task AFailedCleanup_KeepsTheWindowOpen_WithTheReason()
     {
-        await StartBuildAsync(mounted: true);
+        await StartBuildAsync(leftovers: true);
         Assert.False(_guard.MayClose());
         await UntilAsync(() => _starter.Children.Count == 2);
         _starter.Child.Stdout("""{"type":"cleanup-error","payload":{"message":"REBOOT REQUIRED"}}""");
@@ -113,7 +125,7 @@ public class CloseGuardTests
     [Fact]
     public async Task ABuildThatCannotBeStopped_KeepsTheWindowOpen()
     {
-        await StartBuildAsync(mounted: true);
+        await StartBuildAsync(leftovers: true);
         _starter.Child.CanBeStopped = false;
         Assert.False(_guard.MayClose());
         await UntilAsync(() => SentTypes.Contains("handler-error"));
@@ -125,7 +137,7 @@ public class CloseGuardTests
     [Fact]
     public async Task ABuildThatFinishesWhileTheQuestionIsOpen_IsNotReportedAsCanceled()
     {
-        await StartBuildAsync(mounted: true);
+        await StartBuildAsync(leftovers: true);
         _whileAsking = () =>
         {
             _starter.Child.Stdout("""{"type":"build-complete","payload":{"outputPath":"D:\\out.iso"}}""");

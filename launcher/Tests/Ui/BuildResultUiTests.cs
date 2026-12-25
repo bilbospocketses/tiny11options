@@ -99,13 +99,14 @@ public class BuildResultUiTests : UiTest
     });
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public Task WhatTheBuildWarnedAbout_IsOnTheResultCard(bool succeeded) => RunAsync(async ui =>
+    [InlineData("warning", true)]
+    [InlineData("warning", false)]
+    [InlineData("cleanup-warn", true)]
+    public Task WhatTheBuildWarnedAbout_IsOnTheResultCard(string phase, bool succeeded) => RunAsync(async ui =>
     {
         const string warning = "Warning: Failed to unload hive SOFTWARE";
         await ui.StartBuildAsync();
-        await ui.SendAsync("build-progress", new { phase = "warning", step = warning, percent = 60 });
+        await ui.SendAsync("build-progress", new { phase, step = warning, percent = 60 });
         await ui.SendAsync("build-progress", new { phase = "iso", step = "Building ISO", percent = 96 });
         if (succeeded) await ui.SendAsync("build-complete", new { outputPath = @"D:\out.iso" });
         else await ui.SendAsync("build-error", new { message = "Boom" });
@@ -201,5 +202,85 @@ public class BuildResultUiTests : UiTest
         await ui.SendAsync("validated-output", new { path = UiPage.AutoOutput, valid = true, message = "", exists = false });
         await Expect(ui.BuildIso).ToBeEnabledAsync();
         await Expect(warning).ToHaveCountAsync(0);
+    });
+
+    private static Task CopyingAsync(UiPage ui) => ui.SendAsync("build-progress", new { phase = "copy", step = "Copying files", percent = 5 });
+
+    [Theory]
+    [InlineData(@"D:\s\scratchdir", @"D:\s\tiny11")]
+    [InlineData(@"D:\s\mount", @"D:\s\source")]
+    public Task ACancelDuringTheCopy_CleansUpWhatWasCopied(string mountDir, string sourceDir) => RunAsync(async ui =>
+    {
+        await ui.StartBuildAsync();
+        await CopyingAsync(ui);
+        await ui.Button("Cancel build & clean up").ClickAsync();
+        await ui.SendAsync("build-error", new { message = "Build cancelled by user.", leftover = new { mountDir, sourceDir } });  // spelling: allow
+
+        var cleanup = await ui.SentOnceAsync("start-cleanup");
+        Assert.Equal((mountDir, sourceDir), (cleanup["mountDir"]!.ToString(), cleanup["sourceDir"]!.ToString()));
+        await ui.SendAsync("cleanup-error", new { message = "a file is in use" });
+        // Nothing is mounted, so the folders do not stand in the way of another build.
+        await Expect(ui.Button("Retry cleanup")).ToBeEnabledAsync();
+        await Expect(ui.BuildIso).ToBeEnabledAsync();
+        await ui.Button("Retry cleanup").ClickAsync();
+        await ui.SendAsync("cleanup-complete", new { message = "done" });
+        await Expect(ui.Page.Locator(".cleanup-cmd")).ToHaveCountAsync(0);
+    });
+
+    [Fact]
+    public Task ACancelBeforeTheCopy_HasNothingToCleanUp() => RunAsync(async ui =>
+    {
+        await ui.StartBuildAsync();
+        await ui.Button("Cancel build & clean up").ClickAsync();
+        await ui.SendAsync("build-error", new { message = "Build cancelled by user." });  // spelling: allow
+        await Expect(ui.Heading("Build cancelled")).ToBeVisibleAsync();  // spelling: allow
+        await Expect(ui.Page.Locator(".wizard-spinner")).ToHaveCountAsync(0);
+        Assert.Empty(await ui.SentAsync("start-cleanup"));
+        await ui.Button("Back to build").ClickAsync();
+        await Expect(ui.BuildIso).ToBeEnabledAsync();
+    });
+
+    [Fact]
+    public Task APlainCancelDuringTheCopy_OffersTheCleanup() => RunAsync(async ui =>
+    {
+        await ui.StartBuildAsync();
+        await CopyingAsync(ui);
+        await ui.Button("Cancel build").ClickAsync();
+        await ui.SendAsync("build-error", new { message = "Build cancelled by user.", leftover = UiPage.Leftover });  // spelling: allow
+        await Expect(ui.Page.GetByText("The build left its work folders in the scratch directory")).ToBeVisibleAsync();
+        await Expect(ui.Page.GetByText("install.wim is currently mounted")).ToHaveCountAsync(0);
+        await ui.Button("⚠ Run cleanup automatically").ClickAsync();
+        Assert.Equal(UiPage.SourceDir, (await ui.SentOnceAsync("start-cleanup"))["sourceDir"]!.ToString());
+    });
+
+    [Fact]
+    public Task AFinishedBuildThatLeftNothing_OffersNoCleanup() => RunAsync(async ui =>
+    {
+        await ui.StartBuildAsync();
+        await ui.MountedAsync();
+        await ui.UnmountedAsync();
+        await ui.SendAsync("build-complete", new { outputPath = @"D:\out.iso" });
+        await Expect(ui.Heading("Build complete")).ToBeVisibleAsync();
+        await Expect(ui.Button("Clean up scratch directory")).ToHaveCountAsync(0);
+    });
+
+    [Theory]
+    [InlineData(true, @"D:\s\mount", @"D:\s\source")]
+    [InlineData(false, @"D:\s\scratchdir", @"D:\s\tiny11")]
+    public Task AFinishedBuildThatKeptItsFolders_OffersTheCleanup(bool core, string mountDir, string sourceDir) => RunAsync(async ui =>
+    {
+        // Core always keeps them. Standard deletes them itself, and says so when it could not.
+        if (core) await ui.Page.Locator("#core-mode").CheckAsync();
+        await ui.StartBuildAsync();
+        Assert.Equal(core, (await ui.SentOnceAsync("start-build"))["coreMode"]!.GetValue<bool>());
+        if (!core) await ui.SendAsync("build-progress", new { phase = "cleanup-warn", step = "The scratch files were kept.", percent = 100 });
+        await ui.SendAsync("build-complete", new { outputPath = @"D:\out.iso", leftover = new { mountDir, sourceDir } });
+
+        await Expect(ui.Page.Locator(".build-warnings li")).ToHaveCountAsync(core ? 0 : 1);
+        await ui.Button("Clean up scratch directory").ClickAsync();
+        var cleanup = await ui.SentOnceAsync("start-cleanup");
+        Assert.Equal((mountDir, sourceDir), (cleanup["mountDir"]!.ToString(), cleanup["sourceDir"]!.ToString()));
+        await ui.SendAsync("cleanup-complete", new { message = "done" });
+        await Expect(ui.Button("Clean up scratch directory")).ToBeDisabledAsync();
     });
 }

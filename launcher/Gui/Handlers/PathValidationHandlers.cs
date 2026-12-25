@@ -61,9 +61,24 @@ public class PathValidationHandlers : IBridgeHandler
     // folder is the user's. Same rule as Assert-Tiny11WorkDir in src/Tiny11.Wim.psm1.
     private static readonly string[] WorkFolders = { "tiny11", "scratchdir", "source", "mount" };
 
+    /// The two that a build in this mode uses, or null when the script picks the scratch folder itself.
+    internal static (string MountDir, string SourceDir)? BuildFolders(string scratchDir, bool coreMode)
+    {
+        if (string.IsNullOrWhiteSpace(scratchDir)) return null;
+        var scratch = scratchDir.Trim();
+        return coreMode
+            ? (Path.Combine(scratch, "mount"), Path.Combine(scratch, "source"))
+            : (Path.Combine(scratch, "scratchdir"), Path.Combine(scratch, "tiny11"));
+    }
+
+    private static bool HasMarker(string workFolder) => File.Exists(workFolder + ".tiny11");
+
+    /// A folder that a build made and that is still there. The cleanup script deletes no other.
+    internal static bool IsBuildFolder(string workFolder) => HasMarker(workFolder) && Directory.Exists(workFolder);
+
     private static bool IsSomeoneElses(string workFolder)
     {
-        if (File.Exists(workFolder + ".tiny11")) return false;
+        if (HasMarker(workFolder)) return false;
         return File.Exists(workFolder) || (Directory.Exists(workFolder) && Directory.EnumerateFileSystemEntries(workFolder).Any());
     }
 
