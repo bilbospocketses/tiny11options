@@ -38,6 +38,28 @@ Describe "Mount-Tiny11Source / Get-Tiny11Editions" {
         $r = Mount-Tiny11Source -InputPath 'C:\Win11.iso'
         $r.DriveLetter | Should -Be 'F'; $r.MountedByUs | Should -BeTrue
     }
+    It "reports an ISO the user had already mounted as not ours, so no caller detaches it" {
+        Mock -CommandName 'Get-DiskImage' -MockWith { [pscustomobject]@{ Attached = $true } } -ModuleName 'Tiny11.Iso'
+        $r = Mount-Tiny11Source -InputPath 'C:\Win11.iso'
+        $r.DriveLetter, $r.MountedByUs, $r.IsoPath | Should -Be @('F', $false, 'C:\Win11.iso')
+    }
+    It "detaches the ISO again when Windows gives it no drive letter (was attached before: <Before>)" -ForEach @(@{ Before = $false; Detached = 1 }, @{ Before = $true; Detached = 0 }) {
+        $script:attached = $Before
+        Mock -CommandName 'Get-DiskImage' -MockWith { [pscustomobject]@{ Attached = $script:attached } } -ModuleName 'Tiny11.Iso'
+        Mock -CommandName 'Mount-DiskImage' -MockWith { $script:attached = $true; [pscustomobject]@{ ImagePath = $ImagePath } } -ModuleName 'Tiny11.Iso'
+        Mock -CommandName 'Dismount-DiskImage' -MockWith { $script:attached = $false } -ModuleName 'Tiny11.Iso'
+        Mock -CommandName 'Get-Tiny11VolumeForImage' -MockWith { } -ModuleName 'Tiny11.Iso'
+        $script:clock = [datetime]'2026-01-01'
+        Mock -CommandName 'Get-Date' -MockWith { $script:clock = $script:clock.AddSeconds(3); $script:clock } -ModuleName 'Tiny11.Iso'
+        Mock -CommandName 'Start-Sleep' -MockWith { } -ModuleName 'Tiny11.Iso'
+        { Mount-Tiny11Source -InputPath 'C:\Win11.iso' } | Should -Throw -ExpectedMessage '*no drive letter*'
+        Should -Invoke -CommandName 'Dismount-DiskImage' -ModuleName 'Tiny11.Iso' -Times $Detached -Exactly
+    }
+    It "accepts an image index the source has and refuses one it does not have, naming the editions" {
+        $editions = @([pscustomobject]@{ ImageIndex=1; ImageName='Windows 11 Home' }, [pscustomobject]@{ ImageIndex=6; ImageName='Windows 11 Pro' })
+        { Assert-Tiny11ImageIndex -Editions $editions -ImageIndex 6 } | Should -Not -Throw
+        { Assert-Tiny11ImageIndex -Editions $editions -ImageIndex 5 } | Should -Throw -ExpectedMessage '*no edition with index 5*Windows 11 Home (index 1); Windows 11 Pro (index 6)*'
+    }
     It "skips mount when input is a drive letter; mountedByUs=false" {
         $r = Mount-Tiny11Source -InputPath 'E:'
         $r.DriveLetter | Should -Be 'E'; $r.MountedByUs | Should -BeFalse

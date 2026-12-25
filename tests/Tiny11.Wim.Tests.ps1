@@ -1,6 +1,25 @@
 Import-Module "$PSScriptRoot/Tiny11.TestHelpers.psm1" -Force
 Import-Tiny11Module -Name 'Tiny11.Wim'
 
+Describe 'Get-Tiny11WimArchitecture' {
+    It 'reads <Reported> as <Expected>' -ForEach @(
+        @{ Reported = 9; Expected = 'amd64' }, @{ Reported = 'x64'; Expected = 'amd64' }
+        @{ Reported = 12; Expected = 'arm64' }, @{ Reported = 'ARM64'; Expected = 'arm64' }
+    ) {
+        $script:reported = $Reported
+        Mock -CommandName Get-WindowsImage -ModuleName 'Tiny11.Wim' -MockWith { [pscustomobject]@{ Architecture = $script:reported } }
+        Get-Tiny11WimArchitecture -ImagePath 'X:\install.wim' -Index 6 | Should -BeExactly $Expected
+        Should -Invoke -CommandName Get-WindowsImage -ModuleName 'Tiny11.Wim' -Times 1 -Exactly -ParameterFilter { $Index -eq 6 -and $ImagePath -eq 'X:\install.wim' }
+    }
+    It 'stops on anything else: <Reported>' -ForEach @(@{ Reported = 0 }, @{ Reported = 'x86' }, @{ Reported = $null }) {
+        # Setup skips every answer-file component of another architecture, so a guess would ship
+        # an ISO that installs without its settings.
+        $script:reported = $Reported
+        Mock -CommandName Get-WindowsImage -ModuleName 'Tiny11.Wim' -MockWith { [pscustomobject]@{ Architecture = $script:reported } }
+        { Get-Tiny11WimArchitecture -ImagePath 'X:\install.wim' -Index 1 } | Should -Throw -ExpectedMessage "*architecture '$Reported'*x64 and arm64*"
+    }
+}
+
 Describe 'Assert-Tiny11WimIntegrity' {
     It 'passes -ImagePath and -Index to Get-WindowsImage and does not throw on success' {
         Mock -CommandName Get-WindowsImage -ModuleName 'Tiny11.Wim' -MockWith { [pscustomobject]@{ ImageIndex = 2 } }

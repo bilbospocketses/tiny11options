@@ -1,0 +1,317 @@
+# Runs the real Invoke-Tiny11CoreBuildPipeline with stand-ins for Windows itself: the ISO
+# mount, dism/takeown/icacls (Start-CoreProcess), reg.exe and oscdimg. $script:sim holds the
+# state they share, so a test reads what the build left behind and not how the source looks.
+Describe 'Invoke-Tiny11CoreBuildPipeline' {
+    BeforeAll {
+        # Worker first: the mocks below need the commands that the pipeline itself loads later.
+        foreach ($m in 'Tiny11.Worker', 'Tiny11.Core') { Import-Module (Resolve-Path (Join-Path $PSScriptRoot '..' 'src' "$m.psm1")).Path -Force -Global -DisableNameChecking }
+
+        $script:iso = Join-Path $TestDrive 'iso'
+        New-Item -ItemType Directory -Force -Path (Join-Path $script:iso 'sources') | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:iso 'sources/install.wim') -Value 'iso install.wim'
+        Set-Content -LiteralPath (Join-Path $script:iso 'sources/boot.wim') -Value 'iso boot.wim'
+        New-PSDrive -Name Q -PSProvider FileSystem -Root $script:iso -Scope Global | Out-Null
+
+        # The pipeline reloads its modules, which drops mocks inside them, so the two DISM
+        # cmdlets that Tiny11.Wim calls are replaced by functions: a function wins over a cmdlet.
+        $script:savedFunctions = @{}
+        foreach ($n in 'Get-WindowsImage', 'Dismount-WindowsImage') {
+            $script:savedFunctions[$n] = if (Test-Path "function:global:$n") { Get-Content "function:global:$n" }
+        }
+        $global:Tiny11TestMounts = @()
+        function global:Get-WindowsImage { [CmdletBinding()] param($ImagePath, $Index, [switch]$Mounted) if ($Mounted) { @($global:Tiny11TestMounts | ForEach-Object { [pscustomobject]@{ Path = $_ } }) } }
+        function global:Dismount-WindowsImage { [CmdletBinding()] param($Path, [switch]$Save, [switch]$Discard) $global:Tiny11TestMounts = @() }
+
+        function Invoke-Sim {
+            param([hashtable]$With = @{})
+            $p = @{
+                Source = 'C:\w.iso'; ImageIndex = 6; ScratchDir = $script:scratch; OutputIso = $script:out; EnableNet35 = $false; UnmountSource = $true
+                Catalog = [pscustomobject]@{ Items = @() }; ResolvedSelections = @{ x = 1 }
+                ProgressCallback = { param($m) $script:sim.markers.Add($m) }
+            }
+            foreach ($k in $With.Keys) { $p[$k] = $With[$k] }
+            $script:sim.error = $null
+            try { Invoke-Tiny11CoreBuildPipeline @p -WarningAction SilentlyContinue -WarningVariable script:warnings | Out-Null } catch { $script:sim.error = $_.Exception.Message }
+        }
+        function Get-MountStates { @($script:sim.markers | Where-Object { $_.phase -eq 'mount-state' }) }
+    }
+    AfterAll {
+        Remove-PSDrive -Name Q -Scope Global -Force
+        foreach ($n in $script:savedFunctions.Keys) {
+            Remove-Item "function:global:$n"
+            if ($script:savedFunctions[$n]) { Set-Content "function:global:$n" -Value $script:savedFunctions[$n] }
+        }
+        Remove-Variable -Name Tiny11TestMounts -Scope Global
+    }
+
+    BeforeEach {
+        $script:scratch = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $script:scratch | Out-Null
+        $script:source = Join-Path $script:scratch 'source'
+        $script:mount  = Join-Path $script:scratch 'mount'
+        $script:out    = Join-Path $script:scratch 'out/core.iso'
+        $script:logFile = Join-Path $script:scratch 'core.log'
+        Set-Tiny11CoreLogPath -Path $script:logFile
+        $global:Tiny11TestMounts = @()
+        $script:sim = @{
+            markers = [System.Collections.Generic.List[object]]::new(); log = [System.Collections.Generic.List[string]]::new()
+            reg = [System.Collections.Generic.List[string]]::new()
+            mounted = $null; hives = $false; error = $null; isoFiles = $null; sxsAtCommit = $null
+            fail = @{}              # what DISM refuses: 'commit install.wim', 'discard', 'appx', 'wiminfo' ...
+            failReg = $null; failHiveLoad = $false; arch = 'x64'
+        }
+
+        Mock -ModuleName Tiny11.Core Start-Sleep { }
+        Mock -ModuleName Tiny11.Core Clear-Tiny11StaleHives { }
+        Mock -ModuleName Tiny11.Core Clear-WindowsCorruptMountPoint { }
+        Mock -ModuleName Tiny11.Core Get-Tiny11TakeownYes { 'Y' }
+        Mock -ModuleName Tiny11.Core Mount-Tiny11Source { $script:sim.log.Add('mount-source'); [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $true; IsoPath = 'C:\w.iso' } }
+        Mock -ModuleName Tiny11.Core Dismount-Tiny11Source { $script:sim.log.Add('dismount-source') }
+        Mock -ModuleName Tiny11.Core Resolve-Tiny11Oscdimg { $script:sim.log.Add('oscdimg-resolve'); 'oscdimg.exe' }
+        Mock -ModuleName Tiny11.Core Invoke-Tiny11Oscdimg {
+            $script:sim.isoFiles = @(Get-ChildItem -LiteralPath $SourceDir -Recurse -File -Force | ForEach-Object Name)
+            $script:sim.outDirThere = Test-Path -LiteralPath (Split-Path -Parent $OutputPath)
+        }
+        Mock -ModuleName Tiny11.Core Assert-Tiny11WimIntegrity { $script:sim.log.Add("integrity $(Split-Path -Leaf $ImagePath) $Index") }
+        Mock -ModuleName Tiny11.Core Install-Tiny11CorePostBootCleanup { }
+        Mock -ModuleName Tiny11.Core Invoke-Tiny11ApplyActions { }
+        Mock -ModuleName Tiny11.Core Remove-Tiny11OfflineTaskRegistration { $script:sim.log.Add("unregister $RelPath hives=$($script:sim.hives)") }
+        Mock -ModuleName Tiny11.Core Mount-Tiny11AllHives { $script:sim.hives = $true; if ($script:sim.failHiveLoad) { throw 'reg load refused' } }
+        Mock -ModuleName Tiny11.Core Dismount-Tiny11AllHives { $script:sim.hives = $false }
+        Mock -ModuleName Tiny11.Core Invoke-Tiny11RegExe { [pscustomobject]@{ ExitCode = $(if ($script:sim.absent -and $RegArgs[1] -like $script:sim.absent) { 1 } else { 0 }); Output = @() } }
+        Mock -ModuleName Tiny11.Core Invoke-RegCommand {
+            $line = "$($script:sim.mounted): $($RegArgs -join ' ')"
+            $script:sim.reg.Add($line)
+            if ($script:sim.failReg -and $line -like $script:sim.failReg) { throw "reg.exe failed (exit 1): $line" }
+        }
+        Mock -ModuleName Tiny11.Core Start-CoreProcess {
+            $all = "$FileName $($Arguments -join ' ')"
+            $script:sim.log.Add($all)
+            $value = { param($name) ($Arguments | Where-Object { $_ -like "${name}:*" } | Select-Object -First 1) -replace "^${name}:" }
+            $code = 0; $text = ''
+            $refuse = { param($key) if ($script:sim.fail[$key]) { $script:sim.fail[$key]--; $true } else { $false } }
+            switch -Wildcard ($all) {
+                '*/Mount-Image*' {
+                    $script:sim.mounted = Split-Path -Leaf ((& $value '/ImageFile') -replace '\\', '/')
+                    foreach ($d in 'Catalogs', 'Manifests', "$(if ($script:sim.arch -eq 'x64') { 'amd64' } else { 'arm64' })_microsoft-windows-servicingstack_31bf3856ad364e35_10.0.1", 'amd64_junk_1') {
+                        New-Item -ItemType Directory -Force -Path (Join-Path $script:mount "Windows/WinSxS/$d") | Out-Null
+                    }
+                }
+                '*/Unmount-Image*' {
+                    $verb = if ($Arguments -contains '/Commit') { 'commit' } else { 'discard' }
+                    if ($script:sim.hives) { $code = 23; $text = 'The directory could not be completely unmounted.' }
+                    elseif ((& $refuse "$verb $($script:sim.mounted)") -or (& $refuse $verb)) { $code = 32; $text = 'The file is being used by another process.' }
+                    else {
+                        if ($verb -eq 'commit' -and $script:sim.mounted -eq 'install.wim') { $script:sim.sxsAtCommit = @(Get-ChildItem -LiteralPath (Join-Path $script:mount 'Windows/WinSxS')).Name }
+                        Get-ChildItem -LiteralPath $script:mount -Force | Remove-Item -Recurse -Force
+                        $script:sim.mounted = $null
+                    }
+                }
+                '*/Get-WimInfo*' { if (& $refuse 'wiminfo') { $code = 32 } else { $text = $(if ($script:sim.arch) { "Architecture : $($script:sim.arch)" } else { 'no such line' }) } }
+                '*/Get-Intl*' { $text = 'Default system UI language : en-US' }
+                '*/Get-ProvisionedAppxPackages*' { if (& $refuse 'appx') { $code = 1726; $text = 'The remote procedure call failed.' } else { $text = "DisplayName : x`nPackageName : Microsoft.BingNews_4.5_x64" } }
+                '*/Export-Image*' {
+                    $destination = (& $value '/DestinationImageFile') -replace '\\', '/'
+                    if (Test-Path -LiteralPath $destination) { $script:sim.log.Add('EXPORT INTO AN EXISTING FILE') }
+                    Add-Content -LiteralPath $destination -Value 'exported'
+                }
+            }
+            [pscustomobject]@{ ExitCode = $code; Output = $text }
+        }
+    }
+
+    It 'builds, and leaves no mount and no hive' {
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.markers[-1].phase | Should -Be 'complete'
+        $script:sim.mounted, $script:sim.hives | Should -Be @($null, $false)
+        (Get-MountStates)[-1].mountActive | Should -BeFalse
+        $script:sim.sxsAtCommit | Should -Not -Contain 'amd64_junk_1'
+        $script:sim.sxsAtCommit | Should -Contain 'amd64_microsoft-windows-servicingstack_31bf3856ad364e35_10.0.1'
+    }
+    It 'keeps its marker files out of the ISO' {
+        Invoke-Sim
+        "$($script:source).tiny11" | Should -Exist
+        $script:sim.isoFiles | Should -Contain 'boot.wim'
+        $script:sim.isoFiles | Where-Object { $_ -like '*.tiny11' } | Should -BeNullOrEmpty
+    }
+    It 'refuses a "<Folder>" folder that holds the user''s own files, before it writes to it' -ForEach @(@{ Folder = 'source' }, @{ Folder = 'mount' }) {
+        $mine = Join-Path $script:scratch "$Folder/repos/Program.cs"
+        New-Item -ItemType File -Force -Path $mine -Value 'user data' | Out-Null
+        Invoke-Sim
+        $script:sim.error | Should -Match 'not created by tiny11options'
+        Get-Content -LiteralPath $mine | Should -Be 'user data'
+        @(Get-ChildItem -LiteralPath (Join-Path $script:scratch $Folder) -Force).Name | Should -Be 'repos'
+        $script:sim.log | Should -BeNullOrEmpty
+    }
+    It 'ships nothing of the previous build in the same scratch folder (<Name>)' -ForEach @(@{ Name = 'normal, then fast'; Fast = $true }, @{ Name = 'normal, then normal'; Fast = $false }) {
+        Invoke-Sim
+        Join-Path $script:source 'sources/install.esd' | Should -Exist
+        Invoke-Sim -With @{ FastBuild = $Fast }
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.log | Should -Not -Contain 'EXPORT INTO AN EXISTING FILE'
+        @($script:sim.isoFiles | Where-Object { $_ -like 'install.*' }) | Should -Be $(if ($Fast) { 'install.wim' } else { 'install.esd' })
+    }
+    It 'resolves oscdimg and creates the output folder before the source is copied' {
+        Invoke-Sim
+        $script:sim.log.IndexOf('oscdimg-resolve') | Should -BeLessThan $script:sim.log.IndexOf('mount-source')
+        $script:sim.outDirThere | Should -BeTrue
+    }
+    It 'takes a drive letter as the source' {
+        Mock -ModuleName Tiny11.Core Mount-Tiny11Source { [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $false; IsoPath = $null } }
+        Invoke-Sim -With @{ Source = 'Q' }
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.log | Should -Not -Contain 'dismount-source'
+    }
+    It 'unmounts the source ISO only when asked to (UnmountSource <Unmount>)' -ForEach @(@{ Unmount = $true }, @{ Unmount = $false }) {
+        Mock -ModuleName Tiny11.Core Dismount-DiskImage { $script:sim.log.Add('dismount-source') }
+        Invoke-Sim -With @{ UnmountSource = $Unmount }
+        ($script:sim.log -contains 'dismount-source') | Should -Be $Unmount
+    }
+    It 'unloads the hives and discards the image when a hive load fails half-way' {
+        $script:sim.failHiveLoad = $true
+        Invoke-Sim
+        $script:sim.error | Should -Match 'reg load refused'
+        $script:sim.hives, $script:sim.mounted | Should -Be @($false, $null)
+        (Get-MountStates)[-1].mountActive | Should -BeFalse
+    }
+    It 'retries a commit of <Image> that fails twice' -ForEach @(@{ Image = 'install.wim' }, @{ Image = 'boot.wim' }) {
+        $script:sim.fail["commit $Image"] = 2
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.markers[-1].phase | Should -Be 'complete'
+    }
+    It 'fails when <Image> cannot be committed, and discards it' -ForEach @(@{ Image = 'install.wim' }, @{ Image = 'boot.wim' }) {
+        $script:sim.fail["commit $Image"] = 99
+        Invoke-Sim
+        $script:sim.error | Should -Match "$([regex]::Escape($Image)) could not be saved.*being used by another process"
+        $script:sim.mounted | Should -BeNullOrEmpty
+        (Get-MountStates)[-1].mountActive | Should -BeFalse
+        $script:sim.markers.phase | Should -Not -Contain 'complete'
+    }
+    It 'says that <Image> is still mounted, and where, when DISM never lets go' -ForEach @(@{ Image = 'install.wim' }, @{ Image = 'boot.wim' }) {
+        $script:sim.fail["commit $Image"] = 99; $script:sim.fail['discard'] = 99
+        Invoke-Sim
+        $last = (Get-MountStates)[-1]
+        $last.mountActive | Should -BeTrue
+        $last.mountDir, $last.sourceDir | Should -Be @($script:mount, $script:source)
+    }
+    It 'discards boot.wim, and does not commit it, when its tweaks fail' {
+        $script:sim.failReg = 'boot.wim: add *LabConfig*'
+        Invoke-Sim
+        $script:sim.error | Should -Match 'LabConfig'
+        $script:sim.mounted, $script:sim.hives | Should -Be @($null, $false)
+        @($script:sim.log | Where-Object { $_ -like '*/Unmount-Image*/Commit*' }).Count | Should -Be 1   # install.wim's
+    }
+    It 'stops when a registry write is refused: <Name>' -ForEach @(
+        @{ Name = 'a Defender service'; Pattern = 'install.wim: add *WinDefend*' }
+        @{ Name = 'the Setup command line in boot.wim'; Pattern = 'boot.wim: add *CmdLine*' }
+        @{ Name = 'the delete of a key that is there'; Pattern = 'install.wim: delete *UsoSvc*' }
+    ) {
+        $script:sim.failReg = $Pattern
+        Invoke-Sim
+        $script:sim.error | Should -Match 'reg\.exe failed'
+        $script:sim.markers.phase | Should -Not -Contain 'complete'
+        $script:sim.mounted, $script:sim.hives | Should -Be @($null, $false)
+    }
+    It 'does not try to delete a key the image does not have' {
+        $script:sim.absent = '*UsoSvc*'
+        $script:sim.failReg = 'install.wim: delete *UsoSvc*'
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+    }
+    It 'stops when the app listing fails, instead of removing nothing' {
+        $script:sim.fail['appx'] = 1
+        Invoke-Sim
+        $script:sim.error | Should -Match 'Get-ProvisionedAppxPackages.*1726.*remote procedure call'
+    }
+    It 'removes the listed apps through the logged DISM wrapper' {
+        Invoke-Sim
+        @($script:sim.log | Where-Object { $_ -like '*/Remove-ProvisionedAppxPackage /PackageName:Microsoft.BingNews_4.5_x64' }).Count | Should -Be 1
+    }
+    It 'stops when <Name>, instead of assuming amd64' -ForEach @(
+        @{ Name = 'the image information cannot be read'; Fail = $true; Arch = 'arm64' }
+        @{ Name = 'the image information names no architecture'; Fail = $false; Arch = $null }
+    ) {
+        if ($Fail) { $script:sim.fail['wiminfo'] = 1 }
+        $script:sim.arch = $Arch
+        Invoke-Sim
+        $script:sim.error | Should -Match 'architecture'
+        $script:sim.sxsAtCommit | Should -BeNullOrEmpty
+    }
+    It 'checks both shipped images before it writes the ISO (<Name>)' -ForEach @(@{ Name = 'normal'; Fast = $false; File = 'install.esd' }, @{ Name = 'fast'; Fast = $true; File = 'install.wim' }) {
+        Invoke-Sim -With @{ FastBuild = $Fast }
+        $script:sim.log | Should -Contain 'integrity boot.wim 2'
+        $script:sim.log | Should -Contain "integrity $File 1"
+    }
+    It 'unregisters the scheduled tasks it deletes, while the hives are loaded' {
+        Invoke-Sim
+        $script:sim.log | Should -Contain 'unregister Microsoft\Windows\UpdateOrchestrator hives=True'
+        @($script:sim.log | Where-Object { $_ -like 'unregister *' }).Count | Should -Be @(Get-Tiny11CoreScheduledTaskTargets).Count
+    }
+    It 'names the number of scheduled tasks it really removes' {
+        Invoke-Sim
+        ($script:sim.markers | Where-Object { $_.phase -eq 'scheduled-task-cleanup' }).step | Should -Match "^Removing $(@(Get-Tiny11CoreScheduledTaskTargets).Count) "
+    }
+    It 'puts a warning both in the build log and on the warning stream' {
+        $stream = & (Get-Module Tiny11.Core) { Write-CoreWarning 'something to know' } 3>&1
+        "$stream" | Should -Be 'something to know'
+        Get-Content -LiteralPath $script:logFile -Raw | Should -Match 'WARNING: something to know'
+    }
+    It 'builds in a scratch folder with [ ] in its name' {
+        $script:scratch = Join-Path $script:scratch '[iso] work'
+        $script:source = Join-Path $script:scratch 'source'
+        $script:mount  = Join-Path $script:scratch 'mount'
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.sxsAtCommit | Should -Not -Contain 'amd64_junk_1'
+        $script:sim.isoFiles | Should -Contain 'install.esd'
+    }
+    It 'stops on a WinSxS that cannot be deleted, also when the caller continues on errors' {
+        # A module does not inherit the preference of the script that calls it: typed at a
+        # prompt, the wrapper ran this module with Continue and committed a broken WinSxS.
+        Mock -ModuleName Tiny11.Core Remove-Item { Write-Error 'locked.dll is in use' } -ParameterFilter { "$LiteralPath$Path" -like '*WinSxS' }
+        Mock -ModuleName Tiny11.Core Remove-Item { }
+        Invoke-Sim
+        $script:sim.error | Should -Match 'locked\.dll is in use'
+        @($script:sim.log | Where-Object { $_ -like '*/Commit*' }) | Should -BeNullOrEmpty
+    }
+    It 'discards a mount left by an earlier build in the same scratch folder, then builds' {
+        Invoke-Sim
+        $global:Tiny11TestMounts = @($script:mount)
+        Invoke-Sim
+        $script:sim.error | Should -BeNullOrEmpty
+        $global:Tiny11TestMounts | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'Invoke-Tiny11CoreWinSxsWipe on real folders' {
+    BeforeAll { Import-Module (Resolve-Path (Join-Path $PSScriptRoot '..' 'src' 'Tiny11.Core.psm1')).Path -Force -DisableNameChecking }
+    BeforeEach {
+        $script:image = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        $script:sxs = Join-Path $script:image 'Windows/WinSxS'
+        foreach ($d in 'Catalogs', 'Manifests', 'FileMaps', 'amd64_microsoft-windows-servicingstack_31bf3856ad364e35_10.0.1', 'amd64_junk_1') {
+            New-Item -ItemType Directory -Force -Path (Join-Path $script:sxs $d) | Out-Null
+            Set-Content -LiteralPath (Join-Path $script:sxs "$d/f.dll") -Value $d
+        }
+        Mock -ModuleName Tiny11.Core Invoke-CoreTakeown { @{ ExitCode = 0 } }
+        Mock -ModuleName Tiny11.Core Invoke-CoreIcacls { @{ ExitCode = 0 } }
+    }
+    It 'keeps the folders on the list with their files, and drops the rest' {
+        Invoke-Tiny11CoreWinSxsWipe -ScratchDir $script:image -Architecture 'amd64'
+        @(Get-ChildItem -LiteralPath $script:sxs).Name | Sort-Object | Should -Be @('amd64_microsoft-windows-servicingstack_31bf3856ad364e35_10.0.1', 'Catalogs', 'FileMaps', 'Manifests')
+        Get-Content -LiteralPath (Join-Path $script:sxs 'Catalogs/f.dll') | Should -Be 'Catalogs'
+        Join-Path $script:image 'Windows/WinSxS_edit' | Should -Not -Exist
+    }
+    It 'deletes nothing when the image has no servicing stack of that architecture' {
+        # Catalogs, Manifests and FileMaps are in every image, so "something matched" proves nothing.
+        { Invoke-Tiny11CoreWinSxsWipe -ScratchDir $script:image -Architecture 'arm64' } | Should -Throw -ExpectedMessage '*no arm64 servicing stack*'
+        Join-Path $script:sxs 'amd64_junk_1/f.dll' | Should -Exist
+    }
+    It 'names the keep-list patterns that matched nothing in the build log' {
+        $log = Join-Path $script:image 'core.log'
+        Set-Tiny11CoreLogPath -Path $log
+        Invoke-Tiny11CoreWinSxsWipe -ScratchDir $script:image -Architecture 'amd64'
+        Get-Content -LiteralPath $log -Raw | Should -Match 'amd64_microsoft\.windows\.gdiplus_\S+ matched nothing'
+    }
+}

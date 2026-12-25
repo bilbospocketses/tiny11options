@@ -28,7 +28,11 @@ function Mount-Tiny11Source {
     if ($resolved.Kind -eq 'DriveLetter') {
         return [pscustomobject]@{ DriveLetter = $resolved.DriveLetter; MountedByUs = $false; IsoPath = $null }
     }
-    $img = Mount-DiskImage -ImagePath $resolved.IsoPath -PassThru
+    # An ISO the user mounted before stays the user's: callers that dismount "what we mounted"
+    # must not take its drive away.
+    $img = Get-DiskImage -ImagePath $resolved.IsoPath -ErrorAction SilentlyContinue
+    $mountedByUs = -not ($img -and $img.Attached)
+    if ($mountedByUs) { $img = Mount-DiskImage -ImagePath $resolved.IsoPath -PassThru -ErrorAction Stop }
     # v1.0.8 audit WARNING ps-modules A1: poll for drive-letter assignment
     # with 100ms increments up to ~5s ceiling. Mount-DiskImage -PassThru
     # returns as soon as the kernel reports the image attached, but the
@@ -42,9 +46,11 @@ function Mount-Tiny11Source {
         Start-Sleep -Milliseconds 100
     } while ((Get-Date) -lt $deadline)
     if (-not $vol -or -not $vol.DriveLetter) {
+        # The caller gets no result, so it cannot dismount the ISO itself.
+        if ($mountedByUs) { Dismount-Tiny11Source -IsoPath $resolved.IsoPath -MountedByUs $true }
         throw "Mount succeeded but no drive letter assigned to $($resolved.IsoPath) within 5 seconds"
     }
-    [pscustomobject]@{ DriveLetter = "$($vol.DriveLetter)"; MountedByUs = $true; IsoPath = $resolved.IsoPath }
+    [pscustomobject]@{ DriveLetter = "$($vol.DriveLetter)"; MountedByUs = $mountedByUs; IsoPath = $resolved.IsoPath }
 }
 
 function Dismount-Tiny11Source {
@@ -89,4 +95,18 @@ function Resolve-Tiny11ImageIndex {
     [int]$match[0].ImageIndex
 }
 
-Export-ModuleMember -Function Resolve-Tiny11Source, Mount-Tiny11Source, Dismount-Tiny11Source, Get-Tiny11Editions, Get-Tiny11VolumeForImage, Resolve-Tiny11ImageIndex
+function Assert-Tiny11ImageIndex {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] $Editions,
+        [Parameter(Mandatory)][int]$ImageIndex
+    )
+    # Called while the editions are at hand, before several GB are copied for an index that
+    # the source does not have.
+    $list = @($Editions)
+    if ($ImageIndex -in @($list | ForEach-Object { [int]$_.ImageIndex })) { return }
+    $known = ($list | ForEach-Object { "$($_.ImageName) (index $($_.ImageIndex))" }) -join '; '
+    throw "The source has no edition with index $ImageIndex. Available editions: $known"
+}
+
+Export-ModuleMember -Function Resolve-Tiny11Source, Mount-Tiny11Source, Dismount-Tiny11Source, Get-Tiny11Editions, Get-Tiny11VolumeForImage, Resolve-Tiny11ImageIndex, Assert-Tiny11ImageIndex
