@@ -54,6 +54,7 @@ public sealed class ChildProcessTests : IDisposable
             {
                 try { using var process = Process.GetProcessById(pid); process.WaitForExit(); }
                 catch (ArgumentException) { /* it has already ended */ }
+                // timing: allow -- an absence window: running out of it is the passing path, and only a too early end is a failure.
                 reportedEarly = started.Task.Result.Finished.Wait(TimeSpan.FromMilliseconds(500));
             }
             else lines.Enqueue(line);
