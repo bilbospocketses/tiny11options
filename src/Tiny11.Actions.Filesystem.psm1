@@ -43,6 +43,19 @@ function Remove-LinkItem {
     $Item.Delete()
 }
 
+function Get-FolderItem {
+    param([Parameter(Mandatory)][string]$Path)
+    # Windows PowerShell can stop at about 260 characters, and a mounted image has files beyond
+    # that when the scratch folder is a few levels deep. The \\?\ form of a path has no such
+    # limit; it is the second try only, and what it returns stays in that form.
+    try { @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop) }
+    catch {
+        $first = $_
+        if ($Path -notmatch '^[A-Za-z]:\\') { throw }
+        try { @(Get-ChildItem -LiteralPath "\\?\$Path" -Force -ErrorAction Stop) } catch { throw $first }
+    }
+}
+
 function Remove-Tiny11FolderLink {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
@@ -54,7 +67,11 @@ function Remove-Tiny11FolderLink {
     # returns, it has seen every folder and there is no link left; otherwise it throws. A
     # folder that cannot be listed might hide a link, so it is taken over, that one folder
     # only, and listed again.
-    $own = { param($Folder) Invoke-Takeown -Path $Folder -Recurse $false; Invoke-Icacls -Path $Folder -Recurse $false }
+    $own = {
+        param($Folder)
+        $plain = $Folder -replace '^\\\\\?\\', ''     # takeown does not document the \\?\ form
+        Invoke-Takeown -Path $plain -Recurse $false; Invoke-Icacls -Path $plain -Recurse $false
+    }
 
     $root = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
     if (Test-LinkItem -Item $root) { Remove-LinkItem -Item $root; return }
@@ -64,10 +81,10 @@ function Remove-Tiny11FolderLink {
     $folders.Push($root.FullName)
     while ($folders.Count) {
         $folder = $folders.Pop()
-        try { $items = @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop) }
+        try { $items = @(Get-FolderItem -Path $folder) }
         catch {
             & $own $folder
-            try { $items = @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop) }
+            try { $items = @(Get-FolderItem -Path $folder) }
             catch { throw "The folder '$folder' cannot be listed, and it could hold a link to a folder of this PC: $($_.Exception.Message)" }
         }
         foreach ($item in $items) {

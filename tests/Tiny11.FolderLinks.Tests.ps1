@@ -62,6 +62,21 @@ Describe 'Folder links: nothing recursive runs before the walk is complete' {
             { Remove-Tiny11FolderLink -Path $script:root } | Should -Throw -ExpectedMessage "*'$($script:locked)' cannot be listed*denied*"
             $script:calls | Where-Object { Test-Recursive $_ } | Should -BeNullOrEmpty
         }
+        It 'lists a folder whose path is too long for Windows PowerShell in the long form, before it takes anything over' {
+            $long = 'C:\s\mount\' + ('d' * 250)
+            Mock -ModuleName Tiny11.Actions.Filesystem Get-ChildItem {
+                $script:calls.Add("list $LiteralPath")
+                if ($LiteralPath -eq $long) { throw 'Could not find a part of the path' }
+                [pscustomobject]@{ FullName = "$LiteralPath\x" }
+            }
+            $items = & (Get-Module Tiny11.Actions.Filesystem) { param($Path) Get-FolderItem -Path $Path } $long
+            $items.FullName | Should -Be "\\?\$long\x"
+            $script:calls | Should -Be @("list $long", "list \\?\$long")
+        }
+        It 'reports the first error when the long form does not help either' {
+            Mock -ModuleName Tiny11.Actions.Filesystem Get-ChildItem { if ($LiteralPath -like '\\[?]\*') { throw 'second' }; throw 'first: access denied' }
+            { & (Get-Module Tiny11.Actions.Filesystem) { Get-FolderItem -Path 'C:\s' } } | Should -Throw -ExpectedMessage 'first: access denied'
+        }
         It 'removes a symbolic link to a file and leaves the file' {
             $fileLink = Join-Path $script:root 'plain/file-link'
             New-Item -ItemType SymbolicLink -Path $fileLink -Target (Join-Path $script:outside 'keep.txt') | Out-Null
