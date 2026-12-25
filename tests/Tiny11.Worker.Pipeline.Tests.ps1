@@ -486,7 +486,7 @@ Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
         $token = [pscustomobject]@{}
         Add-Member -InputObject $token -MemberType ScriptProperty -Name IsCancellationRequested -Value { $script:sim.apps.Count -lt 3 }
         Invoke-AppBuild -Token $token
-        $script:sim.error | Should -Match 'cancelled by user'
+        $script:sim.error | Should -Match 'cancelled by user'  # spelling: allow
         $script:sim.log | Should -Not -Contain 'load'
         $script:sim.saved | Should -BeFalse
     }
