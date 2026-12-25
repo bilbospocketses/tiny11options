@@ -1232,7 +1232,7 @@ function Invoke-Tiny11CoreWinSxsWipe {
         [Parameter(Mandatory)][ValidateSet('amd64', 'arm64')][string]$Architecture
     )
     # By a short path: WinSxS is the deepest folder that a build walks.
-    Use-Tiny11ShortPath -Path (Join-Path $ScratchDir 'Windows') -Script { param($Windows) Invoke-WinSxsWipeStep -WindowsDir $Windows -Architecture $Architecture }
+    Use-Tiny11ShortPath -Path (Join-Path $ScratchDir 'Windows\WinSxS') -Script { param($WinSxs) Invoke-WinSxsWipeStep -WindowsDir (Split-Path -Parent $WinSxs) -Architecture $Architecture }
 }
 
 function Get-CoreFolderTotal {

@@ -5,65 +5,69 @@ Import-Tiny11Module -Name 'Tiny11.Core'
 # In build 26300, files in WinSxS have paths of up to 216 characters, and the default scratch folder adds
 # up to 87. Windows PowerShell 5.1, takeown and icacls stop at 260.
 Describe 'Use-Tiny11ShortPath' {
-    BeforeAll {
-        $script:folder = Join-Path $TestDrive 'a folder/image'
-        New-Item -ItemType Directory -Force -Path (Join-Path $script:folder 'Windows') | Out-Null
-        $script:realTest = Get-Command Test-Path -CommandType Cmdlet
-    }
     BeforeEach {
-        # subst.exe for the test: which letter stands for which folder.
-        $script:subst = @{}; $script:calls = [System.Collections.Generic.List[string]]::new(); $script:refuse = 0
-        Mock -ModuleName Tiny11.Hives Invoke-Tiny11HostTool {
-            $script:calls.Add("$Name $($Arguments -join ' ')".Trim())
-            if (-not $Arguments) { return [pscustomobject]@{ ExitCode = 0; Output = @($script:subst.Keys | ForEach-Object { "$_\: => $($script:subst[$_])" }) } }
-            if ($Arguments[1] -eq '/D') { $script:subst.Remove($Arguments[0]) }
-            elseif ($script:refuse-- -gt 0) { return [pscustomobject]@{ ExitCode = 1; Output = @('refused') } }
-            else { $script:subst[$Arguments[0]] = $Arguments[1] }
-            [pscustomobject]@{ ExitCode = 0; Output = @() }
-        }
-        Mock -ModuleName Tiny11.Hives Test-Path { if ($LiteralPath -match '^[A-Z]:\\$') { $script:subst.ContainsKey($LiteralPath.TrimEnd('\')) } else { & $script:realTest @PesterBoundParameters } }
+        $script:savedData = $env:ProgramData
+        $env:ProgramData = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        $script:folder = Join-Path $env:ProgramData 'elsewhere/an [iso] image'
+        $script:windows = Join-Path $script:folder 'Windows'
+        New-Item -ItemType Directory -Force -Path $script:windows | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:windows 'keep.txt') -Value 'image data'
+        # Linux has no junctions; a symbolic link is the same thing for these tests.
+        if (-not $IsWindows) { Mock -ModuleName Tiny11.Hives New-FolderLink { New-Item -ItemType SymbolicLink -Path $Path -Target $Target -ErrorAction Stop | Out-Null } }
+        function Get-Link { @(Get-ChildItem -LiteralPath $env:ProgramData -Force | Where-Object { $_.Name -like 't11-*' }).Name }
     }
-    It 'gives the step a path of a drive letter and the name, and frees the letter afterwards' {
-        $given = Use-Tiny11ShortPath -Path (Join-Path $script:folder 'Windows') -Script { param($Short) $Short; $script:during = $script:subst.Clone() }
-        $given | Should -Match '^[G-Z]:\\Windows$'
-        $script:during[$given.Substring(0, 2)] | Should -Be $script:folder
-        $script:subst.Count | Should -Be 0
+    AfterEach { $env:ProgramData = $script:savedData }
+    It 'gives the step a short path to the same folder, and removes only the link afterwards' {
+        $given = Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $Short; $script:read = Get-Content -LiteralPath (Join-Path $Short 'keep.txt') }
+        $given | Should -Match '[\\/]t11-[0-9a-f]{4}[\\/]Windows$'
+        (Split-Path -Parent (Split-Path -Parent $given)) | Should -Be $env:ProgramData
+        $script:read | Should -Be 'image data'
+        Get-Link | Should -BeNullOrEmpty
+        Get-Content -LiteralPath (Join-Path $script:windows 'keep.txt') | Should -Be 'image data'
     }
-    It 'frees the letter when the step fails, and names the real folder in the error' {
-        { Use-Tiny11ShortPath -Path (Join-Path $script:folder 'Windows') -Script { param($Short) throw "The link '$Short\x' cannot be removed" } } |
-            Should -Throw -ExpectedMessage "The link '$($script:folder)\Windows\x' cannot be removed"
-        $script:subst.Count | Should -Be 0
+    It 'removes the link when the step fails, and names the real folder in the error' {
+        { Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) throw "'$Short' is in use" } } | Should -Throw -ExpectedMessage "'$($script:windows -replace '\[', '`[' -replace '\]', '`]')' is in use"
+        Get-Link | Should -BeNullOrEmpty
     }
-    It 'tries another letter when one is refused' {
-        $script:refuse = 1
-        Use-Tiny11ShortPath -Path (Join-Path $script:folder 'Windows') -Script { param($Short) $Short } | Should -Match '^[G-Z]:\\Windows$'
-        @($script:calls | Where-Object { $_ -notlike '*/D' }).Count | Should -Be 2
+    It 'lets the step delete the folder it was given, and nothing beside it' {
+        New-Item -ItemType Directory -Path (Join-Path $script:folder 'beside') | Out-Null
+        Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) Remove-Item -LiteralPath $Short -Recurse -Force }
+        @(Get-ChildItem -LiteralPath $script:folder).Name | Should -Be 'beside'
+        Get-Link | Should -BeNullOrEmpty
     }
-    It 'works on the real path when no letter can be had, and says so' {
-        $script:refuse = 99
-        $path = Join-Path $script:folder 'Windows'
-        Use-Tiny11ShortPath -Path $path -Script { param($Short) $Short } -WarningVariable w -WarningAction SilentlyContinue | Should -Be $path
-        "$w" | Should -Match 'no free drive letter.*260'
+    It 'works on the real path when no link can be made, and says so' {
+        Mock -ModuleName Tiny11.Hives New-FolderLink { throw 'refused' }
+        Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $Short } -WarningVariable w -WarningAction SilentlyContinue | Should -Be $script:windows
+        "$w" | Should -Match 'No short link.*260'
+    }
+    It 'does not use a link that leads somewhere else' {
+        $other = New-Item -ItemType Directory -Path (Join-Path $env:ProgramData 'other')
+        Mock -ModuleName Tiny11.Hives New-FolderLink { New-Item -ItemType $(if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }) -Path $Path -Target $other.FullName | Out-Null }
+        Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $Short } -WarningAction SilentlyContinue | Should -Be $script:windows
+        Get-Link | Should -BeNullOrEmpty
+        $other.FullName | Should -Exist
     }
     It 'gives the real path back for a message, during the step only' {
-        $path = Join-Path $script:folder 'Windows'
-        $said = Use-Tiny11ShortPath -Path $path -Script { param($Short) Get-Tiny11RealPath -Text "takeown on '$Short\WinSxS' failed" }
-        $said | Should -Be "takeown on '$($script:folder)\Windows\WinSxS' failed"
-        Get-Tiny11RealPath -Text 'Z:\Windows' | Should -Be 'Z:\Windows'
+        $said = Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $script:short = $Short; Get-Tiny11RealPath -Text "takeown on '$Short' failed" }
+        $said | Should -Be "takeown on '$($script:windows)' failed"
+        Get-Tiny11RealPath -Text $script:short | Should -Be $script:short
     }
-    It 'removes the letters a killed build left for folders inside a work folder, and no others' {
-        $script:subst = @{ 'Z:' = 'C:\s\mount\Windows'; 'Y:' = 'C:\s\mount'; 'X:' = 'C:\s\mount2'; 'W:' = 'C:\s' }
-        Remove-Tiny11ShortPath -Under 'C:\s\mount'
-        @($script:subst.Keys | Sort-Object) | Should -Be @('W:', 'X:')
+    It 'removes the links a killed build left, and no folder' {
+        New-Item -ItemType $(if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }) -Path (Join-Path $env:ProgramData 't11-0a1b') -Target $env:ProgramData | Out-Null
+        $mine = New-Item -ItemType Directory -Path (Join-Path $env:ProgramData 't11-ffff')
+        Set-Content -LiteralPath (Join-Path $mine 'a.txt') -Value 'x'
+        Remove-Tiny11ShortLink
+        Get-Link | Should -Be 't11-ffff'
+        Join-Path $mine 'a.txt' | Should -Exist
+        Test-Path -LiteralPath $script:windows | Should -BeTrue
     }
 }
+
 
 Describe 'Every step that walks or deletes a deep folder of the image uses the short path' {
     BeforeEach {
         $script:base = Join-Path $TestDrive ([guid]::NewGuid().ToString())
         $script:seen = [System.Collections.Generic.List[string]]::new()
-        # The same folder under another name, as a drive letter is.
-        $script:alias = Join-Path $script:base 'Z'
         foreach ($m in 'Tiny11.Actions.Filesystem', 'Tiny11.Core', 'Tiny11.Wim') {
             Mock -ModuleName $m Use-Tiny11ShortPath { $script:seen.Add("short $Path"); & $Script $Path; $script:seen.Add('end') }
             Mock -ModuleName $m Remove-Tiny11FolderLink { $script:seen.Add('links') }
@@ -89,7 +93,7 @@ Describe 'Every step that walks or deletes a deep folder of the image uses the s
     }
     It 'Invoke-Tiny11CoreWinSxsWipe, with the new folder too' {
         Invoke-Tiny11CoreWinSxsWipe -ScratchDir (Join-Path $script:base 'mount') -Architecture 'amd64'
-        $script:seen | Should -Be @("short $(Join-Path $script:base 'mount/Windows')", 'links', 'takeown.exe', 'icacls.exe', 'robocopy.exe', 'end')
+        $script:seen | Should -Be @("short $($script:item)", 'links', 'takeown.exe', 'icacls.exe', 'robocopy.exe', 'end')
         @(Get-ChildItem -LiteralPath (Join-Path $script:base 'mount/Windows')).Name | Should -Be 'WinSxS'
     }
     It 'Remove-Tiny11WorkDir' {
@@ -102,13 +106,13 @@ Describe 'Every step that walks or deletes a deep folder of the image uses the s
 }
 
 # The real programs. This Describe needs Windows: on Linux it fails at its first line.
-Describe 'Deep folders under Windows PowerShell 5.1, with the real subst, takeown and icacls' {
+Describe 'Deep folders under Windows PowerShell 5.1, with the real links, robocopy, takeown and icacls' {
     BeforeAll {
         $script:powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $script:powershell | Should -Exist
         $script:src = (Resolve-Path (Join-Path $PSScriptRoot '..' 'src')).Path
         # The mount path of a user name of 20 characters, in the default scratch folder: 87.
-        $script:mount = Join-Path (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "t11-$(Get-Random)")).FullName 'mount'
+        $script:mount = Join-Path (New-Item -ItemType Directory -Path (Join-Path $env:TEMP "t11 [$(Get-Random)]")).FullName 'mount'
         $script:mount = $script:mount.PadRight(87, 'm')
         $script:out = Join-Path $TestDrive 'host'
         New-Item -ItemType Directory -Path $script:out | Out-Null
@@ -124,6 +128,17 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real subst, takeow
             [System.IO.File]::SetAttributes("\\?\$file", 'ReadOnly')
             $file
         }
+        function Lock-Folder {
+            param([string]$Path)
+            # As in a real image: another account owns everything, and Administrators may only read.
+            $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+            $said = @(& $icacls $Path '/setowner' '*S-1-5-18' '/T' '/L' '/C' 2>&1)
+            $LASTEXITCODE | Should -Be 0 -Because "$said"
+            $said = @(& $icacls $Path '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)RX' 2>&1)
+            $LASTEXITCODE | Should -Be 0 -Because "$said"
+            # The control: without taking it over, it does not go.
+            { Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop } | Should -Throw
+        }
         function Invoke-Ps51 {
             param([string]$Body)
             $file = Join-Path $TestDrive "$([guid]::NewGuid()).ps1"
@@ -135,8 +150,10 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real subst, takeow
         if (-not $script:mount) { return }     # BeforeAll did not get that far
         $root = Split-Path -Parent $script:mount
         if ([System.IO.Directory]::Exists("\\?\$root")) {
-            Get-ChildItem -LiteralPath "\\?\$root" -Recurse -File -Force | ForEach-Object { $_.IsReadOnly = $false }
-            [System.IO.Directory]::Delete("\\?\$root", $true)
+            try {
+                Get-ChildItem -LiteralPath "\\?\$root" -Recurse -File -Force | ForEach-Object { $_.IsReadOnly = $false }
+                [System.IO.Directory]::Delete("\\?\$root", $true)
+            } catch { Write-Host "A failed test left '$root': $($_.Exception.Message)" }
         }
         # For the log: with long paths switched on, a plain path would have passed as well.
         Write-Host "LongPathsEnabled on this PC: $((Get-ItemProperty -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem').LongPathsEnabled)"
@@ -144,26 +161,32 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real subst, takeow
     It 'removes a folder of the image with a file at 303 characters, and leaves the target of a link in it' {
         (New-DeepFolder -Below 'Program Files (x86)\Microsoft\Edge').Length | Should -Be 303
         New-Item -ItemType Junction -Path (Join-Path $script:mount 'Program Files (x86)\Microsoft\Edge\link') -Target $script:out | Out-Null
+        Lock-Folder (Join-Path $script:mount 'Program Files (x86)\Microsoft\Edge')
+        $owner = (Get-Acl -LiteralPath $script:out).Owner
         $said = Invoke-Ps51 "Invoke-FilesystemAction -Action @{ type='filesystem'; op='takeown-and-remove'; path='Program Files (x86)\Microsoft\Edge'; recurse=`$true } -ScratchDir '$($script:mount)'; 'end'"
         $said | Should -Be 'end'
         [System.IO.Directory]::Exists("\\?\$($script:mount)\Program Files (x86)\Microsoft\Edge") | Should -BeFalse
         Get-Content -LiteralPath (Join-Path $script:out 'keep.txt') | Should -Be 'host data'
+        (Get-Acl -LiteralPath $script:out).Owner | Should -Be $owner
     }
     It 'wipes a WinSxS with a file at 303 characters, and keeps the deep files of the folders it keeps' {
         $gone = New-DeepFolder -Below 'Windows\WinSxS\amd64_junk_1'
         $kept = New-DeepFolder -Below 'Windows\WinSxS\amd64_microsoft-windows-servicingstack_31bf3856ad364e35_1'
+        Lock-Folder (Join-Path $script:mount 'Windows\WinSxS')
         $said = Invoke-Ps51 "Invoke-Tiny11CoreWinSxsWipe -ScratchDir '$($script:mount)' -Architecture 'amd64'; 'end'"
         $said | Should -Be 'end'
         [System.IO.File]::Exists("\\?\$gone") | Should -BeFalse
         [System.IO.File]::Exists("\\?\$kept") | Should -BeTrue
     }
-    It 'deletes a work folder with a file at 303 characters, and leaves no drive letter behind' {
+    It 'deletes a work folder with a file at 303 characters, and leaves no link behind' {
         $null = New-DeepFolder -Below 'left'
+        Lock-Folder (Join-Path $script:mount 'left')
         Set-Content -LiteralPath "$($script:mount).tiny11" -Value 'ours'
-        $before = @(& (Join-Path $env:SystemRoot 'System32\subst.exe'))
+        $links = { @(Get-ChildItem -LiteralPath $env:ProgramData -Force | Where-Object { $_.Name -match '^t11-' }).Name }
+        $before = & $links
         $said = Invoke-Ps51 "Remove-Tiny11WorkDir -Path '$($script:mount)'; 'end'"
         $said | Should -Be 'end'
         [System.IO.Directory]::Exists("\\?\$($script:mount)") | Should -BeFalse
-        @(& (Join-Path $env:SystemRoot 'System32\subst.exe')) | Should -Be $before
+        & $links | Should -Be $before
     }
 }

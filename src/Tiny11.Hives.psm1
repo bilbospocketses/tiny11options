@@ -59,41 +59,62 @@ function Invoke-Tiny11HostTool {
 # Windows PowerShell 5.1, takeown and icacls refuse paths of 260 characters and more, unless the
 # PC has long paths switched on. A Windows image alone has paths of over 250, and WinSxS under
 # the default scratch folder reaches about 300. So a step that walks or deletes a deep folder
-# of the image calls it by a drive letter (subst) while it runs.
-$script:ShortDrives = @{}     # 'Z:\' -> the folder it stands for, with a backslash at the end
+# of the image reaches it through a short folder link (a junction) while it runs. Not through a
+# drive letter from subst: takeown refuses one with "there is no support for ACLs".
+$script:ShortLinks = @{}     # the link -> the folder it leads to
+
+function New-FolderLink {
+    param([string]$Path, [string]$Target)
+    New-Item -ItemType Junction -Path $Path -Target $Target -ErrorAction Stop | Out-Null
+}
+
+function New-ShortLink {
+    param([Parameter(Mandatory)][string]$Target, [Parameter(Mandatory)][string]$Leaf)
+    # Returns a link of about 23 characters to $Target in which $Leaf can be seen, or nothing.
+    if (-not $env:ProgramData) { return }
+    foreach ($try in 1..3) {
+        $link = Join-Path $env:ProgramData ('t11-{0:x4}' -f (Get-Random -Maximum 65536))
+        if (Test-Path -LiteralPath $link) { continue }
+        # Some versions of New-Item read [ ] in a target as a wildcard. What counts is whether
+        # the link leads to the right folder.
+        foreach ($text in @($Target, [WildcardPattern]::Escape($Target)) | Select-Object -Unique) {
+            try { New-FolderLink -Path $link -Target $text } catch { Write-Verbose "No link to '$text': $($_.Exception.Message)" }
+            if (Test-Path -LiteralPath (Join-Path $link $Leaf)) { return $link }
+            Remove-ShortLink -Path $link
+        }
+    }
+}
+
+function Remove-ShortLink {
+    param([Parameter(Mandatory)][string]$Path)
+    # Removes the link itself and never what it leads to. A real folder is left alone.
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($item -and ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { $item.Delete() }
+}
 
 function Use-Tiny11ShortPath {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][scriptblock]$Script)
-    # Runs $Script with one argument: a short path of the file or folder $Path, "Z:\<its name>".
-    # It gets $Path itself when there is no drive letter to be had; short scratch paths work then.
+    # Runs $Script with one argument: a short path of the file or folder $Path, which is a link
+    # to the folder it is in and its own name. When no link can be made, it gets $Path itself.
     $parent = Split-Path -Parent $Path
-    $drive = $null
-    if ($parent -and (Test-Path -LiteralPath $parent -PathType Container)) {
-        $taken = @([System.IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1) }) + @((Get-PSDrive -PSProvider FileSystem).Name)
-        $free = @([char[]](90..71) | Where-Object { "$_" -notin $taken } | Select-Object -First 3)     # Z down to G
-        foreach ($letter in $free) {
-            try { $made = Invoke-Tiny11HostTool -Name 'subst.exe' -Arguments @("${letter}:", $parent) } catch { break }
-            if ($made.ExitCode -ne 0) { continue }
-            if (Test-Path -LiteralPath "${letter}:\") { $drive = "${letter}:\"; break }
-            $null = Invoke-Tiny11HostTool -Name 'subst.exe' -Arguments @("${letter}:", '/D')
-        }
+    $leaf = Split-Path -Leaf $Path
+    $link = $null
+    if ($parent -and (Test-Path -LiteralPath $Path)) {
+        $link = New-ShortLink -Target $parent -Leaf $leaf
+        if (-not $link) { Write-Warning "No short link to '$parent' could be made. If a path in '$Path' has 260 characters or more, this step can fail; a scratch folder with a shorter path, C:\build for example, avoids that." }
     }
-    if (-not $drive) {
-        if ($parent) { Write-Warning "There is no free drive letter to shorten the paths in '$Path' with. If one of them has 260 characters or more, this step can fail; a scratch folder with a shorter path, C:\build for example, avoids that." }
-        return (& $Script $Path)
-    }
+    if (-not $link) { return (& $Script $Path) }
 
-    $script:ShortDrives[$drive] = $parent.TrimEnd('\') + '\'
-    try { & $Script ($drive + (Split-Path -Leaf $Path)) }
+    $script:ShortLinks[$link] = $parent.TrimEnd('\')
+    try { & $Script (Join-Path $link $leaf) }
     catch {
-        if (-not $_.Exception.Message.Contains($drive)) { throw }
+        if (-not $_.Exception.Message.Contains($link)) { throw }
         throw (Get-Tiny11RealPath -Text $_.Exception.Message)
     }
     finally {
-        $script:ShortDrives.Remove($drive)
-        $removed = Invoke-Tiny11HostTool -Name 'subst.exe' -Arguments @($drive.TrimEnd('\'), '/D')
-        if ($removed.ExitCode -ne 0) { Write-Warning "The drive letter $drive stands for '$parent' until you sign out: $($removed.Output | Select-Object -Last 1)" }
+        $script:ShortLinks.Remove($link)
+        try { Remove-ShortLink -Path $link } catch { Write-Warning "The folder link '$link' could not be removed: $($_.Exception.Message)" }
     }
 }
 
@@ -101,25 +122,21 @@ function Get-Tiny11RealPath {
     [CmdletBinding()]
     param([Parameter(Mandatory)][AllowEmptyString()][string]$Text)
     # Puts the real folder back where a short path of Use-Tiny11ShortPath stands in a message.
-    foreach ($drive in @($script:ShortDrives.Keys)) { $Text = $Text.Replace($drive, $script:ShortDrives[$drive]) }
+    foreach ($link in @($script:ShortLinks.Keys)) { $Text = $Text.Replace($link, $script:ShortLinks[$link]) }
     $Text
 }
 
-function Remove-Tiny11ShortPath {
-    [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Under)
-    # Removes the drive letters that a killed build left for folders inside the work folder
-    # $Under. Without this they stay until the user signs out, which does no harm.
-    try { $list = Invoke-Tiny11HostTool -Name 'subst.exe' } catch { return }
-    $folder = $Under.TrimEnd('\')
-    foreach ($line in $list.Output) {
-        if ($line -notmatch '^([A-Z]:)\\: => (.+)$') { continue }
-        $drive, $target = $Matches[1], $Matches[2].TrimEnd('\')
-        if ($target -eq $folder -or $target.StartsWith("$folder\", [StringComparison]::OrdinalIgnoreCase)) {
-            $null = Invoke-Tiny11HostTool -Name 'subst.exe' -Arguments @($drive, '/D')
-        }
+function Remove-Tiny11ShortLink {
+    [CmdletBinding()] param()
+    # Removes the links that a killed build left. Only while the build lock is held: then no
+    # other build runs, so every link of this kind is left over.
+    if (-not $env:ProgramData) { return }
+    foreach ($item in Get-ChildItem -LiteralPath $env:ProgramData -Filter 't11-*' -Force -ErrorAction SilentlyContinue) {
+        if ($item.Name -notmatch '^t11-[0-9a-f]{4}$') { continue }
+        try { Remove-ShortLink -Path $item.FullName } catch { Write-Warning "The folder link '$($item.FullName)' could not be removed: $($_.Exception.Message)" }
     }
 }
+
 
 $script:Tiny11TakeownYes = $null
 
@@ -296,4 +313,4 @@ function Clear-Tiny11StaleHives {
     }
 }
 
-Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Use-Tiny11ShortPath, Get-Tiny11RealPath, Remove-Tiny11ShortPath, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, ConvertTo-Tiny11MarkerJson, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives
+Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Use-Tiny11ShortPath, Get-Tiny11RealPath, Remove-Tiny11ShortLink, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, ConvertTo-Tiny11MarkerJson, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives

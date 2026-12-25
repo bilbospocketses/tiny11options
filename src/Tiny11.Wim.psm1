@@ -77,8 +77,8 @@ function Initialize-Tiny11WorkDir {
     # reach the new ISO; an image still mounted in one of them is discarded first, while the
     # image file in the other folder is still there.
     Assert-Tiny11WorkDir -Path $Path
+    Remove-Tiny11ShortLink
     foreach ($p in $Path) {
-        if (Test-Path -LiteralPath (Get-Tiny11WorkDirMarker -Path $p)) { Remove-Tiny11ShortPath -Under $p }
         if (-not (Test-Path -LiteralPath (Get-Tiny11WorkDirMarker -Path $p)) -or -not (Test-Tiny11ImageMounted -Path $p)) { continue }
         $result = Dismount-Tiny11WimMount -MountPath $p -Save $false
         if (-not $result.Released) { throw "An image from an earlier build is still mounted at '$p' and could not be discarded: $($result.Message) Restart the PC and try again, or choose another scratch folder." }
