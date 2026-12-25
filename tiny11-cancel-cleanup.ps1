@@ -95,7 +95,7 @@ try {
     # The hives below have the same names in every build, so a build that is running would lose
     # its own. The wait is for the build that was just canceled: its process may still be ending.
     $lock = Enter-Tiny11BuildLock -WaitSeconds 15
-    foreach ($target in @($MountDir, $SourceDir)) { Remove-Tiny11ShortPath -Under $target }     # a killed build can leave a drive letter
+    Remove-Tiny11ShortLink     # a killed build can leave one
 
     # Step 1 -- Unload any pipeline-loaded registry hives. The build pipeline
     # `reg load`-s these into HKLM\z* via Mount-Tiny11AllHives (src/Tiny11.Hives.psm1).

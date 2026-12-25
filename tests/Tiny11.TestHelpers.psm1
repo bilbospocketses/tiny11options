@@ -20,4 +20,11 @@ function ConvertTo-PlainPath {
     # For a stand-in that decides by path: the code under test also uses the \\?\ form of the same path.
     "$Path" -replace '^\\\\\?\\', ''
 }
-Export-ModuleMember -Function ConvertTo-PlainPath, Import-Tiny11Module, New-TempScratchDir, Remove-TempScratchDir
+function Invoke-RobocopyStandIn {
+    param([Parameter(Mandatory)][string[]]$Arguments)
+    # What `robocopy <from> <to> /E` does, for tests on a PC without it.
+    New-Item -ItemType Directory -Force -Path $Arguments[1] | Out-Null
+    Get-ChildItem -LiteralPath $Arguments[0] -Force | Copy-Item -Destination $Arguments[1] -Recurse -Force
+    [pscustomobject]@{ ExitCode = 1; Output = '' }     # 1: files were copied
+}
+Export-ModuleMember -Function Invoke-RobocopyStandIn, ConvertTo-PlainPath, Import-Tiny11Module, New-TempScratchDir, Remove-TempScratchDir

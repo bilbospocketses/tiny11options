@@ -182,6 +182,7 @@ Describe 'Folder links: nothing recursive runs before the walk is complete' {
             $script:link = Join-Path $sxs 'locked/deep/link'
             $script:unlistable = @(Join-Path $sxs 'locked')
             Mock -ModuleName Tiny11.Core Start-CoreProcess {
+                if ($FileName -eq 'robocopy.exe') { return (Invoke-RobocopyStandIn -Arguments $Arguments) }
                 $script:calls.Add("$FileName $($Arguments -join ' ')")
                 if ($Arguments -match '^/[RT]$' -and (Test-Path -LiteralPath $script:link)) { $script:calls.Add('RECURSED WITH A LINK IN THE TREE') }
                 [pscustomobject]@{ ExitCode = 0; Output = '' }

@@ -454,7 +454,7 @@ Describe 'Invoke-Tiny11CoreWinSxsWipe' {
                 @([pscustomobject]@{ Name = "$Filter-fake"; FullName = "$LiteralPath/$Filter-fake" })
             }
             Mock New-Item { }
-            Mock Copy-Item { $script:callOrder += "copy:$LiteralPath->$Destination" }
+            Mock Copy-WinSxsFolder { $script:callOrder += "copy:$From->$To" }
             Mock Remove-Item { $script:callOrder += "remove:$LiteralPath" }
             Mock Rename-Item { $script:callOrder += "rename:$LiteralPath->$NewName" }
 
@@ -499,7 +499,7 @@ Describe 'Invoke-Tiny11CoreWinSxsWipe' {
                 $script:filterCalls += $Filter
                 @([pscustomobject]@{ Name = "$Filter-fake"; FullName = "$LiteralPath/$Filter-fake" })
             }
-            Mock Copy-Item { }
+            Mock Copy-WinSxsFolder { }
             Mock Remove-Item { }
             Mock Rename-Item { }
 
