@@ -109,4 +109,20 @@ public class RequestErrorUiTests : UiTest
         await Expect(ui.SourceError).ToHaveTextAsync("no powershell");
         await Expect(ui.IsoStatus).ToHaveTextAsync("No ISO or DVD loaded");
     });
+
+    [Fact]
+    public Task ACancelWithAnUnknownEnd_StartsNoCleanup_AndSaysWhy() => RunAsync(async ui =>
+    {
+        const string why = "Windows cannot say whether everything the build started has ended (The handle is invalid.).";
+        await ui.StartBuildAsync();
+        await ui.Button("Cancel build & clean up").ClickAsync();
+        await FailAsync(ui, "cancel-build", why);
+        await ui.SendAsync("build-error", new { message = why, leftover = UiPage.Leftover });
+        await FailAsync(ui, "cancel-build", why);
+
+        await Expect(ui.Heading("Build failed")).ToBeVisibleAsync();
+        await Expect(ui.Page.GetByText(why)).ToBeVisibleAsync();
+        await Expect(ui.Button("⚠ Run cleanup automatically")).ToBeEnabledAsync();
+        Assert.Empty(await ui.SentAsync("start-cleanup"));
+    });
 }

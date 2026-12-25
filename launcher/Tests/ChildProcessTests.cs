@@ -111,32 +111,104 @@ public sealed class ChildProcessTests : IDisposable
         Assert.True(await child.StopAsync(TimeSpan.Zero));
     }
 
-    // Ends the child itself. The test says when the last of what it started is gone.
-    private sealed class SlowJob : IJob
+    private static async Task<bool> StaysOpenAsync(Task finished)
     {
-        private Process? _process;
-        public bool IsEmpty { get; set; }
-        public bool Closed { get; private set; }
-        public void Add(Process process) => _process = process;
-        public void Terminate() { _process?.Kill(); _process = null; }
-        public void Dispose() => Closed = true;
+        // timing: allow -- an absence window: running out of it is the passing path, and only a too early end is a failure.
+        await Task.WhenAny(finished, Task.Delay(500));
+        return !finished.IsCompleted;
     }
+
+    private ChildProcess Sleeper(IJob job) => new(Script("Start-Sleep 600"), _ => { }, _ => { }, job);
 
     [Fact]
     public async Task Stop_IsNotDone_WhileSomethingOfAnEndedChildStillRuns()
     {
         var job = new SlowJob();
-        var child = new ChildProcess(Script("Start-Sleep 600"), _ => { }, _ => { }, job);
+        var child = Sleeper(job);
         Assert.False(await child.StopAsync(TimeSpan.Zero));
+        await job.ChildEnded;
 
-        await child.Finished;
+        Assert.True(await StaysOpenAsync(child.Finished), "finished, while something still runs");
         Assert.False(job.Closed, "a closed job cannot tell any more what is left in it");
         Assert.False(await child.StopAsync(TimeSpan.Zero));
+        Assert.Equal(2, job.Terminations);
 
         job.IsEmpty = true;
         Assert.True(await child.StopAsync(TimeSpan.Zero));
+        await child.Finished;
         Assert.True(job.Closed);
         Assert.True(await child.StopAsync(TimeSpan.Zero));
+    }
+
+    [Fact]
+    public async Task AfterAStopThatFailed_FinishedStillComes_WhenTheRestEndsByItself()
+    {
+        var job = new SlowJob();
+        var child = Sleeper(job);
+        Assert.False(await child.StopAsync(TimeSpan.Zero));
+        await job.ChildEnded;
+
+        job.IsEmpty = true;
+        Assert.NotEqual(0, (await child.Finished).ExitCode);
+        Assert.True(job.Closed);
+    }
+
+    [Fact]
+    public async Task AStop_WhileTheLastLinesArrive_AlsoWaitsForTheRest()
+    {
+        var job = new SlowJob();
+        var lastLine = new TaskCompletionSource();
+        var arriving = new TaskCompletionSource();
+        var child = new ChildProcess(Script("[Console]::WriteLine('last'); exit 3"), _ => { arriving.SetResult(); lastLine.Task.Wait(); }, _ => { }, job);
+        await arriving.Task;
+        await job.ChildEnded;
+
+        Assert.False(await child.StopAsync(TimeSpan.Zero));
+        lastLine.SetResult();
+        Assert.True(await StaysOpenAsync(child.Finished), "finished, while something still runs");
+        job.IsEmpty = true;
+        Assert.Equal(3, (await child.Finished).ExitCode);
+    }
+
+    [Fact]
+    public async Task AStop_AfterTheEnd_HasNothingLeftToDo()
+    {
+        // Without a stop, what the child leaves behind does not hold up its end: it ends with the job.
+        var job = new SlowJob();
+        var child = new ChildProcess(Script("exit 3"), _ => { }, _ => { }, job);
+        Assert.Equal(3, (await child.Finished).ExitCode);
+        Assert.True(job.Closed);
+        Assert.True(await child.StopAsync(TimeSpan.Zero));
+        Assert.Equal(0, job.Terminations);
+    }
+
+    [Fact]
+    public async Task AStopThatWindowsRefuses_IsNotDone_WhileSomethingStillRuns()
+    {
+        var job = new SlowJob();
+        var child = Sleeper(job);
+        Assert.False(await child.StopAsync(TimeSpan.Zero));
+        await job.ChildEnded;
+        await StaysOpenAsync(child.Finished);
+
+        job.Refusal = new InvalidOperationException("Access is denied.");
+        Assert.False(await child.StopAsync(TimeSpan.Zero));
+        job.IsEmpty = true;
+        await child.Finished;
+        Assert.True(await child.StopAsync(TimeSpan.Zero));
+    }
+
+    [Fact]
+    public async Task WhenWindowsCannotSayWhatStillRuns_FinishedSaysSo_AndTheStopIsNotDone()
+    {
+        var job = new SlowJob { CannotTell = new InvalidOperationException("The handle is invalid.") };
+        var child = Sleeper(job);
+        Assert.False(await child.StopAsync(TimeSpan.FromMinutes(5)));  // it ends with Finished, long before that
+
+        var end = await Assert.ThrowsAnyAsync<Exception>(() => child.Finished);
+        Assert.Contains("whether everything the build started has ended (The handle is invalid.)", end.Message);
+        Assert.True(job.Closed, "closing the job is the last order to end everything in it");
+        Assert.False(await child.StopAsync(TimeSpan.Zero));
     }
 
     [Fact]

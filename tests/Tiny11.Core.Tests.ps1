@@ -669,7 +669,7 @@ Describe 'New-Tiny11CorePostBootCleanupScript' {
 
     It 'runs tiny11-wu-enforce.ps1 once immediately after registering the task' {
         $script = New-Tiny11CorePostBootCleanupScript
-        $script | Should -Match 'powershell\.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ".*tiny11-wu-enforce\.ps1"'
+        $script | Should -Match 'powershell\.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ".*tiny11-wu-enforce\.ps1"'
     }
 }
 

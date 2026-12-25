@@ -12,7 +12,7 @@ public class PwshRunner
 {
     public virtual async Task<PwshResult> RunAsync(string ps1Path, string[] args, string workingDir)
     {
-        var argLine = new StringBuilder("-ExecutionPolicy Bypass -NoProfile -File ");
+        var argLine = new StringBuilder("-ExecutionPolicy Bypass -NoProfile -NonInteractive -File ");
         argLine.Append(ArgQuoting.QuoteIfNeeded(ps1Path));
         foreach (var a in args) argLine.Append(' ').Append(ArgQuoting.QuoteIfNeeded(a));
 

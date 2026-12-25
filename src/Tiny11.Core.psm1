@@ -821,7 +821,7 @@ echo [tiny11options] schtasks exited with %ERRORLEVEL% >> "%TINY11_LOG%"
 echo. >> "%TINY11_LOG%"
 
 echo [tiny11options] Running tiny11-wu-enforce.ps1 once immediately (so we don't wait for next boot) >> "%TINY11_LOG%"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%SystemDrive%\Windows\Setup\Scripts\tiny11-wu-enforce.ps1" >> "%TINY11_LOG%" 2>&1
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "%SystemDrive%\Windows\Setup\Scripts\tiny11-wu-enforce.ps1" >> "%TINY11_LOG%" 2>&1
 echo [tiny11options] enforce.ps1 exited with %ERRORLEVEL% >> "%TINY11_LOG%"
 echo. >> "%TINY11_LOG%"
 '@
@@ -833,7 +833,7 @@ echo [tiny11options] cleanup-task schtasks exited with %ERRORLEVEL% >> "%TINY11_
 echo. >> "%TINY11_LOG%"
 
 echo [tiny11options] Running tiny11-cleanup.ps1 once immediately (so we don't wait for next trigger) >> "%TINY11_LOG%"
-powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%SystemDrive%\Windows\Setup\Scripts\tiny11-cleanup.ps1" >> "%TINY11_LOG%" 2>&1
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "%SystemDrive%\Windows\Setup\Scripts\tiny11-cleanup.ps1" >> "%TINY11_LOG%" 2>&1
 echo [tiny11options] cleanup.ps1 exited with %ERRORLEVEL% >> "%TINY11_LOG%"
 echo. >> "%TINY11_LOG%"
 '@
@@ -1176,7 +1176,7 @@ function New-Tiny11CoreWuEnforceTaskXml {
   <Actions Context="Author">
     <Exec>
       <Command>powershell.exe</Command>
-      <Arguments>-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Windows\Setup\Scripts\tiny11-wu-enforce.ps1"</Arguments>
+      <Arguments>-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "C:\Windows\Setup\Scripts\tiny11-wu-enforce.ps1"</Arguments>
     </Exec>
   </Actions>
 </Task>
@@ -1313,6 +1313,10 @@ function Invoke-Tiny11CoreWinSxsWipe {
         [Parameter(Mandatory)][ValidateSet('amd64', 'arm64')][string]$Architecture
     )
     Assert-Tiny11InsideImage -ImageRoot $ScratchDir -Path (Join-Path $ScratchDir 'Windows\WinSxS') -IncludeTarget
+    Assert-Tiny11InsideImage -ImageRoot $ScratchDir -Path (Join-Path $ScratchDir 'Windows\WinSxS_edit') -IncludeTarget     # the step writes there
+    # Nor may it be there as a folder: a link IN it, with the name of one that is copied, would lead out of the image.
+    $edit = Join-Path $ScratchDir 'Windows\WinSxS_edit'
+    if (Get-Item -LiteralPath $edit -Force -ErrorAction SilentlyContinue) { throw "'$edit' is in the image already. The build makes this folder itself, and no plain Windows image has it, so nothing was written to it. The source is not a plain Windows image." }
     # By a short path: WinSxS is the deepest folder that a build walks.
     Use-Tiny11ShortPath -Path (Join-Path $ScratchDir 'Windows\WinSxS') -Script { param($WinSxs) Invoke-WinSxsWipeStep -WindowsDir (Split-Path -Parent $WinSxs) -Architecture $Architecture }
 }
@@ -1443,7 +1447,7 @@ function Invoke-Tiny11CoreBuildPipeline {
 
     # First, because it reloads the modules below. Used for oscdimg and the output folder.
     Import-Module (Join-Path $PSScriptRoot 'Tiny11.Worker.psm1') -Force -DisableNameChecking
-    Import-Module (Join-Path $PSScriptRoot 'Tiny11.Iso.psm1')   -Force
+    Import-Module (Join-Path $PSScriptRoot 'Tiny11.Iso.psm1')   -Force -Global     # New-Tiny11OutputFolder, in Worker, needs it too
     Import-Module (Join-Path $PSScriptRoot 'Tiny11.Wim.psm1')   -Force
     # -Global: any -Force Hives reload risks demoting the module from
     # session-global to local scope per the B2 cascade-demotion model.
@@ -1498,12 +1502,13 @@ function Invoke-Tiny11CoreBuildPipeline {
 
     # Before anything is written: stops when one of the two folders is someone else's, and
     # clears what an earlier build of ours left in them.
+    Assert-Tiny11IsoOutsideWorkDir -Source $Source -OutputPath $OutputIso -WorkDir $sourceDir, $mountDir
     Initialize-Tiny11WorkDir -Path $mountDir, $sourceDir
 
     # What the last step needs, before the long work: a PC without internet, or an output
     # drive that is not there, fails now and not after half an hour.
     & $ProgressCallback @{ phase='preflight'; step='Resolving oscdimg.exe'; percent=1 }
-    New-Tiny11OutputFolder -OutputPath $OutputIso -WorkDir $sourceDir, $mountDir
+    New-Tiny11OutputFolder -Source $Source -OutputPath $OutputIso
     $oscdimgCacheDir = Join-Path $ScratchDir 'oscdimg-cache'
     New-Item -ItemType Directory -Force -Path $oscdimgCacheDir | Out-Null
     $null = Resolve-Tiny11Oscdimg -CacheDir $oscdimgCacheDir

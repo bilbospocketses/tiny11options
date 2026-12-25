@@ -158,6 +158,49 @@ catch [System.Threading.AbandonedMutexException] { $held = $true }
     }
 }
 
+Describe 'The build under Windows PowerShell 5.1: removing one scheduled task from the image' {
+    It 'deletes a task file, and of a folder link in its place at most the link: nothing behind it changes' {
+        # This delete has no -Recurse and no check for a link before it. What 5.1 does with the link itself is only
+        # written to the log. That nothing behind it is lost is the condition.
+        $image   = Join-Path $script:work 'image'
+        $tasks   = Join-Path $image 'Windows\System32\Tasks'
+        $outside = Join-Path $script:work 'outside'
+        New-Item -ItemType Directory -Force -Path $tasks, (Join-Path $outside 'sub') | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $outside 'mine.txt'), 'host data')
+        [System.IO.File]::WriteAllText((Join-Path $outside 'sub\deep.txt'), 'more host data')
+        [System.IO.File]::WriteAllText((Join-Path $tasks 'plain'), 'a task')
+        New-Item -ItemType Junction -Path (Join-Path $tasks 'link') -Target $outside | Out-Null
+        $list = {
+            Get-ChildItem -LiteralPath $outside -Recurse -Force | ForEach-Object {
+                $_.FullName.Substring($outside.Length) + $(if (-not $_.PSIsContainer) { ' ' + [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes($_.FullName)) })
+            } | Sort-Object
+        }
+        $before = @(& $list)
+        $before.Count | Should -Be 3
+
+        $out = Invoke-PS51 -Text @"
+Import-Module '$($script:repoRoot)\src\Tiny11.Actions.ScheduledTask.psm1' -DisableNameChecking
+"version `$(`$PSVersionTable.PSVersion.Major)"
+foreach (`$name in 'plain', 'link') {
+    `$at = Join-Path '$tasks' `$name
+    "`$name before: `$([bool](Get-Item -LiteralPath `$at -Force -ErrorAction SilentlyContinue)) `$((Get-Item -LiteralPath `$at -Force).LinkType)"
+    `$global:Error.Clear()
+    try { `$said = @(Invoke-ScheduledTaskAction -Action @{ op = 'remove'; path = `$name; recurse = `$false } -ScratchDir '$image' 3>&1) -join ' ' }
+    catch { `$said = "THROWN by `$(`$_.InvocationInfo.MyCommand): `$_" }
+    `$bad = `$global:Error -join ' / '
+    "`$name after: `$([bool](Get-Item -LiteralPath `$at -Force -ErrorAction SilentlyContinue))"
+    "`$name said: `$said | errors: `$bad" -replace '\s+', ' '
+}
+"@
+        Write-Host "A folder link in the place of a task file, under 5.1:`n  $($out -join "`n  ")"
+        @(& $list) | Should -Be $before -Because "nothing behind the link may change; 5.1 said: $($out -join '; ')"
+        $out[0..2] | Should -Be @('version 5', 'plain before: True ', 'plain after: False')     # the same call does delete
+        $out[4]    | Should -Be 'link before: True Junction'
+        # The delete was reached: the link is gone, or the warning came that follows it, or the delete itself threw.
+        ($out[5] -eq 'link after: False') -or ($out[6] -match 'could not be removed from the image|THROWN by Remove-Item') | Should -BeTrue -Because "5.1 said: $($out -join '; ')"
+    }
+}
+
 Describe 'SetupComplete.cmd under the real cmd.exe' {
     BeforeEach {
         $script:dir = Join-Path $script:work ([guid]::NewGuid().ToString())

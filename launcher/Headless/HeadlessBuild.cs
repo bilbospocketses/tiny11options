@@ -22,6 +22,7 @@ internal static class HeadlessBuild
 
     // Returns the child's exit code, or CanceledExitCode after a cancel: when the child and
     // everything it started is gone, or earlier when the user presses Ctrl+C again (`leave`).
+    // Throws EndUnknownException when nobody can tell whether it is gone.
     //
     // The build ends with the launcher, also when the terminal is closed. Nobody could follow or
     // cancel it any more, and the next build would collide with it.
@@ -37,10 +38,10 @@ internal static class HeadlessBuild
         }
         catch (OperationCanceledException)
         {
-            show.Say("Canceling the build, and waiting until everything it started has ended. Press Ctrl+C again to leave at once, without cleaning up.");
+            show.Say("Canceling the build, and waiting until everything it started has ended. Press Ctrl+C again, or close this terminal, to leave at once, without cleaning up.");
             try
             {
-                while (!leave.IsCancellationRequested && !child.StopAsync(StopRound).WaitAsync(leave).GetAwaiter().GetResult()) { }
+                while (!leave.IsCancellationRequested && !child.Finished.IsCompleted && !child.StopAsync(StopRound).WaitAsync(leave).GetAwaiter().GetResult()) { }
                 child.Finished.WaitAsync(leave).GetAwaiter().GetResult();   // its last lines
             }
             catch (OperationCanceledException) { /* CleanUpAfterCancel says what is left */ }
@@ -89,10 +90,12 @@ internal static class HeadlessBuild
     // folder, and the source ISO, which the build would have dismounted itself.
     //
     // Neither has a time limit, because nothing here tells slow from stuck. The way out is Ctrl+C
-    // again (`leave`). What has been started then goes on by itself: a cleanup cut off in the
-    // middle leaves more behind than one that nobody watches.
+    // again (`leave`), or closing the terminal: with Start-Process -Wait, the shell may take the
+    // second Ctrl+C for itself. What has been started then goes on by itself: a cleanup cut off
+    // in the middle leaves more behind than one that nobody watches.
     public static void CleanUpAfterCancel(string powerShell, string scriptDirectory, HeadlessScriptArgs build,
-        TextWriter output, TextWriter error, TextWriter? log, CancellationToken leave = default, IChildStarter? starter = null)
+        TextWriter output, TextWriter error, TextWriter? log, CancellationToken leave = default, IChildStarter? starter = null,
+        Func<bool>? buildLockExists = null, string? endUnknown = null)
     {
         var show = new Lines(output, error, log);
         var iso = IsIsoFile(build.Source) ? build.Source : null;
@@ -105,9 +108,14 @@ internal static class HeadlessBuild
             return;
         }
         show.Say("Build canceled.");
+        if (endUnknown is not null)
+        {
+            show.SayError($"{endUnknown} So nothing was cleaned up. {foldersLeft}{isoLeft}");
+            return;
+        }
         if (CleanupArguments(scriptDirectory, build.ScratchDir) is { } arguments)
         {
-            show.Say("Cleaning up. This can take a few minutes. Press Ctrl+C again to leave at once; the cleanup then goes on by itself, without showing anything.");
+            show.Say("Cleaning up. This can take a few minutes. Press Ctrl+C again, or close this terminal, to leave at once; the cleanup then goes on by itself, without showing anything.");
             try
             {
                 // The script writes one JSON object per line, for the UI.
@@ -126,7 +134,13 @@ internal static class HeadlessBuild
             }
         }
         if (iso is null) return;
-        show.Say("Unmounting the source ISO. Press Ctrl+C again to leave at once.");
+        // Our build and our cleanup are gone, so this is somebody else's, and it can be copying from the same ISO.
+        if ((buildLockExists ?? (() => BuildLock.Exists()))())
+        {
+            show.Say($"The source ISO was not unmounted, because another tiny11options build or cleanup is running on this PC: '{iso}'.");
+            return;
+        }
+        show.Say("Unmounting the source ISO. Press Ctrl+C again, or close this terminal, to leave at once; the unmount then goes on by itself.");
         try
         {
             // The path goes in a variable and not into the command, where a quote in it would
@@ -157,7 +171,7 @@ internal static class HeadlessBuild
         var mount = Path.Combine(scratchDir, MountFolder);
         var source = Path.Combine(scratchDir, SourceFolder);
         if (!Directory.Exists(mount) && !Directory.Exists(source)) return null;
-        return "-ExecutionPolicy Bypass -NoProfile -File " + ArgQuoting.QuoteIfNeeded(Path.Combine(scriptDirectory, "tiny11-cancel-cleanup.ps1"))
+        return "-ExecutionPolicy Bypass -NoProfile -NonInteractive -File " + ArgQuoting.QuoteIfNeeded(Path.Combine(scriptDirectory, "tiny11-cancel-cleanup.ps1"))
             + " -MountDir " + ArgQuoting.QuoteIfNeeded(mount)
             + " -SourceDir " + ArgQuoting.QuoteIfNeeded(source);
     }

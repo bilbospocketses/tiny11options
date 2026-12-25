@@ -57,6 +57,8 @@ try {
     Import-Module (Join-Path $ModulesDir 'Tiny11.Iso.psm1')        -Force
     Import-Module (Join-Path $ModulesDir 'Tiny11.Worker.psm1')     -Force
 
+    Assert-Tiny11OutputIsNotSource -Source $Source -OutputPath $OutputIso
+
     # PORTED: tiny11maker.ps1:126 -- Get-Tiny11Catalog expects the catalog.json
     # FILE PATH, not the directory. Round 1 audit (A4) rewrote this to point at
     # the directory, and Get-Content -Raw on a directory throws "Access to the

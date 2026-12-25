@@ -75,11 +75,19 @@ public sealed class RecoveryCommandsRealToolsTests : UiTest, IDisposable
         Directory.CreateDirectory(folder);
         var file = Path.Combine(folder, new string('g', 20));
         File.WriteAllText(file, "x");
-        Icacls(stage, "/setowner", "*S-1-5-18", "/T", "/L", "/C");
+        // On some drives, what a new item gets from its folder is not marked as inherited (actions/runner-images#15256).
+        // /inheritance:r leaves such an entry, and /grant:r replaces only those of the accounts it names, so "Authenticated
+        // Users: modify" would let the control below delete the file. Here it is so on every drive, and /reset has to take
+        // it away, from the top down.
+        Icacls(stage, "/grant", "*S-1-5-11:(OI)(CI)M");
+        Icacls(file, "/grant", "*S-1-5-11:M");
         // What to lock is listed before there is a link, because .NET would go through it.
         var items = Directory.GetFileSystemEntries(stage, "*", SearchOption.AllDirectories).ToList();
+        foreach (var item in items.OrderBy(i => i.Length).Prepend(stage)) Icacls(item, "/reset", "/L");
+        Icacls(stage, "/setowner", "*S-1-5-18", "/T", "/L", "/C");
         var link = Path.Combine(stage, "Documents and Settings");
         Directory.CreateSymbolicLink(link, _outside);
+        Icacls(link, "/reset", "/L");
         Icacls(link, "/setowner", "*S-1-5-18", "/L");
 
         // Each item by itself, the deepest first: icacls does not pass the rights of a folder on to what is in it.

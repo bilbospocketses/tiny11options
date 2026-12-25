@@ -260,9 +260,16 @@ public class PathValidationHandlersTests
         var source = Path.Combine(root, "win.iso");
         string? Conflict(string output) => PathValidationHandlers.OutputConflict(output, source, scratch);
 
-        Assert.Contains("source ISO", Conflict(Path.Combine(root, "x", "..", "WIN.iso")));
+        // Word for word what the build scripts say, see Assert-Tiny11OutputIsNotSource, with both paths in full.
+        Assert.Equal($"The output ISO '{Path.Combine(root, "WIN.iso")}' is the source ISO '{source}', which the build would overwrite. Choose another name for the output ISO.",
+            PathValidationHandlers.OutputConflict(Path.Combine(root, "x", "..", "WIN.iso"), Path.Combine(root, "y", "..", "win.iso"), scratch));
         foreach (var name in new[] { "tiny11", "scratchdir", "source", "mount" })
+        {
             Assert.Contains(Path.Combine(scratch, name), Conflict(Path.Combine(scratch, name, "deep", "out.iso")));
+            // The folder itself, which does not have to exist yet.
+            foreach (var path in new[] { Path.Combine(scratch, name), Path.Combine(scratch, name.ToUpperInvariant()) + Path.DirectorySeparatorChar })
+                Assert.Equal($"The output path is {Path.Combine(scratch, name)}, a folder that the build deletes. Choose another folder and add a file name, such as tiny11.iso.", Conflict(path));
+        }
         Assert.Null(Conflict(Path.Combine(scratch, "tiny11.iso")));
         Assert.Null(Conflict(Path.Combine(scratch, "tiny11-isos", "out.iso")));
         Assert.Null(PathValidationHandlers.OutputConflict(Path.Combine(root, "out.iso"), "D", ""));

@@ -29,6 +29,8 @@ internal sealed class CloseGuard
     public bool MayClose()
     {
         if (_ending) return false;
+        // The page has said so after the failed cancel. Asking and trying again each time would keep the window for ever.
+        if (_build.StopFailed) return true;
         // After a cancel the source ISO is unmounted in the background, and that would end with the window.
         if (!_build.IsBuilding && _build.PendingDismount.IsCompleted) return true;
         if (!_build.IsBuilding || _askToCancel())
@@ -61,7 +63,8 @@ internal sealed class CloseGuard
         if (!_build.IsBuilding) return true;  // it ended while the question was open
         var canceled = await _build.HandleAsync("cancel-build", null);
         _bridge.SendToJs(canceled!);
-        if (_build.IsBuilding) return false;
+        // Also when the build has ended, but perhaps not everything it started: then nothing may be cleaned up under it.
+        if (_build.IsBuilding || canceled!.Type == "handler-error") return false;
         if (_build.Leftover is not { } left) return true;
 
         // The script can wait up to 15 seconds for the build lock before it reports anything.

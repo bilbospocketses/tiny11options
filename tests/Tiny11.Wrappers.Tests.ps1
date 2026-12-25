@@ -90,6 +90,46 @@ Describe 'Wrapper <Name> -- behavior' -ForEach @(
         $script:exitCode | Should -Be 0
         $sim.attached, $sim.detached | Should -Be @($Before, (-not $Before))
     }
+    It 'mounts a relative -Source by its full path, and dismounts that: <Iso>' -ForEach @(@{ Iso = 'Win11.iso' }, @{ Iso = 'Win11[x64].iso' }) {
+        $sim.attached = $false; $sim.paths = [System.Collections.Generic.List[string]]::new()
+        $sim.mountSource    = Get-Command Mount-Tiny11Source -Module Tiny11.Iso -CommandType Function
+        $sim.dismountSource = Get-Command Dismount-Tiny11Source -Module Tiny11.Iso -CommandType Function
+        Mock Mount-Tiny11Source { & $sim.mountSource @PesterBoundParameters }
+        Mock Dismount-Tiny11Source { & $sim.dismountSource @PesterBoundParameters }
+        Mock -ModuleName Tiny11.Iso Get-DiskImage { [pscustomobject]@{ Attached = $sim.attached } }
+        Mock -ModuleName Tiny11.Iso Mount-DiskImage { $sim.attached = $true; $sim.paths.Add("mount $ImagePath"); [pscustomobject]@{ ImagePath = "$ImagePath" } }
+        Mock -ModuleName Tiny11.Iso Dismount-DiskImage { $sim.attached = $false; $sim.paths.Add("dismount $ImagePath") }
+        Mock -ModuleName Tiny11.Iso Get-Tiny11VolumeForImage { [pscustomobject]@{ DriveLetter = 'Q' } }
+        $work = New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid().ToString()))
+        Push-Location -LiteralPath $work.FullName
+        $full = Join-Path (Get-Location).ProviderPath $Iso
+        try { Invoke-Wrapper -With @{ Source = $Iso } } finally { Pop-Location }
+        $script:exitCode | Should -Be 0
+        $sim.paths | Should -BeExactly @("mount $full", "dismount $full")
+    }
+    It 'refuses an output ISO that is the source ISO before it mounts anything' {
+        # The mount for the list of editions comes before the pipeline and its own check.
+        Mock Mount-Tiny11Source { $sim.calls.Add('mount'); throw 'mounted' }
+        $source = Join-Path $TestDrive "$([guid]::NewGuid()).iso"
+        Set-Content -LiteralPath $source -Value 'the ISO of the user'
+        Invoke-Wrapper -With @{ Source = $source; OutputIso = $source }
+        $script:exitCode | Should -Be 1
+        $script:markers[-1].type | Should -Be 'build-error'
+        $script:markers[-1].payload.message | Should -BeLike "The output ISO '$source' is the source ISO '$source'*"
+        $sim.calls | Should -Not -Contain 'mount'
+        $sim.calls | Should -Not -Contain 'pipeline'
+        $sim.scratch | Should -Not -Exist
+        Get-Content -LiteralPath $source | Should -Be 'the ISO of the user'
+    }
+    It 'refuses an output path that is a folder before it mounts anything: <What>' -ForEach @(@{ What = 'it ends in a slash'; Leaf = 'new\' }, @{ What = 'the folder is there'; Leaf = '' }) {
+        Mock Mount-Tiny11Source { $sim.calls.Add('mount'); throw 'mounted' }
+        $folder = New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid().ToString()))
+        $output = if ($Leaf) { "$($folder.FullName)/$Leaf" } else { $folder.FullName }
+        Invoke-Wrapper -With @{ OutputIso = $output }
+        $script:exitCode | Should -Be 1
+        $script:markers[-1].payload.message | Should -Be "The output path '$output' is a folder. Please add a file name, such as tiny11.iso."
+        $sim.calls | Should -Not -Contain 'mount'
+    }
     It 'refuses an image index the source does not have before the pipeline starts' {
         Invoke-Wrapper -With @{ ImageIndex = 9 }
         $script:exitCode | Should -Be 1

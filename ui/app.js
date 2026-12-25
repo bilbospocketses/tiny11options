@@ -1427,8 +1427,8 @@ function renderSourceStep() {
         ),
         el('p', { class: 'hint' },
             'Re-removes apps and re-applies tweaks if Windows Update brings them back. ' +
-            'Adds a scheduled task that fires 10 minutes after boot, daily at 03:00, ' +
-            'and on every CU install. Tailored to your catalog selections; idempotent.'
+            'Adds a scheduled task that runs 10 minutes after boot, 1 minute after every sign-in, ' +
+            'daily at 03:00, and when Windows Update has installed an update. Tailored to your catalog selections; idempotent.'
         ),
 
         el('label', { class: 'checkbox-label' },

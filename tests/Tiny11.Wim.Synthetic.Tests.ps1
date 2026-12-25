@@ -18,6 +18,7 @@ BeforeDiscovery {
 
 Describe 'Tiny11.Wim synthetic-WIM harness' -Tag 'Synthetic' -Skip:(-not $script:IsAdmin) {
     BeforeAll {
+        $script:work = $null     # AfterAll runs after a failed BeforeAll too
         # First of all: a stand-in that another test file left behind would make every test here pass or
         # fail on a fake.
         foreach ($name in 'Get-WindowsImage', 'Mount-WindowsImage', 'Dismount-WindowsImage') {
@@ -45,9 +46,11 @@ Describe 'Tiny11.Wim synthetic-WIM harness' -Tag 'Synthetic' -Skip:(-not $script
     }
 
     AfterAll {
-        Get-WindowsImage -Mounted -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -eq $script:mount } |
-            ForEach-Object { Dismount-WindowsImage -Path $script:mount -Discard -ErrorAction SilentlyContinue | Out-Null }
+        if (-not $script:work) { return }
+        $script:mount = Join-Path $script:work 'mount'
+        try {
+            if (Test-Tiny11ImageMounted -Path $script:mount) { Dismount-WindowsImage -Path $script:mount -Discard -ErrorAction Stop | Out-Null }
+        } catch { Write-Host "An image can still be mounted at '$($script:mount)': $($_.Exception.Message)" }
         if (Test-Path $script:work) { Remove-Item -Recurse -Force $script:work -ErrorAction SilentlyContinue }
     }
 
@@ -69,10 +72,12 @@ Describe 'Tiny11.Wim synthetic-WIM harness' -Tag 'Synthetic' -Skip:(-not $script
             { Assert-Tiny11InsideImage -ImageRoot $script:mount -Path (Join-Path $script:mount 'sub\data.txt') -IncludeTarget } | Should -Not -Throw
             { Remove-Tiny11FolderLink -Path $script:mount } | Should -Not -Throw
             foreach ($f in 'hello.txt', 'sub\data.txt') { Get-Content -LiteralPath (Join-Path $script:mount $f) | Should -Match 'payload' }
-            # As DISM has it: TEMP can be in the short form (RUNNER~1), which only Windows PowerShell makes long.
+            # TEMP can be in the short form (RUNNER~1), and DISM lists the long one. GetFullPath makes both long, in
+            # Windows PowerShell and in PowerShell 7. The row for this without DISM is in Tiny11.Wim.WorkDir.Tests.ps1.
             $asListed = @(Get-WindowsImage -Mounted | Where-Object { $_.Path.TrimEnd('\') -like "*\$(Split-Path -Leaf $script:work)\mount" }).Path
             Write-Host "mounted at '$($script:mount)', listed as '$asListed'"
             @($asListed).Count | Should -Be 1
+            Test-Tiny11ImageMounted -Path $script:mount | Should -BeTrue -Because "the image is mounted at '$($script:mount)', and DISM lists it as '$asListed'"
             Test-Tiny11ImageMounted -Path $asListed | Should -BeTrue
             Test-Tiny11ImageMounted -Path (Split-Path -Parent $asListed) | Should -BeTrue     # an image mounted below it counts too
             Test-Tiny11ImageMounted -Path (Join-Path (Split-Path -Parent $asListed) 'capture') | Should -BeFalse

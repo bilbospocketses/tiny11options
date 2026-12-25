@@ -149,7 +149,7 @@ public class CleanupHandlers : IBridgeHandler
     internal static string BuildCleanupArgs(string resourcesDir, string mountDir, string sourceDir, string outputIso = "")
     {
         var script = Path.Combine(resourcesDir, "tiny11-cancel-cleanup.ps1");
-        var args = new System.Text.StringBuilder("-ExecutionPolicy Bypass -NoProfile -File ");
+        var args = new System.Text.StringBuilder("-ExecutionPolicy Bypass -NoProfile -NonInteractive -File ");
         args.Append(ArgQuoting.QuoteIfNeeded(script));
         args.Append(" -MountDir ").Append(ArgQuoting.QuoteIfNeeded(mountDir));
         args.Append(" -SourceDir ").Append(ArgQuoting.QuoteIfNeeded(sourceDir));

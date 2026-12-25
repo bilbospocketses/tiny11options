@@ -23,6 +23,19 @@ internal static class HeadlessRunner
         Console.CancelKeyPress += onCancel;
         try
         {
+            return Run(args, Console.Out, Console.Error, ctrlC, ProtectedResources.ExtractScripts);
+        }
+        finally
+        {
+            Console.CancelKeyPress -= onCancel;
+            ConsoleAttach.Detach();
+        }
+    }
+
+    internal static int Run(string[] args, TextWriter output, TextWriter error, CtrlC ctrlC, Func<string> extractScripts)
+    {
+        try
+        {
             // A13 (v1.0.3): pull --log <path> and --append out of the arg array
             // before forwarding the remainder to tiny11maker.ps1. Headless logging
             // is opt-in -- no --log, no log file (unlike the GUI where the Step 1
@@ -30,7 +43,7 @@ internal static class HeadlessRunner
             var parsed = HeadlessArgs.Extract(args);
             if (parsed.Error != null)
             {
-                Console.Error.WriteLine(parsed.Error);
+                Report(error, parsed.Error);
                 return 12;
             }
 
@@ -38,11 +51,11 @@ internal static class HeadlessRunner
             try
             {
                 // Shared with the wizard and with other runs, so it is not deleted afterwards.
-                scripts = ProtectedResources.ExtractScripts();
+                scripts = extractScripts();
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"[tiny11options] Failed to extract runtime resources: {ex.Message}");
+                Report(error, $"[tiny11options] Failed to extract runtime resources: {ex.Message}");
                 return 10;
             }
 
@@ -73,41 +86,39 @@ internal static class HeadlessRunner
                 }
                 catch (Exception ex)
                 {
-                    Console.Error.WriteLine($"[tiny11options] Failed to open log file '{parsed.LogPath}': {ex.Message}");
+                    Report(error, $"[tiny11options] Failed to open log file '{parsed.LogPath}': {ex.Message}");
                     CloseLog(logWriter);
                     return 13;
                 }
             }
 
-            return Build(SystemTools.PowerShell, argLine, scripts, build, Console.Out, Console.Error, logWriter, ctrlC);
+            return Build(SystemTools.PowerShell, argLine, scripts, build, output, error, logWriter, ctrlC);
         }
         catch (Exception ex)
         {
-            return Unexpected(ex, Console.Error, null);
-        }
-        finally
-        {
-            Console.CancelKeyPress -= onCancel;
-            ConsoleAttach.Detach();
+            return Unexpected(ex, error, null);
         }
     }
 
     /// Runs the build, and after a cancel the cleanup. Closes the log.
     internal static int Build(string powerShell, string argLine, string scripts, HeadlessScriptArgs build,
-        TextWriter output, TextWriter error, TextWriter? log, CtrlC ctrlC, IChildStarter? starter = null)
+        TextWriter output, TextWriter error, TextWriter? log, CtrlC ctrlC, IChildStarter? starter = null, Func<bool>? buildLockExists = null)
     {
         string? lastLine = null;
         try
         {
-            var exitCode = HeadlessBuild.RunChild(powerShell, argLine, scripts, output, error, log, ctrlC.Cancel, ctrlC.Leave, starter);
+            int exitCode;
+            string? endUnknown = null;
+            try { exitCode = HeadlessBuild.RunChild(powerShell, argLine, scripts, output, error, log, ctrlC.Cancel, ctrlC.Leave, starter); }
+            catch (EndUnknownException ex) { (exitCode, endUnknown) = (HeadlessBuild.CanceledExitCode, ex.Message); }
             if (exitCode == HeadlessBuild.CanceledExitCode && ctrlC.Cancel.IsCancellationRequested)
-                HeadlessBuild.CleanUpAfterCancel(powerShell, scripts, build, output, error, log, ctrlC.Leave, starter);
+                HeadlessBuild.CleanUpAfterCancel(powerShell, scripts, build, output, error, log, ctrlC.Leave, starter, buildLockExists, endUnknown);
             lastLine = $"==== tiny11options headless build finished (exit {exitCode}) {DateTime.Now:yyyy-MM-dd HH:mm:ss} ====";
             return exitCode;
         }
         catch (System.ComponentModel.Win32Exception ex)
         {
-            error.WriteLine($"[tiny11options] Windows PowerShell could not be started ({powerShell}): {ex.Message}");
+            Report(error, $"[tiny11options] Windows PowerShell could not be started ({powerShell}): {ex.Message}", log);
             return 11;
         }
         catch (Exception ex)
@@ -120,13 +131,19 @@ internal static class HeadlessRunner
         }
     }
 
-    // For what no other exit code stands for. Without a console, or with a full log drive, the
-    // exit code is all that is left, so nothing here may cost it.
+    // For what no other exit code stands for.
     private static int Unexpected(Exception ex, TextWriter error, TextWriter? log)
     {
-        try { error.WriteLine($"[tiny11options] Unexpected error: {ex.Message}"); } catch { /* no usable console */ }
-        try { log?.WriteLine($"[tiny11options] Unexpected error: {ex}"); } catch { /* disk full */ }
+        Report(error, $"[tiny11options] Unexpected error: {ex.Message}", log, $"[tiny11options] Unexpected error: {ex}");
         return 1;
+    }
+
+    // Without a console, or with a full log drive, the exit code is all that is left, so nothing
+    // here may cost it.
+    private static void Report(TextWriter error, string shown, TextWriter? log = null, string? logged = null)
+    {
+        try { error.WriteLine(shown); } catch { /* no usable console */ }
+        try { log?.WriteLine(logged ?? shown); } catch { /* disk full */ }
     }
 
     // On a full drive the last line fails, and closing the log fails once more, because that
@@ -144,7 +161,7 @@ internal static class HeadlessRunner
     public static string BuildPwshArgLine(string ps1Path, string[] userArgs)
     {
         var sb = new StringBuilder();
-        sb.Append("-ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden -File ");
+        sb.Append("-ExecutionPolicy Bypass -NoProfile -NonInteractive -WindowStyle Hidden -File ");
         sb.Append(ArgQuoting.QuoteIfNeeded(ps1Path));
         foreach (var a in userArgs)
         {

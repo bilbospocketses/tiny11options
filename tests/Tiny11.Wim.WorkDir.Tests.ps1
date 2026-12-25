@@ -156,6 +156,29 @@ Describe 'Remove-Tiny11WorkDir' {
     }
 }
 
+Describe 'Test-Tiny11ImageMounted' {
+    It 'takes the short and the long name of a folder for the same: DISM lists the <Listed>, asked by the <Asked>' -ForEach @(
+        @{ Listed = 'long name'; Asked = 'short name' }
+        @{ Listed = 'short name'; Asked = 'long name' }
+    ) {
+        # TEMP is often in the short form (RUNNER~1), and so is what a caller passes on.
+        $long = Join-Path $TestDrive "a folder with a long name $([guid]::NewGuid())"
+        New-Item -ItemType Directory -Path $long | Out-Null
+        $long = (Get-Item -LiteralPath $long).FullName
+        $short = Join-Path (Split-Path -Parent $long) (Split-Path -Leaf (New-Object -ComObject Scripting.FileSystemObject).GetFolder($long).ShortPath)
+        if ($short -eq $long -or -not (Test-Path -LiteralPath $short)) { throw "This test needs a volume that makes short (8.3) names, and '$long' has none (read: '$short')." }
+        Write-Host "long '$long', short '$short'"
+        $name = @{ 'long name' = $long; 'short name' = $short }
+        $script:listed = $name[$Listed]
+        $asked = $name[$Asked]
+        Mock -CommandName 'Get-WindowsImage' -ModuleName 'Tiny11.Wim' -MockWith { [pscustomobject]@{ Path = $script:listed } }
+        Test-Tiny11ImageMounted -Path $asked | Should -BeTrue -Because "DISM lists '$($script:listed)', and '$asked' was asked for"
+        $script:listed = Join-Path $name[$Listed] 'mount'     # and so does a mount below it
+        Test-Tiny11ImageMounted -Path $asked | Should -BeTrue -Because "DISM lists '$($script:listed)', and '$asked' was asked for"
+        Test-Tiny11ImageMounted -Path "$asked-other" | Should -BeFalse
+    }
+}
+
 Describe 'Dismount-Tiny11WimMount' {
     BeforeEach {
         $script:saveFails = 0; $script:discardFails = 0; $script:calls = @()

@@ -99,26 +99,38 @@ Describe "Resolve-BoundPath" {
 }
 
 Describe 'tiny11maker.ps1 started as administrator' {
-    It 'mounts a relative -Source by its full path' {
-        # The script itself, beside modules that only say what they were asked: it runs in a process of
-        # its own, and stops at the mount. Windows mounts an ISO only by its full path.
-        $app = Join-Path $TestDrive 'app'
+    It '<Does>' -ForEach @(
+        @{ Does = 'mounts a relative -Source by its full path'; Output = @(); Code = 7 }
+        @{ Does = 'refuses an output ISO that is the source ISO before it mounts anything'; Output = '-OutputPath', 'Win11.iso'; Code = 1 }
+    ) {
+        # The script itself with the real ISO module, beside empty ones: it runs in a process of its own,
+        # and stops where Windows would mount the ISO, which it does only by the full path.
+        $app = Join-Path $TestDrive "app $Code"
         New-Item -ItemType Directory -Path (Join-Path $app 'src') | Out-Null
         $text = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../tiny11maker.ps1')
         $admin = [regex]::Match($text, '(?s)function Test-IsAdmin \{.*?\r?\n\}')
         $admin.Success | Should -BeTrue
         Set-Content -LiteralPath (Join-Path $app 'tiny11maker.ps1') -Value $text.Replace($admin.Value, 'function Test-IsAdmin { $true }')
         foreach ($m in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '../src') -Filter '*.psm1') { Set-Content -LiteralPath (Join-Path $app "src/$($m.Name)") -Value '' }
-        Set-Content -LiteralPath (Join-Path $app 'src/Tiny11.Iso.psm1') -Value 'function Mount-Tiny11Source { param($InputPath) Write-Host "mount=$InputPath"; exit 7 }; function Get-CimInstance { [pscustomobject]@{ ParentProcessId = 0 } }'
-        Set-Content -LiteralPath (Join-Path $app 'src/Tiny11.Catalog.psm1') -Value 'function Get-Tiny11Catalog { param($Path) }'
-        $work = Join-Path $TestDrive 'where the user is'
+        $iso = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../src/Tiny11.Iso.psm1')
+        Set-Content -LiteralPath (Join-Path $app 'src/Tiny11.Iso.psm1') -Value ($iso + '
+            function Get-DiskImage { [CmdletBinding()] param($ImagePath) }
+            function Mount-DiskImage { [CmdletBinding()] param($ImagePath, [switch]$PassThru) Write-Host "mount=$ImagePath"; exit 7 }')
+        Set-Content -LiteralPath (Join-Path $app 'src/Tiny11.Catalog.psm1') -Value 'function Get-Tiny11Catalog { param($Path) }; function Get-CimInstance { [pscustomobject]@{ ParentProcessId = 0 } }'
+        $work = Join-Path $TestDrive "where the user is $Code"
         New-Item -ItemType Directory -Path $work | Out-Null
         $shell = if ($IsWindows) { Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' } else { (Get-Process -Id $PID).Path }
         Push-Location -LiteralPath $work
-        try { $said = & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $app 'tiny11maker.ps1') -Source 'Win11.iso' -Edition 'Windows 11 Pro' 2>&1 | Out-String }
+        try { $said = & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $app 'tiny11maker.ps1') -Source 'Win11.iso' -Edition 'Windows 11 Pro' @Output 2>&1 | Out-String }
         finally { Pop-Location }
-        $LASTEXITCODE | Should -Be 7 -Because $said
-        $said | Should -Match ([regex]::Escape("mount=$(Join-Path $work 'Win11.iso')"))
+        $LASTEXITCODE | Should -Be $Code -Because $said
+        if ($Code -eq 7) { $said | Should -Match ([regex]::Escape("mount=$(Join-Path $work 'Win11.iso')")) }
+        else {
+            $said | Should -Not -Match 'mount='
+            # The console wraps the message, and PowerShell 7 puts "| " before each line of it. Not the whole
+            # path: 5.1 writes out a short name such as RUNNER~1 in it.
+            ($said -replace '\r?\n\s*\|\s?' -replace '\s') | Should -Match "TheoutputISO'[^']*wheretheuseris1[\\/]Win11\.iso'isthesourceISO'[^']*wheretheuseris1[\\/]Win11\.iso'"
+        }
     }
 }
 

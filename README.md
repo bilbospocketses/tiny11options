@@ -113,12 +113,12 @@ See [Known caveat — pwsh-from-pwsh invocation](#known-caveat--pwsh-from-pwsh-i
 
 These are the wrapper-script arguments — accepted by both `tiny11options.exe -NonInteractive ...` and `tiny11maker.ps1` direct invocations. The launcher passes them on to the script, after making the paths absolute and filling in the scratch and output paths you left out.
 
-- **`-Source`** — accepts an `.iso` path or a drive letter (`E:`, `E:\`, just `E`).
+- **`-Source`** — accepts an `.iso` path or a drive letter (`E:`, `E:\`, just `E`). An `.iso` inside one of the build's work folders is refused.
 - **`-Edition`** — resolves an edition name (case-insensitive exact match) to the right `ImageIndex` by enumerating the source. Cleaner than `-ImageIndex` because the index varies between ISOs.
 - **`-ImageIndex`** — the edition index inside `install.wim` (typically 6 for Pro on consumer ISOs). Mutually exclusive with `-Edition`; use whichever you prefer. An index the source does not have is refused before the copy, with the list of editions.
 - **`-Config`** — one of the example profiles in `config/examples/` or your own JSON. Unknown item IDs are refused.
 - **`-ScratchDir`** — working directory the build pipeline uses for scratch space (DISM mount root, hive temp files, intermediate WIM exports). **Needs about 15 GB free, or more**; nothing checks this before the build. Optional. **When invoking `tiny11maker.ps1` directly:** defaults to the script's own directory (`$PSScriptRoot`) — i.e. your repo clone, which usually isn't where you want a multi-GB write. Specify a `-ScratchDir <path>` explicitly to control where it lands. **When invoking via `tiny11options.exe`:** the default is a new folder, `%LOCALAPPDATA%\tiny11options-scratch\tiny11-<hex>`, in the wizard and in a headless run. The build works in folders of its own inside the scratch folder (see [Canceling and cleaning up](#canceling-and-cleaning-up)).
-- **`-OutputPath`** — output ISO path. Optional. **When invoking `tiny11maker.ps1` directly:** defaults to `<scratchDir>\tiny11.iso` (script-internal fallback). **When invoking via `tiny11options.exe`:** the default is `<Documents>\tiny11_outputs\tiny11.iso`, in the wizard and in a headless run (the wizard names it `tiny11core.iso` in Core mode). With a scratch folder of your own, the wizard suggests the ISO beside that folder, and a headless run writes `tiny11.iso` into it. A missing output folder is created; an existing ISO of that name is replaced. A path inside one of the build's work folders is refused.
+- **`-OutputPath`** — output ISO path. Optional. **When invoking `tiny11maker.ps1` directly:** defaults to `<scratchDir>\tiny11.iso` (script-internal fallback). **When invoking via `tiny11options.exe`:** the default is `<Documents>\tiny11_outputs\tiny11.iso`, in the wizard and in a headless run (the wizard names it `tiny11core.iso` in Core mode). With a scratch folder of your own, the wizard suggests the ISO beside that folder, and a headless run writes `tiny11.iso` into it. A build from the command line creates a missing output folder; the wizard creates only `<Documents>\tiny11_outputs` and refuses any other that is missing. An existing ISO of that name is replaced. A path inside one of the build's work folders is refused, and so is the source ISO itself.
 - **`-NonInteractive`** — a scripted build: the script never asks for administrator rights, and stops with an error when it does not have them. `tiny11options.exe` adds it to every headless run. Without it, `tiny11maker.ps1` restarts itself as administrator, in a new window.
 - **`-FastBuild`** — skip the post-build recovery-image compression pass (about 25–40 minutes faster; the ISO is about 2 GB larger).
 - **`-NoPostBootCleanup`** — opt out of installing the [post-boot cleanup task](#post-boot-cleanup-task-v101). Default behavior installs the task; this switch suppresses it. Without the task, nothing removes what Windows adds later, the telemetry tasks included (see [What the task does that the build cannot](#what-the-task-does-that-the-build-cannot)).
@@ -167,7 +167,7 @@ $build = Start-Process .\tiny11options.exe -Wait -PassThru -ArgumentList '-NonIn
 $build.ExitCode
 ```
 
-Ctrl+C in that terminal cancels the build and cleans up. Closing the terminal ends the build too, but without a cleanup: see [Canceling and cleaning up](#canceling-and-cleaning-up).
+Ctrl+C in that terminal cancels the build and cleans up. With `-Wait`, a second Ctrl+C may not reach the app; if nothing happens, close the terminal instead. Closing the terminal ends the build too, but without a cleanup: see [Canceling and cleaning up](#canceling-and-cleaning-up).
 
 | Code | Meaning |
 |---|---|
@@ -200,7 +200,9 @@ The task:
 
 - **stops automatic updates of all Microsoft Store apps**, the ones you keep or install later included. Update them yourself in the Store;
 - **stops Windows Update from bringing the monthly malware removal tool** (Windows Malicious Software Removal Tool);
-- **turns off Windows Spotlight, the lock screen slideshow and the default Start pins.**
+- **stops apps from being sent to the PC** from the Microsoft Store on the web or another device;
+- **turns off Windows Spotlight, the lock screen slideshow and the default Start pins;**
+- **turns off content from Microsoft's cloud in Windows features**, which show their default content instead.
 
 If you want any of these, uncheck the item in Step 2. That also brings back the sponsored apps and suggestions. A Core build has no Step 2 and always applies the item.
 
@@ -281,13 +283,15 @@ A PC can run one build at a time, whichever way it was started: a second one sto
 
 If you skip the cleanup, the files stay, often several GB. The next build with the same scratch folder clears them, but the app suggests a new scratch folder each time it starts.
 
-**Closing the window during a build** asks first. "Yes" cancels the build, deletes any work folders it left, as above, and closes. If that fails, the window stays open and shows why. If the app itself is ended from outside, Windows ends the build with it, without a cleanup.
+**Closing the window during a build** asks first. "Yes" cancels the build, deletes any work folders it left, as above, and closes. If that fails, the window stays open and shows why. If the build could not be stopped, close the window once more: the app then ends without a cleanup, and Windows ends the build with it. If the app itself is ended from outside, Windows ends the build with it, without a cleanup.
 
-**Canceling a headless build.** Ctrl+C ends the build with everything it started, deletes its work folders as above, and unmounts the source ISO. This can take a few minutes, and there is no time limit. A second Ctrl+C leaves at once:
+**Canceling a headless build.** Ctrl+C ends the build with everything it started, deletes its work folders as above, and unmounts the source ISO. This can take a few minutes, and there is no time limit. A second Ctrl+C leaves at once. So does closing the terminal, with the same result, but then nothing more is shown or written to the log:
 
 - While the build is being stopped: Windows ends what is left of it. Nothing is cleaned up.
 - During the cleanup: it goes on by itself, without showing anything. The source ISO can stay mounted.
-- During the unmount: the source ISO can stay mounted.
+- During the unmount: it goes on by itself. If it fails, the source ISO stays mounted.
+
+**If another build or cleanup is running on this PC,** the source ISO stays mounted after a cancel or a failed build, because the other build may be copying from it. A headless build says so when it leaves the ISO mounted.
 
 **Closing the terminal of a headless build** ends the build at once, without a cleanup. It can leave the work folders `tiny11` and `scratchdir` (several GB), a Windows image mounted in `scratchdir`, registry hives of that image loaded on your PC, and the source ISO mounted. The next build with the same `-ScratchDir` clears all of this except the ISO. To clean up without another build, run this in an elevated terminal. `<version>` is the newest folder there; without `-ScratchDir`, the scratch folder is the newest `tiny11-<hex>` folder in `%LOCALAPPDATA%\tiny11options-scratch`:
 

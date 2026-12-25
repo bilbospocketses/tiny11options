@@ -274,6 +274,12 @@ Describe 'A link above the target of a step' {
            Step = { Invoke-ScheduledTaskAction -Action @{ type='scheduled-task'; op='remove'; path='Microsoft\Windows\Chkdsk\Proxy'; recurse=$false } -ScratchDir $script:image } }
         @{ Name = 'Invoke-Tiny11CoreWinSxsWipe'; At = 'Windows'; Holds = 'WinSxS/amd64_junk_1/a.dll', 'WinSxS/amd64_microsoft-windows-servicingstack_31bf3856ad364e35_1/b.dll'
            Step = { Invoke-Tiny11CoreWinSxsWipe -ScratchDir $script:image -Architecture 'amd64' } }
+        @{ Name = 'Invoke-Tiny11CoreWinSxsWipe (WinSxS_edit)'; At = 'Windows/WinSxS_edit'; Holds = 'mine.txt'
+           Step = {
+               # What the step keeps, and would copy through the link.
+               New-Item -ItemType File -Force -Path (Join-Path $script:image 'Windows/WinSxS/amd64_microsoft-windows-servicingstack_31bf3856ad364e35_1/b.dll') -Value 'image data' | Out-Null
+               Invoke-Tiny11CoreWinSxsWipe -ScratchDir $script:image -Architecture 'amd64'
+           } }
         @{ Name = 'Mount-Tiny11Hive'; At = 'Users/Default'; Holds = 'ntuser.dat'
            Step = { & (Get-Module Tiny11.Hives) { param($Image) Mount-Tiny11Hive -Hive 'NTUSER' -ScratchDir $Image } $script:image } }
         @{ Name = 'Install-Tiny11PostBootCleanup'; At = 'Windows/Setup'; Holds = 'Scripts/SetupComplete.cmd'
@@ -289,6 +295,25 @@ Describe 'A link above the target of a step' {
         $before = Get-HostFile
         $Step | Should -Throw -ExpectedMessage '*in the image is a link to*nothing behind it was touched*'
         Get-HostFile | Should -Be $before
+        $script:calls | Should -BeNullOrEmpty
+    }
+    It 'stops at a WinSxS_edit that the image brings along, before anything is written or deleted: <What>' -ForEach @(
+        # The build keeps that folder of WinSxS, and would copy it through the link.
+        @{ What = 'a folder with a link in it'; Says = '*WinSxS_edit*is in the image already*'
+           Make = { param($Edit) New-Link -At 'Windows/WinSxS_edit/amd64_microsoft-windows-servicingstack_31bf3856ad364e35_1' -Holds 'mine.txt' } }
+        @{ What = 'an empty folder'; Says = '*WinSxS_edit*is in the image already*'; Make = { param($Edit) New-Item -ItemType Directory -Path $Edit } }
+        @{ What = 'a file'; Says = '*WinSxS_edit*is in the image already*'; Make = { param($Edit) Set-Content -LiteralPath $Edit -Value 'x' } }
+        @{ What = 'a link that leads nowhere'; Says = '*WinSxS_edit*in the image is a link to*'
+           Make = { param($Edit) New-Item -ItemType Directory -Path "$Edit-gone" | Out-Null; New-Item -ItemType $script:linkType -Path $Edit -Target "$Edit-gone"; Remove-Item -LiteralPath "$Edit-gone" } }
+    ) {
+        $kept = Join-Path $script:image 'Windows/WinSxS/amd64_microsoft-windows-servicingstack_31bf3856ad364e35_1/b.dll'
+        New-Item -ItemType File -Force -Path $kept -Value 'image data' | Out-Null
+        & $Make (Join-Path $script:image 'Windows/WinSxS_edit') | Out-Null
+        $before = Get-HostFile
+        $said = try { Invoke-Tiny11CoreWinSxsWipe -ScratchDir $script:image -Architecture 'amd64'; 'no error' } catch { $_.Exception.Message }
+        Get-HostFile | Should -Be $before
+        $said | Should -BeLike $Says
+        Get-Content -LiteralPath $kept | Should -Be 'image data'
         $script:calls | Should -BeNullOrEmpty
     }
     It 'stops a step that would write or load through a file that is a link itself' {
@@ -312,7 +337,7 @@ Describe 'A link above the target of a step' {
         $paths = @($catalog.items.actions | Where-Object type -eq 'filesystem' | ForEach-Object path) +
                  @($catalog.items.actions | Where-Object type -eq 'scheduled-task' | ForEach-Object { "Windows\System32\Tasks\$($_.path)" }) +
                  @(Get-Tiny11CoreFilesystemTargets | ForEach-Object RelPath) + @(Get-Tiny11CoreScheduledTaskTargets | ForEach-Object { "Windows\System32\Tasks\$($_.RelPath)" }) +
-                 'Windows\WinSxS', 'Windows\System32\Recovery\winre.wim', 'Windows\Panther\unattend.xml', 'Windows\Setup\Scripts\SetupComplete.cmd', 'Windows\System32\Sysprep\autounattend.xml'
+                 'Windows\WinSxS', 'Windows\WinSxS_edit', 'Windows\System32\Recovery\winre.wim', 'Windows\Panther\unattend.xml', 'Windows\Setup\Scripts\SetupComplete.cmd', 'Windows\System32\Sysprep\autounattend.xml'
         $paths.Count | Should -BeGreaterThan 20
         foreach ($p in $paths) { New-Item -ItemType Directory -Force -Path (Split-Path -Parent (Join-Path $script:image $p)) | Out-Null }
         foreach ($p in $paths) { { Assert-Tiny11InsideImage -ImageRoot $script:image -Path (Join-Path $script:image $p) -IncludeTarget } | Should -Not -Throw }

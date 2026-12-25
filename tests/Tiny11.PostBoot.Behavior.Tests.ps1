@@ -426,6 +426,30 @@ if (-not $m.WaitOne(0)) { [Environment]::Exit(9) }
     }
 }
 
+Describe 'A step that would ask a question' {
+    It 'is a failure in the log, started with the arguments of the scheduled task' {
+        # Remove-Item without -Recurse asks before it deletes a folder that is not empty.
+        $root = Join-Path ([System.IO.Path]::GetTempPath()) "t11-ask-$([guid]::NewGuid())"
+        try {
+            $kept = Join-Path $root 'folder/kept.txt'
+            New-Item -ItemType File -Path $kept -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $root 'ask.ps1') -Value (@'
+function Write-CleanupLog { param([string]$Message) "log: $Message" }
+function Write-CleanupFailure { param([string]$Message) "failure: $Message" }
+'@ + "`n" + $script:helpers + "`nRemove-PathIfPresent -Path '$(Join-Path $root 'folder')' -Recurse `$false")
+            $arguments = ([xml](New-Tiny11PostBootTaskXml)).Task.Actions.Exec.Arguments -replace '-WindowStyle Hidden ', '' -replace '-File ".*"$', "-File `"$(Join-Path $root 'ask.ps1')`""
+            $start = [System.Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })), $arguments)
+            $start.UseShellExecute = $false; $start.RedirectStandardInput = $true; $start.RedirectStandardOutput = $true
+            $process = [System.Diagnostics.Process]::Start($start)
+            $process.StandardInput.Close()     # so that a question ends here at once instead of waiting
+            $said = $process.StandardOutput.ReadToEnd()
+            $process.WaitForExit()
+            $said | Should -Match 'failure: .*folder remove FAILED: .*[Nn]on-?[Ii]nteractive' -Because "it said: $said"
+            $kept | Should -Exist
+        } finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 Describe 'When the default-user hive is held' {
     It 'loads it right before the first per-user command and unloads it right after the last' {
         $items = @(

@@ -13,11 +13,12 @@ internal sealed class FakeStarter : IChildStarter
     public List<FakeChild> Children { get; } = new();
     public FakeChild Child => Children.Last();
     public bool Fails { get; set; }
+    public Exception Failure { get; set; } = new InvalidOperationException("no powershell");
     public Action<FakeChild>? OnStart { get; set; }
 
     public IChildProcess Start(ProcessStartInfo psi, Action<string> onStdout, Action<string> onStderr, bool endsWithLauncher)
     {
-        if (Fails) throw new InvalidOperationException("no powershell");
+        if (Fails) throw Failure;
         Children.Add(new FakeChild(psi, onStdout, onStderr, endsWithLauncher));
         OnStart?.Invoke(Child);
         return Child;
@@ -46,6 +47,7 @@ internal sealed class FakeChild : IChildProcess
     public Task<ChildExit> Finished => _finished.Task;
 
     public void Exit(int code, string stderr = "") => _finished.SetResult(new ChildExit(code, stderr));
+    public void EndUnknown(Exception reason) => _finished.SetException(reason);
     public void ExitIfRunning() => _finished.TrySetResult(new ChildExit(-1, ""));
 
     public Task<bool> StopAsync(TimeSpan patience)

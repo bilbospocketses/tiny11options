@@ -9,12 +9,18 @@ namespace Tiny11Options.Launcher.Subprocess;
 
 public sealed record ChildExit(int ExitCode, string Stderr);
 
+/// The process was stopped and has ended, but not what became of the programs it started.
+internal sealed class EndUnknownException(Exception reason) : Exception(
+    $"Windows cannot say whether everything the build started has ended ({reason.Message}). It has been told to end all of it.", reason);
+
 public interface IChildProcess
 {
-    /// Completes when the process has ended and everything it wrote has been handed over.
+    /// Completes when the process has ended and everything it wrote has been handed over. Once a stop was asked for, also
+    /// everything the process started has to be gone; an EndUnknownException says that nobody can tell.
     Task<ChildExit> Finished { get; }
 
-    /// Ends the process and everything it started. False when something is still running after `patience`.
+    /// Ends the process and everything it started. False when something is still running after `patience`, or when that is
+    /// not known. It can be called again.
     Task<bool> StopAsync(TimeSpan patience);
 }
 
@@ -49,12 +55,11 @@ internal sealed class ChildProcess : IChildProcess
     private readonly IJob? _job;
     private long _lines;
 
-    // StopAsync asks the job whether it is empty, also after the process itself has ended. So the job is closed by
-    // whichever of the two comes last: a closed job cannot tell whether what it held is gone.
+    // Process and job are let go together, by FinishAsync alone, and everything that uses them holds this lock.
     private readonly object _release = new();
     private bool _stopping;
-    private bool _ended;
-    private bool _jobClosed;
+    private bool _released;
+    private EndUnknownException? _endUnknown;
 
     /// The job, if there is one, belongs to this object from here on.
     public ChildProcess(ProcessStartInfo psi, Action<string> onStdout, Action<string> onStderr, IJob? job)
@@ -123,34 +128,39 @@ internal sealed class ChildProcess : IChildProcess
             await Task.WhenAny(streams, Task.Delay(QuietAfterExit));
         } while (!streams.IsCompleted && Interlocked.Read(ref _lines) != seen);
 
+        var exitCode = _process.ExitCode;
+        // There is no limit to this: what still runs still works on the files.
+        while (!TryRelease()) await Task.Delay(50);
+        if (_endUnknown is not null) throw _endUnknown;
+
         // A helper that holds the pipe can still be writing to it.
         string errors;
         lock (stderr) errors = stderr.ToString();
-        var result = new ChildExit(_process.ExitCode, errors);
-        lock (_release)
-        {
-            _process.Dispose();
-            _ended = true;
-            if (!_stopping) CloseJob();
-        }
-        return result;
+        return new ChildExit(exitCode, errors);
     }
 
-    private void CloseJob()
+    // After a stop, only when nothing is left in the job. Without one, whatever the child left behind ends with the job.
+    private bool TryRelease()
     {
-        _job?.Dispose();
-        _jobClosed = true;
+        lock (_release)
+        {
+            if (_stopping)
+            {
+                try { if (_job is { IsEmpty: false }) return false; }
+                // Asking again would not help, and nobody could wait for the end. Closing the job is the last order to
+                // Windows to end everything in it.
+                catch (Exception ex) { _endUnknown = new EndUnknownException(ex); }
+            }
+            _process.Dispose();
+            _job?.Dispose();
+            _released = true;
+            return true;
+        }
     }
 
     private bool IsGone()
     {
-        lock (_release)
-        {
-            if (!_ended && !_process.HasExited) return false;
-            if (!_jobClosed && _job is { IsEmpty: false }) return false;
-            CloseJob();
-            return true;
-        }
+        lock (_release) return _released ? _endUnknown is null : _process.HasExited && _job is not { IsEmpty: false };
     }
 
     public async Task<bool> StopAsync(TimeSpan patience)
@@ -160,19 +170,24 @@ internal sealed class ChildProcess : IChildProcess
         {
             lock (_release)
             {
-                if (_ended && _jobClosed) return true;
+                if (_released) return _endUnknown is null;
                 _stopping = true;
                 if (_job is null) _process.Kill(entireProcessTree: true);
-                else if (!_jobClosed) _job.Terminate();
+                else _job.Terminate();
             }
             while (!IsGone())
             {
-                if (deadline.Elapsed > patience) return false;
+                if (Finished.IsFaulted || deadline.Elapsed > patience) return false;
                 await Task.Delay(50);
             }
             return true;
         }
-        // Either FinishAsync has just let go of the process, because it ended, or Windows refused.
-        catch (Exception) { return await Task.WhenAny(Finished, Task.Delay(patience)) == Finished; }
+        // The process had just ended, or Windows refused. After a stop, Finished succeeds only when everything is gone.
+        catch (Exception)
+        {
+            var left = patience - deadline.Elapsed;
+            await Task.WhenAny(Finished, Task.Delay(left > TimeSpan.Zero ? left : TimeSpan.Zero));
+            return Finished.IsCompletedSuccessfully;
+        }
     }
 }

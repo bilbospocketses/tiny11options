@@ -26,7 +26,7 @@ public class HeadlessRunnerTests
     {
         var argLine = HeadlessRunner.BuildPwshArgLine(@"C:\foo.ps1", Array.Empty<string>());
 
-        Assert.StartsWith("-ExecutionPolicy Bypass -NoProfile -WindowStyle Hidden", argLine);
+        Assert.StartsWith("-ExecutionPolicy Bypass -NoProfile -NonInteractive -WindowStyle Hidden", argLine);
         Assert.Contains("-File", argLine);
     }
 

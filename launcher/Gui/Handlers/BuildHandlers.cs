@@ -46,7 +46,7 @@ public class BuildHandlers : IBridgeHandler
 
     public IEnumerable<string> HandledTypes => new[] { "start-build", "cancel-build" };
 
-    private static readonly TimeSpan StopPatience = TimeSpan.FromSeconds(15);
+    internal TimeSpan StopPatience { get; set; } = TimeSpan.FromSeconds(15);
 
     private const string AlreadyBuilding = "a build is already in progress";
 
@@ -64,6 +64,20 @@ public class BuildHandlers : IBridgeHandler
 
     /// The window waits for it too, or it would end with the launcher. It never fails.
     internal Task PendingDismount => _pendingDismount;
+
+    // A cancel that failed takes the two flags back, and FinishBuildAsync must not read them in between.
+    private readonly object _endLock = new();
+    private string? _endUnknown;
+    private bool _stopFailed;
+    private volatile bool _resultSent;  // the page has the build's own result
+
+    /// A cancel has failed, and the build still runs.
+    internal bool StopFailed => _stopFailed && IsBuilding;
+
+    /// Replaced in tests, like the unmount below.
+    internal Func<bool> BuildLockExists { get; set; } = () => BuildLock.Exists();
+    internal Func<string, Task> Unmount { get; set; } = UnmountAsync;
+    private string _isoNote = "";  // for a message to the user, when the last unmount was left out
 
     // A13 (v1.0.3): optional per-build log writer. Opened in start-build when
     // the Step 1 "Log build output" checkbox is on (logBuildOutput=true in the
@@ -122,6 +136,9 @@ public class BuildHandlers : IBridgeHandler
         // FinishBuildAsync would silently skip on a legitimate post-reset crash.
         _terminalMarkerSeen = false;
         _cancelRequested = false;
+        _endUnknown = null;
+        _stopFailed = false;
+        _resultSent = false;
         _activeSource = src;
         var unmountSource = payload?["unmountSource"]?.GetValue<bool>() ?? false;
         var fastBuild = payload?["fastBuild"]?.GetValue<bool>() ?? false;
@@ -258,25 +275,30 @@ public class BuildHandlers : IBridgeHandler
 
         if (_activeBuild is { } build)
         {
-            // The answer means that the build has ended: the page starts the cleanup on it.
-            if (!await build.StopAsync(StopPatience))
+            var stopped = await build.StopAsync(StopPatience);
+            lock (_endLock)
             {
-                _terminalMarkerSeen = markerSeen;
-                _cancelRequested = false;
-                return Bridge.BridgeMessage.HandlerError("cancel-build", "The build could not be stopped and is still running. Try again, or close tiny11options, which ends it too.");
+                // Unless it ended at the last moment: FinishBuildAsync then keeps quiet, and leaves the answer to us.
+                if (!stopped && !build.Finished.IsCompleted)
+                {
+                    _terminalMarkerSeen = markerSeen || _resultSent;
+                    _cancelRequested = false;
+                    _stopFailed = true;
+                    return Bridge.BridgeMessage.HandlerError("cancel-build", "The build could not be stopped and is still running. Try again, or close tiny11options, which ends it too.");
+                }
             }
+            // The answer means that the build has ended: the page starts the cleanup on it.
             await _finishing;
+            if (_endUnknown is { } reason) return Bridge.BridgeMessage.HandlerError("cancel-build", reason);
         }
 
         // Stopping the process skips its own `finally`, so a cancel during the copy leaves the source ISO mounted. Not
         // awaited, so that the page hears about the cancel at once; the next build waits for it.
         _pendingDismount = DismountIso(source);
-        return new Bridge.BridgeMessage
-        {
-            Type = "build-error",
-            Payload = WithLeftover(new JsonObject { ["message"] = "Build cancelled by user." }),  // spelling: allow
-        };
+        return new Bridge.BridgeMessage { Type = "build-error", Payload = Canceled() };
     }
+
+    private JsonObject Canceled() => WithLeftover(new JsonObject { ["message"] = "Build cancelled by user." });  // spelling: allow
 
     private async Task FinishBuildAsync(IChildProcess build, string? configPath)
     {
@@ -285,21 +307,30 @@ public class BuildHandlers : IBridgeHandler
         {
             var exit = await build.Finished;
             exitCode = exit.ExitCode;
-            if (_cancelRequested || _terminalMarkerSeen) return;
+            lock (_endLock)
+            {
+                if (_cancelRequested || _terminalMarkerSeen) return;
+            }
 
             // It ended without saying how, whatever its exit code: a parse error, a module that did not load, a crash.
             // Its own `finally` may not have run either, so the source ISO can still be mounted.
             await DismountSourceIsoIfApplicable();
+            var message = string.IsNullOrWhiteSpace(exit.Stderr)
+                ? $"Build process exited with code {exit.ExitCode} and no output"
+                : exit.Stderr.Trim();
             _bridge.SendToJs(new Bridge.BridgeMessage
             {
                 Type = "build-error",
-                Payload = WithLeftover(new JsonObject
-                {
-                    ["message"] = string.IsNullOrWhiteSpace(exit.Stderr)
-                        ? $"Build process exited with code {exit.ExitCode} and no output"
-                        : exit.Stderr.Trim(),
-                }),
+                // After a cancel that took too long, this is its late success.
+                Payload = _stopFailed ? Canceled() : WithLeftover(new JsonObject { ["message"] = message + _isoNote }),
             });
+        }
+        catch (EndUnknownException ex)
+        {
+            _endUnknown = ex.Message;
+            // First that the cancel failed, or the page would start the cleanup that was to follow it.
+            TrySend(Bridge.BridgeMessage.HandlerError("cancel-build", ex.Message));
+            TrySend(new Bridge.BridgeMessage { Type = "build-error", Payload = WithLeftover(new JsonObject { ["message"] = ex.Message }) });
         }
         catch { /* the page is gone; the rest still has to happen */ }
         finally
@@ -310,6 +341,11 @@ public class BuildHandlers : IBridgeHandler
             _activeBuild = null;
             _gate.EndJob();
         }
+    }
+
+    private void TrySend(Bridge.BridgeMessage message)
+    {
+        try { _bridge.SendToJs(message); } catch { /* the page is gone */ }
     }
 
     // The config holds the user's paths, and nothing reads it after the build.
@@ -354,6 +390,7 @@ public class BuildHandlers : IBridgeHandler
                 // _cancelRequested=true means the script raced past our Kill and
                 // actually finished -- surfacing the success is fine.
                 if (t is "build-error" && _cancelRequested) return;
+                if (t is not "build-progress") _resultSent = true;
                 // A13: tee a human-readable form of the marker to the build log
                 // BEFORE the SendToJs dispatch (so a SendToJs exception below
                 // doesn't silently drop the log line). Skip when no log is open.
@@ -470,7 +507,7 @@ public class BuildHandlers : IBridgeHandler
         bool installPostBootCleanup = true)
     {
         var script = Path.Combine(resourcesDir, "tiny11maker-from-config.ps1");
-        var args = new System.Text.StringBuilder("-ExecutionPolicy Bypass -NoProfile -File ");
+        var args = new System.Text.StringBuilder("-ExecutionPolicy Bypass -NoProfile -NonInteractive -File ");
         args.Append(ArgQuoting.QuoteIfNeeded(script));
         args.Append(" -ConfigPath ").Append(ArgQuoting.QuoteIfNeeded(configPath));
         args.Append(" -Source ").Append(ArgQuoting.QuoteIfNeeded(src));
@@ -502,7 +539,7 @@ public class BuildHandlers : IBridgeHandler
         bool installPostBootCleanup = true)
     {
         var script = Path.Combine(resourcesDir, "tiny11Coremaker-from-config.ps1");
-        var args = new System.Text.StringBuilder("-ExecutionPolicy Bypass -NoProfile -File ");
+        var args = new System.Text.StringBuilder("-ExecutionPolicy Bypass -NoProfile -NonInteractive -File ");
         args.Append(ArgQuoting.QuoteIfNeeded(script));
         args.Append(" -Source ").Append(ArgQuoting.QuoteIfNeeded(src));
         args.Append(" -OutputIso ").Append(ArgQuoting.QuoteIfNeeded(outputIso));
@@ -539,8 +576,9 @@ public class BuildHandlers : IBridgeHandler
     // started right after a cancel cannot have its own source dismounted.
     private Task DismountSourceIsoIfApplicable() => DismountIso(_activeSource);
 
-    private static Task DismountIso(string src)
+    private Task DismountIso(string src)
     {
+        _isoNote = "";
         // Pre-checks run sync to avoid spinning up a Task for the common
         // no-op case (no active source / non-.iso).
         //
@@ -557,11 +595,21 @@ public class BuildHandlers : IBridgeHandler
         if (!src.EndsWith(".iso", StringComparison.OrdinalIgnoreCase)) return Task.CompletedTask;
         if (!File.Exists(src)) return Task.CompletedTask;
 
-        return Task.Run(() =>
+        // Our own build is gone, so this is somebody else's, and it can be copying from the same ISO. It has to be asked
+        // before the page hears of the end: the cleanup it then starts takes the same lock.
+        if (BuildLockExists())
+        {
+            _isoNote = $"\n\nThe source ISO was not unmounted, because another tiny11options build or cleanup is running on this PC: '{src}'.";
+            return Task.CompletedTask;
+        }
+        return Unmount(src);
+    }
+
+    private static Task UnmountAsync(string iso) => Task.Run(() =>
         {
             try
             {
-                using var p = WindowsPowerShell.Start(DismountStartInfo(src));
+                using var p = WindowsPowerShell.Start(DismountStartInfo(iso));
                 if (p is null) return;
                 if (!p.WaitForExit(10_000))
                 {
@@ -575,7 +623,6 @@ public class BuildHandlers : IBridgeHandler
                 // unobserved Task exception (or block the caller if awaited).
             }
         });
-    }
 
     // The path goes in through the environment, never into the command text: PowerShell also reads the typographic quotes
     // as quotes, so a file name could end the string and run as administrator. -ErrorAction SilentlyContinue makes the

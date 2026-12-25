@@ -170,6 +170,57 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         $script:sim.log.IndexOf('oscdimg-resolve') | Should -BeLessThan $script:sim.log.IndexOf('mount-source')
         $script:sim.outDirThere | Should -BeTrue
     }
+    It 'refuses to write over the source ISO, before it mounts or copies anything' {
+        $isos = New-Item -ItemType Directory -Path (Join-Path $script:scratch 'isos')
+        $source = Join-Path $isos.FullName 'Win11.iso'
+        [System.IO.File]::WriteAllText($source, 'the ISO of the user')
+        New-Item -ItemType Directory -Path (Join-Path $isos.FullName 'x') | Out-Null
+        Mock -ModuleName Tiny11.Core Invoke-Tiny11Oscdimg { $script:sim.log.Add('oscdimg'); [System.IO.File]::WriteAllText($OutputPath, 'the build') }
+        Invoke-Sim -With @{ Source = $source; OutputIso = (Join-Path (Join-Path (Join-Path $isos.FullName 'x') '..') 'Win11.iso') }
+        [System.IO.File]::ReadAllText($source) | Should -Be 'the ISO of the user'
+        $script:sim.error | Should -BeLike "The output ISO '$source' is the source ISO '$source'*"
+        $script:sim.log | Should -Not -Contain 'oscdimg'
+        $script:sim.log | Should -Not -Contain 'mount-source'
+    }
+    It 'builds beside the source ISO: <What>' -ForEach @(@{ What = 'a new file'; Before = $null }, @{ What = 'over an earlier build'; Before = 'an earlier build' }) {
+        $isos = New-Item -ItemType Directory -Path (Join-Path $script:scratch 'isos')
+        $source = Join-Path $isos.FullName 'Win11.iso'; $output = Join-Path $isos.FullName 'tiny11.iso'
+        [System.IO.File]::WriteAllText($source, 'the ISO of the user')
+        if ($Before) { [System.IO.File]::WriteAllText($output, $Before) }
+        Mock -ModuleName Tiny11.Core Invoke-Tiny11Oscdimg { [System.IO.File]::WriteAllText($OutputPath, 'the build') }
+        Invoke-Sim -With @{ Source = $source; OutputIso = $output }
+        $script:sim.error | Should -BeNullOrEmpty
+        [System.IO.File]::ReadAllText($output) | Should -Be 'the build'
+        [System.IO.File]::ReadAllText($source) | Should -Be 'the ISO of the user'
+    }
+    It 'leaves the user''s ISO alone when it lies in a folder "<Folder>" of an earlier build, as the <Role>' -ForEach @(
+        @{ Folder = 'source'; Role = 'source' }, @{ Folder = 'source'; Role = 'output' }, @{ Folder = 'mount'; Role = 'source' }, @{ Folder = 'mount'; Role = 'output' }
+    ) {
+        $dir = Join-Path $script:scratch $Folder
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        Set-Content -LiteralPath "$dir.tiny11" -Value 'of an earlier build'
+        $mine = Join-Path $dir 'mine.iso'
+        [System.IO.File]::WriteAllText($mine, 'the ISO of the user')
+        $ask = if ($Role -eq 'source') { @{ Source = $mine } } else { @{ OutputIso = $mine } }
+        Invoke-Sim -With $ask
+        $mine | Should -Exist
+        [System.IO.File]::ReadAllText($mine) | Should -Be 'the ISO of the user'
+        $script:sim.error | Should -Match "The $Role ISO '.*mine\.iso' is inside '.*$Folder', a folder the build deletes"
+        $script:sim.log | Should -Not -Contain 'mount-source'
+    }
+    It 'refuses an output path that is a folder, before anything is mounted or copied: <What>' -ForEach @(
+        @{ What = 'it ends in a slash';   Output = 'new/'; Says = 'is a folder' }
+        @{ What = 'the folder is there';  Output = 'isos'; Says = 'is a folder' }
+        @{ What = 'a work folder, which is not there yet'; Output = 'mount'; Says = 'is itself a folder the build deletes' }
+    ) {
+        New-Item -ItemType Directory -Path (Join-Path $script:scratch 'isos') | Out-Null
+        Invoke-Sim -With @{ OutputIso = "$($script:scratch)/$Output" }
+        $script:sim.error | Should -Match "$($Output.TrimEnd('/'))[\\/]?' $Says.*add a file name, such as tiny11\.iso"
+        $script:sim.log | Should -Not -Contain 'mount-source'
+        $script:sim.log | Should -Not -Contain 'robocopy.exe'
+        @(Get-ChildItem -LiteralPath (Join-Path $script:scratch 'isos')) | Should -BeNullOrEmpty
+        Join-Path $script:scratch 'new' | Should -Not -Exist
+    }
     It 'takes a drive letter as the source' {
         Mock -ModuleName Tiny11.Core Mount-Tiny11Source { [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $false; IsoPath = $null } }
         Invoke-Sim -With @{ Source = 'Q' }

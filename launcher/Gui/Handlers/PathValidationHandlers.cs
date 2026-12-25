@@ -87,12 +87,14 @@ public class PathValidationHandlers : IBridgeHandler
     {
         var output = Path.GetFullPath(outputIso.Trim());
         if (source.EndsWith(".iso", StringComparison.OrdinalIgnoreCase)
-            && string.Equals(output, Path.GetFullPath(source), StringComparison.OrdinalIgnoreCase))
-            return "The output ISO is the source ISO, which the build would overwrite. Choose another name for the output ISO.";
+            && Path.GetFullPath(source) is var iso && string.Equals(output, iso, StringComparison.OrdinalIgnoreCase))
+            return $"The output ISO '{output}' is the source ISO '{iso}', which the build would overwrite. Choose another name for the output ISO.";
         if (string.IsNullOrWhiteSpace(scratchDir)) return null;
         foreach (var name in WorkFolders)
         {
             var folder = Path.GetFullPath(Path.Combine(scratchDir.Trim(), name));
+            if (string.Equals(Path.TrimEndingDirectorySeparator(output), folder, StringComparison.OrdinalIgnoreCase))
+                return $"The output path is {folder}, a folder that the build deletes. Choose another folder and add a file name, such as tiny11.iso.";
             if (output.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
                 return $"The output ISO is inside {folder}, a folder that the build deletes. Choose another folder for the output ISO.";
         }

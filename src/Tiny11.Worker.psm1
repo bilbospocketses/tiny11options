@@ -57,13 +57,14 @@ function Invoke-Tiny11BuildPipeline {
         try { Clear-WindowsCorruptMountPoint | Out-Null } catch { Write-Warning "Build preflight: Clear-WindowsCorruptMountPoint failed: $($_.Exception.Message)" }
 
         # Before anything is written: stops when one of the folders is someone else's.
+        Assert-Tiny11IsoOutsideWorkDir -Source $Source -OutputPath $OutputPath -WorkDir $tinyDir, $scratchImg
         Initialize-Tiny11WorkDir -Path $scratchImg, $tinyDir
         $workDirsReady = $true
 
         # What the last step needs, before the long work: a PC without internet, or an output
         # drive that is not there, fails now and not after half an hour.
         & $progress @{ phase='oscdimg-resolve'; step='Resolving oscdimg.exe'; percent=1 }
-        New-Tiny11OutputFolder -OutputPath $OutputPath -WorkDir $tinyDir, $scratchImg
+        New-Tiny11OutputFolder -Source $Source -OutputPath $OutputPath
         $oscdimgCache = Join-Path (Split-Path $Catalog.Path) '..\dependencies\oscdimg' | Resolve-Path -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path
         if (-not $oscdimgCache) {
             $oscdimgCache = (New-Item -ItemType Directory -Force -Path (Join-Path $ScratchDir 'oscdimg-cache')).FullName
@@ -284,14 +285,8 @@ function Invoke-Tiny11BuildPipeline {
 
 function New-Tiny11OutputFolder {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$OutputPath, [Parameter(Mandatory)][string[]]$WorkDir)
-    # An ISO written into a work folder would be deleted with it, after "Build complete".
-    foreach ($d in $WorkDir) {
-        $inside = [System.IO.Path]::GetFullPath($d).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
-        if ([System.IO.Path]::GetFullPath($OutputPath).StartsWith($inside, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "The output ISO '$OutputPath' is inside '$d', a folder the build deletes. Choose another output path."
-        }
-    }
+    param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$OutputPath)
+    Assert-Tiny11OutputIsNotSource -Source $Source -OutputPath $OutputPath
     # oscdimg does not create the folder it writes to, and the UI's default output folder does
     # not exist before the first build.
     $folder = [System.IO.Path]::GetDirectoryName($OutputPath)

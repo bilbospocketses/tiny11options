@@ -1,8 +1,10 @@
 using System;
+using System.ComponentModel;
 using System.IO;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Tiny11Options.Launcher.Headless;
+using Tiny11Options.Launcher.Subprocess;
 using Xunit;
 
 namespace Tiny11Options.Launcher.Tests;
@@ -17,6 +19,7 @@ public sealed class HeadlessCancelTests : IDisposable
     private readonly StringWriter _output = new();
     private readonly StringWriter _error = new();
     private readonly StringWriter _log = new();
+    private Func<bool> _anotherBuildRuns = () => false;
 
     private readonly Channel<FakeChild> _started = Channel.CreateUnbounded<FakeChild>();
 
@@ -33,7 +36,7 @@ public sealed class HeadlessCancelTests : IDisposable
     }
 
     private Task<int> Build(string source = @"D:\win.iso", TextWriter? log = null, TextWriter? error = null) => Task.Run(() =>
-        HeadlessRunner.Build("powershell.exe", "", _scratch, new HeadlessScriptArgs([], _scratch, source), _output, error ?? _error, log ?? _log, _ctrlC, _starter));
+        HeadlessRunner.Build("powershell.exe", "", _scratch, new HeadlessScriptArgs([], _scratch, source), _output, error ?? _error, log ?? _log, _ctrlC, _starter, () => _anotherBuildRuns()));
 
     // Nothing here takes time, so a run that says nothing for minutes hangs.
     private static Task<int> EndAsync(Task<int> run) => run.WaitAsync(TimeSpan.FromMinutes(2));
@@ -80,6 +83,45 @@ public sealed class HeadlessCancelTests : IDisposable
 
         Assert.Equal(HeadlessBuild.CanceledExitCode, await EndAsync(run));
         Assert.Empty(_error.ToString());
+        Assert.Contains("finished (exit 14)", _log.ToString());
+        // With Start-Process -Wait, the shell may take the second Ctrl+C for itself.
+        Assert.Equal(3, _output.ToString().Split("Press Ctrl+C again, or close this terminal, to leave at once").Length - 1);
+    }
+
+    [Fact]
+    public async Task TheIso_IsLeftToAnotherBuild_AndThatIsSaid()
+    {
+        var run = Build();
+        await NextChildAsync(run);
+        _ctrlC.Press();
+        var cleanup = await NextChildAsync(run);
+        // The cleanup takes the same lock, so only what is there after it counts.
+        _anotherBuildRuns = () => cleanup.Finished.IsCompleted;
+        cleanup.Exit(0);
+
+        Assert.Equal(HeadlessBuild.CanceledExitCode, await EndAsync(run));
+        Assert.Equal(2, _starter.Children.Count);
+        foreach (var text in new[] { _output.ToString(), _log.ToString() })
+        {
+            var line = Assert.Single(text.Split('\n'), l => l.Contains("was not unmounted"));
+            Assert.Equal(@"The source ISO was not unmounted, because another tiny11options build or cleanup is running on this PC: 'D:\win.iso'.", line.TrimEnd());
+            Assert.DoesNotContain("Unmounting", text);
+        }
+    }
+
+    [Fact]
+    public async Task WhenNobodyKnowsWhetherAllHasEnded_NothingIsCleanedUp_AndThatIsSaid()
+    {
+        var run = Build();
+        var build = await NextChildAsync(run);
+        build.CanBeStopped = false;
+        build.OnStop = () => build.EndUnknown(new EndUnknownException(new InvalidOperationException("The handle is invalid.")));
+        _ctrlC.Press();
+
+        Assert.Equal(HeadlessBuild.CanceledExitCode, await EndAsync(run));
+        Assert.Single(_starter.Children);
+        foreach (var text in new[] { _error.ToString(), _log.ToString() })
+            Assert.Contains($"has ended (The handle is invalid.). It has been told to end all of it. So nothing was cleaned up. Work folders may still be in '{_scratch}'. The source ISO may still be mounted: 'D:\\win.iso'.", text);
         Assert.Contains("finished (exit 14)", _log.ToString());
     }
 
@@ -170,6 +212,46 @@ public sealed class HeadlessCancelTests : IDisposable
     private sealed class NoConsole : StringWriter
     {
         public override void WriteLine(string? value) => throw new IOException("The handle is invalid.");
+    }
+
+    private const string NoPowerShell = "[tiny11options] Windows PowerShell could not be started (powershell.exe): The system cannot find the file specified.";
+
+    [Fact]
+    public async Task WindowsPowerShellThatCannotBeStarted_IsShownAndLogged_AndGives11()
+    {
+        (_starter.Fails, _starter.Failure) = (true, new Win32Exception(2, "The system cannot find the file specified."));
+        Assert.Equal(11, await EndAsync(Build()));
+        Assert.Equal(NoPowerShell, _error.ToString().TrimEnd());
+        Assert.Equal(NoPowerShell, _log.ToString().TrimEnd());
+    }
+
+    [Fact]
+    public async Task WindowsPowerShellThatCannotBeStarted_StillGives11_WhenThatCannotBeShownOrLogged()
+    {
+        (_starter.Fails, _starter.Failure) = (true, new Win32Exception(2, "The system cannot find the file specified."));
+        Assert.Equal(11, await EndAsync(Build(error: new NoConsole())));
+        Assert.Equal(NoPowerShell, _log.ToString().TrimEnd());
+
+        using var again = new HeadlessCancelTests();
+        (again._starter.Fails, again._starter.Failure) = (_starter.Fails, _starter.Failure);
+        Assert.Equal(11, await EndAsync(again.Build(log: new StreamWriter(new FullDrive().Open()) { AutoFlush = true })));
+        Assert.Equal(NoPowerShell, again._error.ToString().TrimEnd());
+    }
+
+    [Theory]
+    [InlineData(12, "--log requires a file path argument")]
+    [InlineData(10, "Failed to extract runtime resources: no room")]
+    [InlineData(13, "Failed to open log file '")]
+    [InlineData(1, "Unexpected error: ")]
+    public void ARunThatEndsBeforeTheBuild_KeepsItsExitCode_WithAndWithoutAConsole(int code, string message)
+    {
+        // For 13, a folder is where the log file should be.
+        var args = code switch { 12 => new[] { "--log" }, 13 => new[] { "--log", _scratch }, _ => Array.Empty<string>() };
+        string Scripts() => code switch { 10 => throw new IOException("no room"), 1 => null!, _ => _scratch };
+
+        Assert.Equal(code, HeadlessRunner.Run(args, _output, _error, _ctrlC, Scripts));
+        Assert.StartsWith("[tiny11options] " + message, _error.ToString());
+        Assert.Equal(code, HeadlessRunner.Run(args, _output, new NoConsole(), _ctrlC, Scripts));
     }
 
     [Fact]
