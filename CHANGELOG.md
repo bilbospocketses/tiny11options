@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The manual cleanup commands are safe to paste as a whole.** They told you to ignore every error and could delete the source folder while the image was still mounted, which makes the mount permanent until a restart. They also changed permissions through links that lead out of the mounted image to the PC's own `C:\Users` and `C:\ProgramData`. The commands now stop with a clear message while DISM still lists the mount, stay off links, delete the source folder only after the mount folder has gone, and work in every display language.
 - **A scratch folder that holds your own `tiny11`, `scratchdir`, `source` or `mount` folder is refused.** The build uses those names for folders it empties and deletes. An output ISO inside one of them, or equal to the source ISO, is refused too.
 - **Scratch folders that end in a backslash are accepted**, and an unreachable network path no longer freezes the window while it is checked.
+- **On an ARM PC, the message that the app cannot run there also appears in a terminal.** It was written before the app had a console to write to. The command it suggests now includes `-NonInteractive`.
 
 ### Added
 

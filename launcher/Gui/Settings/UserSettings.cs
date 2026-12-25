@@ -54,7 +54,18 @@ public class UserSettings
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
         var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(path, json);
+        // Written beside the old file and then put in its place, so a crash cannot leave half a file, which would
+        // read as "no settings".
+        var temporary = path + ".tmp";
+        File.WriteAllText(temporary, json);
+        File.Move(temporary, path, overwrite: true);
+    }
+
+    /// Reduces the window size to the screen it opens on.
+    public void FitTo(int width, int height)
+    {
+        WindowWidth = Math.Min(WindowWidth, width);
+        WindowHeight = Math.Min(WindowHeight, height);
     }
 
     private void Clamp()
