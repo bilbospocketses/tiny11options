@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.0.32] - 2026-12-25
 
-Builds remove the apps you select. In our test, a Standard build made with 1.0.31 left them all in the ISO, although the program said it had finished; earlier versions are probably affected as well. Build a new ISO with this version to get rid of them.
+Builds remove the apps you select. In our test, a Standard build made with 1.0.31 left them all in the ISO and still said it had finished; earlier versions probably do the same. Build such ISOs again with this version.
 
-Known problem: if a build fails or is canceled while it writes the ISO, an earlier ISO with the same name can be lost. Until the next version fixes this, give each build a new file name.
+Known problem: a build that fails or is canceled while it writes the ISO can destroy an earlier ISO of the same name. Give each build a new file name.
 
 Builds are safer: tiny11options no longer deletes folders of your own, says so when a build fails, and cleans up after a cancel or a failure. ISOs built with this version also set up the cleanup task on PCs that came with Windows, and builds work on a Windows that is not in English.
 
@@ -34,7 +34,7 @@ Builds are safer: tiny11options no longer deletes folders of your own, says so w
 
 #### Building an ISO
 
-- **A Standard build removes the apps you selected from the ISO.** In 1.0.31, and by its code in every version before it, it left all of them in and still ended as complete. They went only after the installation, through the post-boot cleanup task, if the ISO had it. The build now removes the apps before it opens the registry of the image, then lists the apps again, and stops with their names if one is still there. It also stops when it cannot get the list, or when the list is empty.
+- **A Standard build removes the apps you selected from the ISO.** In 1.0.31, and by its code in every version before it, it left all of them in and still ended as complete. They went only after the installation, through the post-boot cleanup task, if the ISO had it. The build now removes the apps before it opens the registry of the image, then lists the apps again, and stops with their names if one is still there. It also stops when it cannot get the list, when the image has no app at all to begin with, or when the second list lacks an app that was to stay. With "Fast build", a Standard build changes only the edition you choose: every other edition in the ISO keeps all its apps.
 - **A build can no longer overwrite the ISO it is made from.** In 1.0.31, a Core build whose output ISO had the same path as the source ISO could replace your Windows ISO with the new one, without a warning. Every way to start a build now refuses that before the build mounts or copies anything, also when the output path is another name for the same file, such as a short name, a link or a mapped drive. The message names both paths.
 - **A Standard build no longer reports "Build complete" when the ISO was not written,** for example because the disk was full. Both modes now fail when `oscdimg.exe` fails, or when there is no file at the end.
 - **A build canceled while it copies the ISO no longer leaves gigabytes behind.** "Cancel build & clean up" was available only once the image was mounted, although the copy is already on disk. The cleanup is now offered whenever the build has left its work folders, and closing the window during a build runs it.
