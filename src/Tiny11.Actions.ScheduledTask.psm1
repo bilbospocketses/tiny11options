@@ -39,8 +39,7 @@ function Invoke-ScheduledTaskAction {
     if (-not (Test-Path -LiteralPath $full)) { return }
     if (-not $Action.recurse) { Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue }
     else {
-        try { Remove-Tiny11FolderLink -Path $full }
-        catch { Write-Warning "The task files under '$relPath' stay in the image: $($_.Exception.Message)"; return }
+        Remove-Tiny11FolderLink -Path $full     # throws when a link could be left, and that ends the build
         if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue }
     }
     if (Test-Path -LiteralPath $full) { Write-Warning "The task files under '$relPath' could not be removed from the image." }

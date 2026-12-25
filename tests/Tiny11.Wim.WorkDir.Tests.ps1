@@ -25,14 +25,14 @@ Describe 'Initialize-Tiny11WorkDir' {
     It 'refuses a folder with files that it did not create, names it, and writes nothing' {
         New-Item -ItemType Directory -Path (Join-Path $script:mount 'mine') | Out-Null
         Set-Content -LiteralPath (Join-Path $script:mount 'mine/a.txt') -Value 'user data'
-        { Initialize-Tiny11WorkDir -Path $script:source, $script:mount } | Should -Throw -ExpectedMessage "*$($script:mount)*not created by tiny11options*another scratch folder*"
+        { Initialize-Tiny11WorkDir -Path $script:source, $script:mount } | Should -Throw -ExpectedMessage "*$($script:mount)*not created by this version of tiny11options*older version*delete it*choose another scratch folder*"
         Get-Content -LiteralPath (Join-Path $script:mount 'mine/a.txt') | Should -Be 'user data'
         $script:source | Should -Not -Exist
         @(Get-ChildItem -LiteralPath $script:scratch -Force).Name | Should -Be 'mount'
     }
     It 'refuses a file that has the name of a work folder' {
         Set-Content -LiteralPath $script:source -Value 'a file'
-        { Initialize-Tiny11WorkDir -Path $script:source, $script:mount } | Should -Throw -ExpectedMessage '*not created by tiny11options*'
+        { Initialize-Tiny11WorkDir -Path $script:source, $script:mount } | Should -Throw -ExpectedMessage '*not created by this version of tiny11options*'
         Get-Content -LiteralPath $script:source | Should -Be 'a file'
     }
     It 'takes an empty folder' {
@@ -96,7 +96,7 @@ Describe 'Remove-Tiny11WorkDir' {
     It 'refuses a folder without a marker' {
         Remove-Item -LiteralPath "$($script:dir).tiny11"
         Set-Content -LiteralPath (Join-Path $script:dir 'mine.txt') -Value 'x'
-        { Remove-Tiny11WorkDir -Path $script:dir } | Should -Throw -ExpectedMessage '*not created by tiny11options*'
+        { Remove-Tiny11WorkDir -Path $script:dir } | Should -Throw -ExpectedMessage '*not created by this version of tiny11options*delete it yourself*'
         Join-Path $script:dir 'mine.txt' | Should -Exist
     }
     It 'drops a marker whose folder is already gone' {

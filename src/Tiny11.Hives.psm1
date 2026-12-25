@@ -123,6 +123,16 @@ function ConvertTo-Tiny11RegData {
     if (Test-Tiny11LegacyQuoting) { $text -replace '"', '\"' } else { $text }
 }
 
+function ConvertTo-Tiny11MarkerJson {
+    [CmdletBinding()]
+    param([Parameter(Mandatory, Position = 0)] $InputObject)
+    # One marker as one line of JSON, for a script whose output the launcher reads. ASCII only,
+    # every other character as \uXXXX: the script and the launcher can be on different code
+    # pages, and a path with an accent in it would arrive damaged.
+    $json = ConvertTo-Json -InputObject $InputObject -Compress -Depth 10
+    [regex]::Replace($json, '[^\x20-\x7E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+}
+
 function Invoke-RegCommand {
     param([Parameter(ValueFromRemainingArguments)][string[]]$RegArgs)
     $ErrorActionPreference = 'Continue'   # see Invoke-Tiny11HostTool
@@ -220,4 +230,4 @@ function Clear-Tiny11StaleHives {
     }
 }
 
-Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives
+Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, ConvertTo-Tiny11MarkerJson, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives

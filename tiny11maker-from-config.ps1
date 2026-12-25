@@ -34,10 +34,12 @@ $ErrorActionPreference = 'Stop'
 # parsing in C#, but the JSON shape is identical: {type, payload}.)
 function Write-Marker($Type, [hashtable]$Payload) {
     $obj = @{ type = $Type; payload = $Payload }
-    # ASCII only, every other character as \uXXXX: the script and the launcher can be on
-    # different code pages, and a path with an accent in it would arrive damaged.
-    $json = $obj | ConvertTo-Json -Compress -Depth 10
-    [Console]::WriteLine([regex]::Replace($json, '[^\x20-\x7E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value }))
+    if (Get-Command -Name ConvertTo-Tiny11MarkerJson -ErrorAction SilentlyContinue) { $line = ConvertTo-Tiny11MarkerJson $obj }
+    else {
+        # Only for the error that src\Tiny11.Hives.psm1 could not be loaded: the same, inline.
+        $line = [regex]::Replace(($obj | ConvertTo-Json -Compress -Depth 10), '[^\x20-\x7E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+    }
+    [Console]::WriteLine($line)
 }
 
 $lastPercent = 0

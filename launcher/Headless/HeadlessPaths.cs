@@ -10,9 +10,9 @@ namespace Tiny11Options.Launcher.Headless;
 // clean up; Source is null when none was given.
 internal sealed record HeadlessScriptArgs(string[] Args, string ScratchDir, string? Source);
 
-// tiny11maker.ps1 runs from a temporary folder that HeadlessRunner deletes when the
-// build ends. The script's own defaults for -ScratchDir and -OutputPath are next to the
-// script, so the finished ISO would be deleted too. The two defaults are therefore always
+// tiny11maker.ps1 runs from a folder of the launcher that all its runs share. The script's
+// own defaults for -ScratchDir and -OutputPath are next to the script, and neither the
+// work folders nor the ISO belong there. The two defaults are therefore always
 // passed explicitly, and every path is made absolute against the caller's directory.
 //
 // -NonInteractive is added when it is missing: a headless run has no window to fall back

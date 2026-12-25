@@ -81,7 +81,7 @@ Describe 'tiny11-cancel-cleanup.ps1 -- behavior' {
         Remove-Item -LiteralPath "$dir.tiny11"
         Invoke-Cleanup
         $script:exitCode, $script:last.type | Should -Be @(1, 'cleanup-error')
-        $script:last.payload.message | Should -BeLike "*$dir*does not know it as its own*"
+        $script:last.payload.message | Should -BeLike "*$dir*no marker file*older version*delete it yourself*"
         Join-Path $sim.mount 'leftover.txt' | Should -Exist
         Join-Path $sim.source 'install.wim' | Should -Exist
         $sim.calls | Should -BeNullOrEmpty
