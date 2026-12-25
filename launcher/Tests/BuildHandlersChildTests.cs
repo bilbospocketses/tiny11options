@@ -113,6 +113,40 @@ public sealed class BuildHandlersChildTests : IAsyncLifetime
         Assert.Contains("build completed successfully", LogText);
     }
 
+    [Theory]
+    [InlineData("""{"type":"build-complete","payload":{"outputPath":"D:\\out.iso"}}""", 0, "build-complete")]
+    [InlineData("a last word", 1, "build-error")]
+    public async Task ALogDriveThatFillsUp_LeavesNoFileOpen_AndCostsNothingElse(string lastLine, int code, string result)
+    {
+        await StartBuildAsync();
+        var log = typeof(BuildHandlers).GetField("_activeLogWriter", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        ((StreamWriter)log.GetValue(_build)!).Dispose();
+        var drive = new FullDrive();
+        log.SetValue(_build, new StreamWriter(drive.Open()) { AutoFlush = true });
+
+        _starter.Child.Stdout(lastLine);
+        _starter.Child.Exit(code);
+
+        Assert.True(drive.Closed);
+        Assert.Equal(new[] { result }, SentTypes);
+        Assert.Empty(Directory.GetFiles(_dir, "build-config-*.json"));
+        Assert.Equal("build-started", (await StartBuildAsync())!.Type);
+    }
+
+    [Fact]
+    public async Task ALogDriveThatIsAlreadyFull_LeavesNoFileOpen_AndTheBuildRuns()
+    {
+        var drive = new FullDrive();
+        _build.OpenLogFile = (_, _) => drive.Open();
+
+        Assert.Equal("build-started", (await StartBuildAsync())!.Type);
+        Assert.True(drive.Closed);
+        Assert.Contains("There is not enough space on the disk.", Assert.Single(_sent)["payload"]!["step"]!.ToString());
+        _starter.Child.Stdout("""{"type":"build-complete","payload":{"outputPath":"D:\\out.iso"}}""");
+        _starter.Child.Exit(0);
+        Assert.Equal(new[] { "build-progress", "build-complete" }, SentTypes);
+    }
+
     [Fact]
     public async Task TheBuildConfig_IsDeletedWhenTheBuildEnds()
     {

@@ -144,19 +144,12 @@ public sealed class HeadlessCancelTests : IDisposable
         Assert.Contains("could not be started", _log.ToString());
     }
 
-    // Everything that reaches the drive fails. A file keeps what it could not write, so closing it fails once more.
-    private sealed class FullDrive : MemoryStream
-    {
-        public override void Write(byte[] buffer, int offset, int count) => throw new IOException("There is not enough space on the disk.");
-        public override void Write(ReadOnlySpan<byte> buffer) => throw new IOException("There is not enough space on the disk.");
-    }
-
     [Theory]
     [InlineData(0)]
     [InlineData(1)]
     public async Task AFullLogDrive_KeepsTheExitCodeOfTheBuild(int code)
     {
-        var log = new StreamWriter(new BufferedStream(new FullDrive())) { AutoFlush = true };
+        var log = new StreamWriter(new FullDrive().Open()) { AutoFlush = true };
         var run = Build(log: log);
         var build = await NextChildAsync(run);
         build.Stdout("a line");
@@ -183,7 +176,7 @@ public sealed class HeadlessCancelTests : IDisposable
     public async Task AnUnexpectedErrorThatCannotBeShownOrLogged_StillGives1()
     {
         _starter.Fails = true;
-        var log = new StreamWriter(new BufferedStream(new FullDrive())) { AutoFlush = true };
+        var log = new StreamWriter(new FullDrive().Open()) { AutoFlush = true };
         Assert.Equal(1, await EndAsync(Build(log: log, error: new NoConsole())));
     }
 }

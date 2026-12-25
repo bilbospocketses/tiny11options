@@ -73,6 +73,10 @@ public class BuildHandlers : IBridgeHandler
     private StreamWriter? _activeLogWriter;
     private readonly object _logLock = new();
 
+    /// The tests put a full drive here.
+    internal Func<string, FileMode, Stream> OpenLogFile { get; set; } =
+        (path, mode) => new FileStream(path, mode, FileAccess.Write, FileShare.Read);
+
     public async Task<Bridge.BridgeMessage?> HandleAsync(string type, JsonObject? payload)
     {
         if (type == "cancel-build") return await CancelAsync();
@@ -187,8 +191,7 @@ public class BuildHandlers : IBridgeHandler
                 if (!string.IsNullOrEmpty(logDir))
                     Directory.CreateDirectory(logDir);
                 var mode = appendLog ? FileMode.Append : FileMode.Create;
-                var stream = new FileStream(logPath, mode, FileAccess.Write, FileShare.Read);
-                _activeLogWriter = new StreamWriter(stream) { AutoFlush = true };
+                _activeLogWriter = new StreamWriter(OpenLogFile(logPath, mode)) { AutoFlush = true };
                 _activeLogWriter.WriteLine($"==== tiny11options GUI build started {DateTime.Now:yyyy-MM-dd HH:mm:ss} ====");
                 _activeLogWriter.WriteLine($"     source={src}");
                 _activeLogWriter.WriteLine($"     output={outputIso}");
@@ -198,6 +201,8 @@ public class BuildHandlers : IBridgeHandler
             }
             catch (Exception ex)
             {
+                // Open, when only the writing failed.
+                CloseLogFile(_activeLogWriter);
                 _activeLogWriter = null;
                 _bridge.SendToJs(new Bridge.BridgeMessage
                 {
@@ -425,6 +430,7 @@ public class BuildHandlers : IBridgeHandler
         {
             var writer = _activeLogWriter;
             if (writer is null) return;
+            _activeLogWriter = null;
             try
             {
                 string status = _cancelRequested
@@ -436,12 +442,16 @@ public class BuildHandlers : IBridgeHandler
                             : $"failed (exit {exitCode})";
                 writer.WriteLine($"==== tiny11options GUI build {status} {DateTime.Now:yyyy-MM-dd HH:mm:ss} ====");
                 writer.WriteLine();
-                writer.Flush();
-                writer.Dispose();
             }
-            catch { /* dispose-side never fatal */ }
-            _activeLogWriter = null;
+            catch { /* disk full: it still has to be closed */ }
+            CloseLogFile(writer);
         }
+    }
+
+    // On a full drive this fails too, because it first tries to write what is left. The file is closed all the same.
+    private static void CloseLogFile(StreamWriter? writer)
+    {
+        try { writer?.Dispose(); } catch { /* log-side never fatal */ }
     }
 
     // Extracted for testability: builds the powershell.exe -Arguments string for
