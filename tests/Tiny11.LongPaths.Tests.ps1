@@ -39,9 +39,11 @@ Describe 'Use-Tiny11ShortPath' {
         Use-Tiny11ShortPath -Path (Join-Path $script:folder 'Windows') -Script { param($Short) $Short } | Should -Match '^[G-Z]:\\Windows$'
         @($script:calls | Where-Object { $_ -notlike '*/D' }).Count | Should -Be 2
     }
-    It 'works on the real path when no letter can be had' {
+    It 'works on the real path when no letter can be had, and says so' {
         $script:refuse = 99
-        Use-Tiny11ShortPath -Path (Join-Path $script:folder 'Windows') -Script { param($Short) $Short } | Should -Be (Join-Path $script:folder 'Windows')
+        $path = Join-Path $script:folder 'Windows'
+        Use-Tiny11ShortPath -Path $path -Script { param($Short) $Short } -WarningVariable w -WarningAction SilentlyContinue | Should -Be $path
+        "$w" | Should -Match 'no free drive letter.*260'
     }
     It 'gives the real path back for a message, during the step only' {
         $path = Join-Path $script:folder 'Windows'
@@ -66,7 +68,10 @@ Describe 'Every step that walks or deletes a deep folder of the image uses the s
             Mock -ModuleName $m Use-Tiny11ShortPath { $script:seen.Add("short $Path"); & $Script $Path; $script:seen.Add('end') }
             Mock -ModuleName $m Remove-Tiny11FolderLink { $script:seen.Add('links') }
         }
-        Mock -ModuleName Tiny11.Core Start-CoreProcess { $script:seen.Add($FileName); [pscustomobject]@{ ExitCode = 0; Output = '' } }
+        Mock -ModuleName Tiny11.Core Start-CoreProcess {
+            $script:seen.Add($FileName)
+            if ($FileName -eq 'robocopy.exe') { Invoke-RobocopyStandIn -Arguments $Arguments } else { [pscustomobject]@{ ExitCode = 0; Output = '' } }
+        }
         Mock -ModuleName Tiny11.Actions.Filesystem Invoke-Takeown { $script:seen.Add('takeown') }
         Mock -ModuleName Tiny11.Actions.Filesystem Invoke-Icacls { $script:seen.Add('icacls') }
         $script:item = Join-Path $script:base 'mount/Windows/WinSxS'
@@ -84,7 +89,7 @@ Describe 'Every step that walks or deletes a deep folder of the image uses the s
     }
     It 'Invoke-Tiny11CoreWinSxsWipe, with the new folder too' {
         Invoke-Tiny11CoreWinSxsWipe -ScratchDir (Join-Path $script:base 'mount') -Architecture 'amd64'
-        $script:seen | Should -Be @("short $(Join-Path $script:base 'mount/Windows')", 'links', 'takeown.exe', 'icacls.exe', 'end')
+        $script:seen | Should -Be @("short $(Join-Path $script:base 'mount/Windows')", 'links', 'takeown.exe', 'icacls.exe', 'robocopy.exe', 'end')
         @(Get-ChildItem -LiteralPath (Join-Path $script:base 'mount/Windows')).Name | Should -Be 'WinSxS'
     }
     It 'Remove-Tiny11WorkDir' {

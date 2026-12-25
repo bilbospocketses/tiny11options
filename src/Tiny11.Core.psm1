@@ -1235,6 +1235,30 @@ function Invoke-Tiny11CoreWinSxsWipe {
     Use-Tiny11ShortPath -Path (Join-Path $ScratchDir 'Windows') -Script { param($Windows) Invoke-WinSxsWipeStep -WindowsDir $Windows -Architecture $Architecture }
 }
 
+function Get-CoreFolderTotal {
+    param([Parameter(Mandatory)][string]$Path)
+    # What is in a folder, as text to compare and to show. An unreadable part is an error.
+    $folders = 0; $files = 0; $bytes = [long]0
+    foreach ($item in Get-ChildItem -LiteralPath $Path -Recurse -Force -ErrorAction Stop) {
+        if ($item -is [System.IO.DirectoryInfo]) { $folders++ } else { $files++; $bytes += $item.Length }
+    }
+    "$folders folders, $files files, $bytes bytes"
+}
+
+function Copy-WinSxsFolder {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$From, [Parameter(Mandatory)][string]$To)
+    # Copies one kept folder, or throws. WinSxS is deleted afterwards, so a file that takeown or
+    # icacls left out of reach must show here and not in the finished Windows. Like Copy-Item,
+    # robocopy writes new files with the data, the attributes and the times (its default), and
+    # neither links them to the old ones nor changes those; it also has no limit of 260 characters.
+    $copy = Start-CoreProcess -FileName 'robocopy.exe' -Arguments @($From, $To, '/E', '/XJ', '/MT:8', '/R:2', '/W:5', '/NFL', '/NDL', '/NJH', '/NJS', '/NP')
+    if ($copy.ExitCode -ge 8) { throw "WinSxS wipe: robocopy failed (exit $($copy.ExitCode)) copying '$From', so nothing was deleted: $(@($copy.Output -split "`n" | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' ')" }
+    $there = Get-CoreFolderTotal -Path $From
+    $here = Get-CoreFolderTotal -Path $To
+    if ($there -ne $here) { throw "WinSxS wipe: '$From' was not copied completely, so nothing was deleted. It has $there; the copy has $here." }
+}
+
 function Invoke-WinSxsWipeStep {
     [CmdletBinding()]
     param(
@@ -1272,7 +1296,7 @@ function Invoke-WinSxsWipeStep {
         foreach ($match in $patternMatches) {
             $totalMatches++
             $dest = Join-Path $winSxsEdit $match.Name
-            Copy-Item -LiteralPath $match.FullName -Destination $dest -Recurse -Force
+            Copy-WinSxsFolder -From $match.FullName -To $dest
         }
     }
 
@@ -1289,6 +1313,7 @@ function Invoke-WinSxsWipeStep {
 
     Write-Verbose "Deleting original WinSxS..."
     Remove-Item -LiteralPath $winSxs -Recurse -Force -ErrorAction Stop
+    if (Test-Path -LiteralPath $winSxs) { throw "WinSxS wipe: '$winSxs' could not be deleted." }
 
     Write-Verbose "Renaming WinSxS_edit -> WinSxS..."
     Rename-Item -LiteralPath $winSxsEdit -NewName 'WinSxS' -ErrorAction Stop

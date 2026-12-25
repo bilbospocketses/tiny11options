@@ -79,7 +79,10 @@ function Use-Tiny11ShortPath {
             $null = Invoke-Tiny11HostTool -Name 'subst.exe' -Arguments @("${letter}:", '/D')
         }
     }
-    if (-not $drive) { return (& $Script $Path) }
+    if (-not $drive) {
+        if ($parent) { Write-Warning "There is no free drive letter to shorten the paths in '$Path' with. If one of them has 260 characters or more, this step can fail; a scratch folder with a shorter path, C:\build for example, avoids that." }
+        return (& $Script $Path)
+    }
 
     $script:ShortDrives[$drive] = $parent.TrimEnd('\') + '\'
     try { & $Script ($drive + (Split-Path -Leaf $Path)) }

@@ -6,6 +6,7 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         # Worker first: the mocks below need the commands that the pipeline itself loads later.
         foreach ($m in 'Tiny11.Worker', 'Tiny11.Core') { Import-Module (Resolve-Path (Join-Path $PSScriptRoot '..' 'src' "$m.psm1")).Path -Force -Global -DisableNameChecking }
 
+        Import-Module "$PSScriptRoot/Tiny11.TestHelpers.psm1" -Force
         $script:iso = Join-Path $TestDrive 'iso'
         New-Item -ItemType Directory -Force -Path (Join-Path $script:iso 'sources') | Out-Null
         Set-Content -LiteralPath (Join-Path $script:iso 'sources/install.wim') -Value 'iso install.wim'
@@ -96,6 +97,7 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
             $all = "$FileName $($Arguments -join ' ')"
             $script:sim.log.Add($all)
             $value = { param($name) ($Arguments | Where-Object { $_ -like "${name}:*" } | Select-Object -First 1) -replace "^${name}:" }
+            if ($FileName -eq 'robocopy.exe') { return (Invoke-RobocopyStandIn -Arguments $Arguments) }
             $code = 0; $text = ''
             $refuse = { param($key) if ($script:sim.fail[$key]) { $script:sim.fail[$key]--; $true } else { $false } }
             switch -Wildcard ($all) {
@@ -294,7 +296,10 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
 }
 
 Describe 'Invoke-Tiny11CoreWinSxsWipe on real folders' {
-    BeforeAll { Import-Module (Resolve-Path (Join-Path $PSScriptRoot '..' 'src' 'Tiny11.Core.psm1')).Path -Force -DisableNameChecking }
+    BeforeAll {
+        Import-Module (Resolve-Path (Join-Path $PSScriptRoot '..' 'src' 'Tiny11.Core.psm1')).Path -Force -DisableNameChecking
+        Import-Module "$PSScriptRoot/Tiny11.TestHelpers.psm1" -Force
+    }
     BeforeEach {
         $script:image = Join-Path $TestDrive ([guid]::NewGuid().ToString())
         $script:sxs = Join-Path $script:image 'Windows/WinSxS'
@@ -304,6 +309,8 @@ Describe 'Invoke-Tiny11CoreWinSxsWipe on real folders' {
         }
         Mock -ModuleName Tiny11.Core Invoke-CoreTakeown { @{ ExitCode = 0 } }
         Mock -ModuleName Tiny11.Core Invoke-CoreIcacls { @{ ExitCode = 0 } }
+        # Windows runs its own robocopy here.
+        if (-not $IsWindows) { Mock -ModuleName Tiny11.Core Start-CoreProcess { Invoke-RobocopyStandIn -Arguments $Arguments } }
     }
     It 'keeps the folders on the list with their files, and drops the rest' {
         Invoke-Tiny11CoreWinSxsWipe -ScratchDir $script:image -Architecture 'amd64'
@@ -315,6 +322,34 @@ Describe 'Invoke-Tiny11CoreWinSxsWipe on real folders' {
         # Catalogs, Manifests and FileMaps are in every image, so "something matched" proves nothing.
         { Invoke-Tiny11CoreWinSxsWipe -ScratchDir $script:image -Architecture 'arm64' } | Should -Throw -ExpectedMessage '*no arm64 servicing stack*'
         Join-Path $script:sxs 'amd64_junk_1/f.dll' | Should -Exist
+    }
+    It 'deletes nothing when a copied folder is not complete, and names it' {
+        Mock -ModuleName Tiny11.Core Start-CoreProcess {
+            $result = Invoke-RobocopyStandIn -Arguments $Arguments
+            if ($Arguments[1] -like '*Manifests') { Set-Content -LiteralPath (Join-Path $Arguments[1] 'f.dll') -Value 'cut' }
+            $result
+        }
+        { Invoke-Tiny11CoreWinSxsWipe -ScratchDir $script:image -Architecture 'amd64' } | Should -Throw -ExpectedMessage "*Manifests' was not copied completely*1 files*1 files*"
+        Join-Path $script:sxs 'amd64_junk_1/f.dll' | Should -Exist
+    }
+    It 'deletes nothing when robocopy fails, and shows what it said' {
+        Mock -ModuleName Tiny11.Core Start-CoreProcess { [pscustomobject]@{ ExitCode = 8; Output = "copying`nERROR 5 (0x00000005) Access is denied." } }
+        { Invoke-Tiny11CoreWinSxsWipe -ScratchDir $script:image -Architecture 'amd64' } | Should -Throw -ExpectedMessage '*robocopy failed (exit 8)*Access is denied*'
+        Join-Path $script:sxs 'amd64_junk_1/f.dll' | Should -Exist
+    }
+    It 'does not put the new folder in place while the old one is still there' {
+        Mock -ModuleName Tiny11.Core Remove-Item { }     # says nothing and deletes nothing
+        { Invoke-Tiny11CoreWinSxsWipe -ScratchDir $script:image -Architecture 'amd64' } | Should -Throw -ExpectedMessage "*WinSxS' could not be deleted*"
+    }
+    It 'leaves the twin of a hard-linked file as it was, and keeps no link to it' {
+        # Most files in WinSxS are the same file as one in System32, under a second name.
+        $twin = Join-Path $script:image 'Windows/System32/c.dll'
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $twin) | Out-Null
+        New-Item -ItemType HardLink -Path $twin -Target (Join-Path $script:sxs 'Catalogs/f.dll') | Out-Null
+        Invoke-Tiny11CoreWinSxsWipe -ScratchDir $script:image -Architecture 'amd64'
+        Get-Content -LiteralPath $twin | Should -Be 'Catalogs'
+        Set-Content -LiteralPath (Join-Path $script:sxs 'Catalogs/f.dll') -Value 'changed'
+        Get-Content -LiteralPath $twin | Should -Be 'Catalogs'
     }
     It 'names the keep-list patterns that matched nothing in the build log' {
         $log = Join-Path $script:image 'core.log'
