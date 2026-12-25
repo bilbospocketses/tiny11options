@@ -12,9 +12,11 @@ internal sealed class FakeStarter : IChildStarter
 {
     public List<FakeChild> Children { get; } = new();
     public FakeChild Child => Children.Last();
+    public bool Fails { get; set; }
 
     public IChildProcess Start(ProcessStartInfo psi, Action<string> onStdout, Action<string> onStderr, bool endsWithLauncher)
     {
+        if (Fails) throw new InvalidOperationException("no powershell");
         Children.Add(new FakeChild(psi, onStdout, onStderr, endsWithLauncher));
         return Child;
     }
