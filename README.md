@@ -4,6 +4,8 @@
 
 # tiny11options
 
+> Known problem: in our test, a Standard build made with 1.0.31 did not remove the selected apps, although the program said it had finished. Earlier versions are probably affected as well. A fix is being tested. Until it is out, please check the installed apps after setup.
+
 > **Built on the shoulders of [ntdevlabs / NTDEV](https://github.com/ntdevlabs) and the upstream [tiny11builder](https://github.com/ntdevlabs/tiny11builder) project.** Enormous credit to the upstream maintainer for the years of deep image-trimming work that this fork stands on — the DISM orchestration, the `install.wim` + `boot.wim` mount/commit choreography, the autounattend integration, the scratch-mount-deploy pipeline. tiny11options exists only because that foundation was built first. If you find this fork useful, please go give the original a star and consider donating to them for this incredible project!
 
 A catalog-driven Windows 11 image trimmer with an interactive WebView2 + WPF wizard. Build your own customized Win11 ISO by picking what to keep and what to remove from a curated list of 75 items across 10 categories.
