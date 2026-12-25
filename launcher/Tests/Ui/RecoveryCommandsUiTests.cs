@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
-using Tiny11Options.Launcher.Gui.Subprocess;
 using Xunit;
 
 namespace Tiny11Options.Launcher.Tests.Ui;
@@ -58,7 +57,7 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
         var script = Path.Combine(Path.GetDirectoryName(_root)!, "commands.ps1");
         // With a byte order mark: without one, Windows PowerShell reads the file in the ANSI code page.
         await File.WriteAllTextAsync(script, Tools + extraTools + "\n" + commands, new System.Text.UTF8Encoding(true));
-        var result = await new PwshRunner().RunAsync(script, Array.Empty<string>(), Path.GetTempPath());
+        var result = await GuardedScript.RunAsync(script);
         Assert.Equal("", result.Stderr.Trim());
         return result.Stdout;
     }
@@ -103,8 +102,11 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
     private static string LockedFolder(bool opens) => $$"""
         function Get-WindowsImage { }
         function takeown { LinkCheck; Say 'takeown' $args; if ($args -notcontains '/R') { $global:opened = ${{(opens ? "true" : "false")}} } }
-        function Get-ChildItem { param($LiteralPath, [switch]$Force, $ErrorAction)
-            if ($LiteralPath.EndsWith('locked') -and -not $global:opened) { throw 'Access is denied' }
+        function Get-ChildItem { param($LiteralPath, [switch]$Directory, [switch]$Force, $ErrorAction)
+            if ($LiteralPath.EndsWith('locked') -and -not $global:opened) {
+                if ($ErrorAction -eq 'SilentlyContinue') { return }
+                throw 'Access is denied'
+            }
             Microsoft.PowerShell.Management\Get-ChildItem @PSBoundParameters }
         function LinkCheck { if (Test-Path -LiteralPath (Join-Path (Join-Path $mount 'locked') 'All Users')) { Say 'link behind the lock' } }
         """;
