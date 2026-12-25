@@ -275,6 +275,28 @@ public class PathValidationHandlersTests
         Assert.Null(PathValidationHandlers.OutputConflict(Path.Combine(root, "out.iso"), "D", ""));
     }
 
+    [Theory]
+    [InlineData("tiny11")]
+    [InlineData("scratchdir")]
+    [InlineData("source")]
+    [InlineData("mount")]
+    public void OutputConflict_RefusesASourceInsideAWorkFolder(string name)
+    {
+        // The build would refuse it too, but the page then offers the cleanup, which deletes that folder with the ISO.
+        var scratch = Path.Combine(Path.GetTempPath(), "s");
+        string? Conflict(string source) => PathValidationHandlers.OutputConflict(Path.Combine(Path.GetTempPath(), "out.iso"), source, scratch);
+
+        var iso = Path.Combine(scratch, name.ToUpperInvariant(), "deep", "win.ISO");
+        // Word for word what the build scripts say, see Assert-Tiny11IsoOutsideWorkDir.
+        var refusal = $"The source ISO '{iso}' is inside '{Path.Combine(scratch, name)}', a folder the build deletes. Move the ISO to another folder, or choose another scratch folder.";
+        Assert.Equal(refusal, Conflict(iso));
+        Assert.Equal(refusal, Conflict(Path.Combine(scratch, "x", "..", name.ToUpperInvariant(), "deep", "win.ISO")));
+
+        Assert.Null(Conflict(Path.Combine(scratch, "win.iso")));
+        Assert.Null(Conflict(Path.Combine(scratch, name + "-isos", "win.iso")));
+        foreach (var drive in new[] { "E", "E:", @"E:\" }) Assert.Null(Conflict(drive));
+    }
+
     [Fact]
     public void ATrailingSeparator_IsFineForAFolder_AndNotForAFile()
     {

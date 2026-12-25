@@ -442,6 +442,21 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real links, roboco
         Write-Host "  below '$Folder': $($said[0])"
         $said[-1] | Should -Be 'end' -Because ($said -join ' / ')
     }
+    It 'never takes a folder beyond 260 characters for an empty one, below <Folder>' -ForEach @(@{ Folder = 'image' }, @{ Folder = 'image [1]' }) {
+        # The walk that looks for links believes a listing without an error. One that gives nothing for a folder
+        # that it cannot read would hide a link.
+        $top = Join-Path $TestDrive ([guid]::NewGuid().ToString())
+        $deep = Join-Path $top $Folder
+        while ($deep.Length -lt 270) { $deep += '\' + ('d' * 50) }
+        $null = [System.IO.Directory]::CreateDirectory("\\?\$deep")
+        [System.IO.File]::WriteAllText("\\?\$deep\kept.txt", 'x')
+        try {
+            $said = Invoke-Ps51 "try { `"Get-ChildItem: `$(@(Get-ChildItem -LiteralPath '$deep' -Force -ErrorAction Stop).Count)`" } catch { `"Get-ChildItem: `$(`$_.CategoryInfo.Category)`" }
+                try { `"names: `$(@(& (Get-Module Tiny11.Actions.Filesystem | Select-Object -First 1) { param(`$Path) Get-FolderItem -Path `$Path } '$deep').Name -join ',')`" } catch { `"error: `$_`" }"
+            Write-Host "  below '$Folder', $($deep.Length) characters: $($said -join ' / ')"
+            $said[1] | Should -Match '^(names: kept\.txt|error: .+)$' -Because ($said -join ' / ')
+        } finally { [System.IO.Directory]::Delete("\\?\$top", $true) }
+    }
     It 'wipes a WinSxS with a file at 303 characters, and keeps the files of the folders it keeps' {
         $mount = New-MountPath -In $env:TEMP
         $gone = New-LockedTree -At "$mount\Windows\WinSxS\amd64_junk_1" -FileLength 303

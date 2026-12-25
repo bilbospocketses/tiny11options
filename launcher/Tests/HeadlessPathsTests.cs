@@ -157,8 +157,18 @@ public class HeadlessPathsTests
     [Fact]
     public void ATrailingSeparator_IsDropped()
     {
-        // It would escape the closing quote on the command line of powershell.exe.
         Assert.Equal(In("my work"), Resolve("-ScratchDir", "my work" + Path.DirectorySeparatorChar)[1]);
+        Assert.Equal(In("w.iso"), Resolve("-Source", "w.iso" + Path.DirectorySeparatorChar)[1]);
+        Assert.Equal(In("p.json"), Resolve("-Config", "p.json" + Path.DirectorySeparatorChar)[1]);
+    }
+
+    [Fact]
+    public void ATrailingSeparator_OfTheOutputPath_IsKept()
+    {
+        // It says that this is a folder. The script refuses one, and without the separator it would write a file of that name.
+        Assert.Equal(In("my isos") + Path.DirectorySeparatorChar, Resolve("-OutputPath", "my isos" + Path.DirectorySeparatorChar)[1]);
+        Assert.Equal("-OutputPath:" + In("new") + Path.DirectorySeparatorChar, Resolve("-OutputPath:new" + Path.DirectorySeparatorChar)[0]);
+        Assert.Equal(In("new", "x.iso"), Resolve("-OutputPath", Path.Combine("new", "x.iso"))[1]);
     }
 
     [Fact]

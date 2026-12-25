@@ -52,7 +52,9 @@ internal static class HeadlessPaths
             var value = args[at.Index][at.Offset..];
             if (string.IsNullOrWhiteSpace(value)) continue;
             if (name == "Source" && DriveLetter.IsMatch(value)) continue;
-            result[at.Index] = args[at.Index][..at.Offset] + MakeAbsolute(value, callerDirectory);
+            // A separator at the end of the output path says that it is a folder, and the script refuses that.
+            var path = name == "OutputPath" ? Path.GetFullPath(value, callerDirectory) : MakeAbsolute(value, callerDirectory);
+            result[at.Index] = args[at.Index][..at.Offset] + path;
         }
 
         var ownScratch = bound.TryGetValue("ScratchDir", out var given) && !string.IsNullOrWhiteSpace(result[given.Index][given.Offset..]);

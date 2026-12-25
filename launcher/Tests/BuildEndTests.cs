@@ -182,6 +182,34 @@ public sealed class BuildEndTests : IDisposable
         Assert.Equal(new[] { ("build-complete", (string?)null) }, Sent);
     }
 
+    // The page's Cancel button, and then the window's X while the first cancel still waits.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AfterTwoCancelsAtOnceThatBothFailed_TheEndOfTheBuildIsStillReported(bool completed)
+    {
+        await StartAsync(_build);
+        var child = _starter.Child;
+        child.CanBeStopped = false;
+        TaskCompletionSource first = new(), second = new();
+        child.StopTakes = first.Task;
+        var one = _build.HandleAsync("cancel-build", null);
+        child.StopTakes = second.Task;
+        var two = _build.HandleAsync("cancel-build", null);
+        if (completed) child.Stdout("""{"type":"build-complete","payload":{"outputPath":"D:\\out.iso"}}""");
+        first.SetResult();
+        Assert.Equal("handler-error", (await one)!.Type);
+        second.SetResult();
+        Assert.Equal("handler-error", (await two)!.Type);
+        Assert.True(_build.IsBuilding);
+        child.Exit(completed ? 0 : 1);
+        await UntilAsync(() => !_build.IsBuilding);
+
+        // A build that completed has said so, and has unmounted the ISO itself.
+        Assert.Equal(new[] { completed ? ("build-complete", null) : ("build-error", (string?)Canceled) }, Sent);
+        Assert.Equal(completed ? Array.Empty<string>() : new[] { _iso }, _unmounted);
+    }
+
     [Fact]
     public async Task AfterACancelThatFailed_TheWindowCanStillBeClosed()
     {

@@ -159,9 +159,9 @@ catch [System.Threading.AbandonedMutexException] { $held = $true }
 }
 
 Describe 'The build under Windows PowerShell 5.1: removing one scheduled task from the image' {
-    It 'deletes a task file, and of a folder link in its place at most the link: nothing behind it changes' {
-        # This delete has no -Recurse and no check for a link before it. What 5.1 does with the link itself is only
-        # written to the log. That nothing behind it is lost is the condition.
+    It 'deletes a task file, and of a folder link in its place only the link: nothing behind it changes' {
+        # Remove-Item without -Recurse asks a question at a folder link in 5.1 (CI run 51747412401), and fails when
+        # nobody can answer. So the link goes first, by itself.
         $image   = Join-Path $script:work 'image'
         $tasks   = Join-Path $image 'Windows\System32\Tasks'
         $outside = Join-Path $script:work 'outside'
@@ -196,8 +196,8 @@ foreach (`$name in 'plain', 'link') {
         @(& $list) | Should -Be $before -Because "nothing behind the link may change; 5.1 said: $($out -join '; ')"
         $out[0..2] | Should -Be @('version 5', 'plain before: True ', 'plain after: False')     # the same call does delete
         $out[4]    | Should -Be 'link before: True Junction'
-        # The delete was reached: the link is gone, or the warning came that follows it, or the delete itself threw.
-        ($out[5] -eq 'link after: False') -or ($out[6] -match 'could not be removed from the image|THROWN by Remove-Item') | Should -BeTrue -Because "5.1 said: $($out -join '; ')"
+        $out[5]    | Should -Be 'link after: False' -Because "5.1 said: $($out -join '; ')"
+        $out[6]    | Should -Not -Match 'THROWN|could not be removed'
     }
 }
 

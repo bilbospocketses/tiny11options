@@ -268,7 +268,6 @@ public class BuildHandlers : IBridgeHandler
     {
         // The flags go first: the moment the process dies, FinishBuildAsync would otherwise report "exited with code -1"
         // over the cancel message.
-        var markerSeen = _terminalMarkerSeen;
         _terminalMarkerSeen = true;
         _cancelRequested = true;
         var source = _activeSource;
@@ -281,7 +280,7 @@ public class BuildHandlers : IBridgeHandler
                 // Unless it ended at the last moment: FinishBuildAsync then keeps quiet, and leaves the answer to us.
                 if (!stopped && !build.Finished.IsCompleted)
                 {
-                    _terminalMarkerSeen = markerSeen || _resultSent;
+                    _terminalMarkerSeen = _resultSent;
                     _cancelRequested = false;
                     _stopFailed = true;
                     return Bridge.BridgeMessage.HandlerError("cancel-build", "The build could not be stopped and is still running. Try again, or close tiny11options, which ends it too.");

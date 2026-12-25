@@ -238,6 +238,19 @@ Describe 'A single file of the image that is a link to a file of this PC' {
         $script:calls | Should -BeNullOrEmpty
         @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:file) -Force) | Should -BeNullOrEmpty
     }
+    It 'loses the link before the delete of a single task, which asks a question at a folder link: <Kind>' -ForEach @(@{ Kind = 'a link to a file' }, @{ Kind = 'a link to a folder' }) {
+        $tasks = (New-Item -ItemType Directory -Force -Path (Join-Path $script:image 'Windows/System32/Tasks')).FullName
+        $target = if ($Kind -eq 'a link to a file') { $script:hostFile } else { (New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid().ToString()))).FullName }
+        $inside = Join-Path $target 'mine.txt'
+        if ($target -ne $script:hostFile) { Set-Content -LiteralPath $inside -Value 'host data' }
+        New-Item -ItemType SymbolicLink -Path (Join-Path $tasks 'task') -Target $target | Out-Null
+        Mock -ModuleName Tiny11.Actions.ScheduledTask Invoke-Tiny11RegExe { [pscustomobject]@{ ExitCode = 1; Output = @() } }
+        Mock -ModuleName Tiny11.Actions.ScheduledTask Remove-Item { $script:calls.Add('delete') }
+        Invoke-ScheduledTaskAction -Action @{ type='scheduled-task'; op='remove'; path='task'; recurse=$false } -ScratchDir $script:image
+        $script:calls | Should -BeNullOrEmpty
+        @(Get-ChildItem -LiteralPath $tasks -Force) | Should -BeNullOrEmpty
+        if ($target -ne $script:hostFile) { Get-Content -LiteralPath $inside | Should -Be 'host data' }
+    }
 }
 
 # A walk looks at a folder and what is below it. A link ABOVE the folder has been followed by then: with

@@ -38,11 +38,10 @@ function Invoke-ScheduledTaskAction {
     Remove-Tiny11OfflineTaskRegistration -RelPath $relPath
 
     if (-not (Test-Path -LiteralPath $full)) { return }
-    if (-not $Action.recurse) { Remove-Item -LiteralPath $full -Force -ErrorAction SilentlyContinue }
-    else {
-        Remove-Tiny11FolderLink -Path $full     # throws when a link could be left, and that ends the build
-        if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue }
-    }
+    # Also for a single task: at a folder link in its place, Windows PowerShell 5.1 asks a question.
+    Remove-Tiny11FolderLink -Path $full     # throws when a link could be left, and that ends the build
+    if (-not (Test-Path -LiteralPath $full)) { return }     # it was a link itself
+    Remove-Item -LiteralPath $full -Recurse:([bool]$Action.recurse) -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $full) { Write-Warning "The task files under '$relPath' could not be removed from the image." }
 }
 

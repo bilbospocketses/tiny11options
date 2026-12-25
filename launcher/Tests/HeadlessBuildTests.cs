@@ -273,6 +273,23 @@ public class HeadlessBuildTests : IDisposable
     }
 
     [Fact]
+    public void AnOutputPathWithASpaceAndAClosingBackslash_ReachesTheScriptAsOneArgument()
+    {
+        // On a command line, a backslash before the closing quote can swallow the quote and the arguments after it.
+        var script = Path.Combine(_dir, "my script.ps1");
+        File.WriteAllText(script, "param([string]$OutputPath, [string]$Edition, [string]$ScratchDir, [switch]$NonInteractive)\n" +
+            "foreach ($value in $OutputPath, $Edition, $ScratchDir, \"$NonInteractive\") { [Console]::WriteLine(\"[$value]\") }");
+        var output = new StringWriter();
+        var error = new StringWriter();
+
+        var args = HeadlessRunner.ResolveArguments(["-OutputPath", @"my isos\", "-Edition", "Windows 11 Pro", "-ScratchDir", "s"], _dir).Args;
+        Assert.Equal(0, HeadlessBuild.RunChild(PowerShell, HeadlessRunner.BuildPwshArgLine(script, args), _dir, output, error, null, CancellationToken.None));
+        Assert.Equal("", error.ToString());
+        Assert.Equal(new[] { $"[{Path.Combine(_dir, @"my isos\")}]", "[Windows 11 Pro]", $"[{Path.Combine(_dir, "s")}]", "[True]" },
+            output.ToString().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    [Fact]
     public void CleanupCommand_NamesTheTwoFoldersOfAStandardBuild()
     {
         var scratch = Path.Combine(_dir, "my scratch");

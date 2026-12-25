@@ -82,17 +82,20 @@ public class PathValidationHandlers : IBridgeHandler
         return File.Exists(workFolder) || (Directory.Exists(workFolder) && Directory.EnumerateFileSystemEntries(workFolder).Any());
     }
 
-    /// Why the build must not write its ISO there, or null.
+    /// Why the build must not read or write its ISO there, or null.
     internal static string? OutputConflict(string outputIso, string source, string scratchDir)
     {
         var output = Path.GetFullPath(outputIso.Trim());
-        if (source.EndsWith(".iso", StringComparison.OrdinalIgnoreCase)
-            && Path.GetFullPath(source) is var iso && string.Equals(output, iso, StringComparison.OrdinalIgnoreCase))
+        // Null for a drive letter.
+        var iso = source.EndsWith(".iso", StringComparison.OrdinalIgnoreCase) ? Path.GetFullPath(source) : null;
+        if (string.Equals(output, iso, StringComparison.OrdinalIgnoreCase))
             return $"The output ISO '{output}' is the source ISO '{iso}', which the build would overwrite. Choose another name for the output ISO.";
         if (string.IsNullOrWhiteSpace(scratchDir)) return null;
         foreach (var name in WorkFolders)
         {
             var folder = Path.GetFullPath(Path.Combine(scratchDir.Trim(), name));
+            if (iso?.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) == true)
+                return $"The source ISO '{iso}' is inside '{folder}', a folder the build deletes. Move the ISO to another folder, or choose another scratch folder.";
             if (string.Equals(Path.TrimEndingDirectorySeparator(output), folder, StringComparison.OrdinalIgnoreCase))
                 return $"The output path is {folder}, a folder that the build deletes. Choose another folder and add a file name, such as tiny11.iso.";
             if (output.StartsWith(folder + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))

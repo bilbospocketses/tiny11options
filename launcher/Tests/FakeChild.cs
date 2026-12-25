@@ -43,6 +43,8 @@ internal sealed class FakeChild : IChildProcess
     public bool EndsWithLauncher { get; }
     public bool CanBeStopped { get; set; } = true;
     public Action? OnStop { get; set; }
+    /// How long the next stop takes to answer.
+    public Task StopTakes { get; set; } = Task.CompletedTask;
 
     public Task<ChildExit> Finished => _finished.Task;
 
@@ -50,10 +52,11 @@ internal sealed class FakeChild : IChildProcess
     public void EndUnknown(Exception reason) => _finished.SetException(reason);
     public void ExitIfRunning() => _finished.TrySetResult(new ChildExit(-1, ""));
 
-    public Task<bool> StopAsync(TimeSpan patience)
+    public async Task<bool> StopAsync(TimeSpan patience)
     {
         OnStop?.Invoke();
+        await StopTakes;
         if (CanBeStopped) _finished.TrySetResult(new ChildExit(-1, ""));
-        return Task.FromResult(CanBeStopped);
+        return CanBeStopped;
     }
 }
