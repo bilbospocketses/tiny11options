@@ -81,7 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **"Cancel build" answers when the build has really stopped**, and says so if it cannot be stopped. The cleanup used to start while the build could still be running.
 - **"Retry cleanup" can no longer spin forever** when the second attempt fails before its first message, and a second cleanup is refused while one runs.
 - **A folder name that ends in a backslash no longer swallows the options after it**, as in `D:\my scratch\`.
-- **The app starts `powershell.exe` and `explorer.exe` by their full path.** With the bare name, a file of that name beside the app or in the current folder would have run as administrator.
+- **The app starts `powershell.exe` and `explorer.exe` by their full path.** With the bare name, a file of that name beside the app or in the current folder would have run as administrator. This includes headless runs.
 - **A file name can no longer inject a command into the ISO dismount.** A typographic quote in the ISO's name ended the quoted path in a command that runs as administrator.
 - **What a build warned about is shown on the "Build complete" and "Build failed" cards.** A hive that would not unload, for example, was mentioned nowhere.
 - **The manual cleanup commands are safe to paste as a whole.** They told you to ignore every error and could delete the source folder while the image was still mounted, which makes the mount permanent until a restart. They also changed permissions through links that lead out of the mounted image to the PC's own `C:\Users` and `C:\ProgramData`. The commands now stop with a clear message while DISM still lists the mount, stay off links, delete the source folder only after the mount folder has gone, and work in every display language.
@@ -92,7 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **F5, a dropped file or the right-click menu can no longer take the page away during a build**, which lost the Cancel button. Copy and paste still work, by keyboard and by right-click.
 - **A failed start names its cause.** Every failure was reported as a missing WebView2 Runtime. A window size saved on a larger monitor is reduced to fit, and a settings file that cannot be written no longer keeps the window from closing.
 - **A script that was damaged or removed, by a virus scanner for example, comes back at the next start.** The app looked only at a note saying that it had extracted its files, so one bad file broke every start from then on.
-- **The app's scripts are kept where other programs cannot change them:** `%ProgramData%\tiny11options`, writable by administrators only, instead of the user's own `%LOCALAPPDATA%`. They run as administrator. Files of older versions in the new place are deleted after an update.
+- **The app's scripts are kept where other programs cannot change them:** `%ProgramData%\tiny11options`, writable by administrators only, instead of the user's own `%LOCALAPPDATA%`. They run as administrator. Headless runs use the same files; until now they ran their own copy from `%TEMP%`. Files of older versions in the new place are deleted after an update.
 
 ### Added
 

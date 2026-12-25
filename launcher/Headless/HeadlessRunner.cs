@@ -1,9 +1,8 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
-using System.Linq;
 using System.Text;
 using System.Threading;
+using Tiny11Options.Launcher.Extraction;
 using Tiny11Options.Launcher.Gui;
 using Tiny11Options.Launcher.Subprocess;
 using Tiny11Options.Launcher.Interop;
@@ -12,30 +11,6 @@ namespace Tiny11Options.Launcher.Headless;
 
 internal static class HeadlessRunner
 {
-    private const string PowerShell = "powershell.exe";
-
-    // Resources the headless wrapper needs at runtime alongside tiny11maker.ps1.
-    // catalog/** entries are added dynamically from the assembly manifest.
-    private static readonly string[] StaticResources = new[]
-    {
-        "tiny11maker.ps1",
-        "tiny11-cancel-cleanup.ps1",
-        "autounattend.template.xml",
-        "src/Tiny11.Iso.psm1",
-        "src/Tiny11.Worker.psm1",
-        "src/Tiny11.Catalog.psm1",
-        "src/Tiny11.Hives.psm1",
-        "src/Tiny11.Selections.psm1",
-        "src/Tiny11.Autounattend.psm1",
-        "src/Tiny11.Actions.psm1",
-        "src/Tiny11.Actions.Registry.psm1",
-        "src/Tiny11.Actions.Filesystem.psm1",
-        "src/Tiny11.Actions.ProvisionedAppx.psm1",
-        "src/Tiny11.Actions.ScheduledTask.psm1",
-        "src/Tiny11.PostBoot.psm1",
-        "src/Tiny11.Wim.psm1",
-    };
-
     public static int Run(string[] args)
     {
         ConsoleAttach.AttachToParent();
@@ -61,11 +36,11 @@ internal static class HeadlessRunner
                 return 12;
             }
 
-            string tempDir;
+            string scripts;
             try
             {
-                tempDir = ResolveExtractionDir();
-                EmbeddedResources.ExtractTo(tempDir, AllResources());
+                // Shared with the wizard and with other runs, so it is not deleted afterwards.
+                scripts = ProtectedResources.ExtractScripts();
             }
             catch (Exception ex)
             {
@@ -73,11 +48,8 @@ internal static class HeadlessRunner
                 return 10;
             }
 
-            var ps1Path = Path.Combine(tempDir, "tiny11maker.ps1");
-            // The script runs in, and next to, tempDir, which is deleted below. See HeadlessPaths.
-            var defaultScratch = AutoScratchPath.Generate();
-            var defaultOutput = Path.Combine(Path.GetDirectoryName(defaultScratch)!, "tiny11.iso");
-            var build = HeadlessPaths.Resolve(parsed.Remaining, Environment.CurrentDirectory, defaultScratch, defaultOutput);
+            var ps1Path = Path.Combine(scripts, "tiny11maker.ps1");
+            var build = ResolveArguments(parsed.Remaining, Environment.CurrentDirectory);
             var argLine = BuildPwshArgLine(ps1Path, build.Args);
 
             // A13: open the log writer BEFORE Process.Start so we can fail-fast
@@ -104,30 +76,26 @@ internal static class HeadlessRunner
                 {
                     Console.Error.WriteLine($"[tiny11options] Failed to open log file '{parsed.LogPath}': {ex.Message}");
                     logWriter?.Dispose();
-                    TryCleanup(tempDir);
                     return 13;
                 }
             }
 
             try
             {
-                var exitCode = HeadlessBuild.RunChild(PowerShell, argLine, tempDir, Console.Out, Console.Error, logWriter, cancel.Token);
+                var exitCode = HeadlessBuild.RunChild(SystemTools.PowerShell, argLine, scripts, Console.Out, Console.Error, logWriter, cancel.Token);
                 if (exitCode == HeadlessBuild.CanceledExitCode && cancel.IsCancellationRequested)
-                    HeadlessBuild.CleanUpAfterCancel(PowerShell, tempDir, build, Console.Out, Console.Error, logWriter);
+                    HeadlessBuild.CleanUpAfterCancel(SystemTools.PowerShell, scripts, build, Console.Out, Console.Error, logWriter);
                 logWriter?.WriteLine($"==== tiny11options headless build finished (exit {exitCode}) {DateTime.Now:yyyy-MM-dd HH:mm:ss} ====");
                 return exitCode;
             }
-            catch (System.ComponentModel.Win32Exception)
+            catch (System.ComponentModel.Win32Exception ex)
             {
-                Console.Error.WriteLine(
-                    "[tiny11options] powershell.exe is required but was not found on PATH. " +
-                    "Install Windows PowerShell 5.1 (built into Windows) or PowerShell 7+.");
+                Console.Error.WriteLine($"[tiny11options] Windows PowerShell could not be started ({SystemTools.PowerShell}): {ex.Message}");
                 return 11;
             }
             finally
             {
                 logWriter?.Dispose();
-                TryCleanup(tempDir);
             }
         }
         finally
@@ -136,6 +104,10 @@ internal static class HeadlessRunner
             ConsoleAttach.Detach();
         }
     }
+
+    /// The arguments for the script, with the same default places as the wizard.
+    internal static HeadlessScriptArgs ResolveArguments(string[] args, string callerDirectory) =>
+        HeadlessPaths.Resolve(args, callerDirectory, AutoScratchPath.Generate(), AutoScratchPath.DefaultOutputIso());
 
     public static string BuildPwshArgLine(string ps1Path, string[] userArgs)
     {
@@ -148,45 +120,5 @@ internal static class HeadlessRunner
             sb.Append(ArgQuoting.QuoteIfNeeded(a));
         }
         return sb.ToString();
-    }
-
-    private static string ResolveExtractionDir()
-    {
-        var tempPath = Path.Combine(Path.GetTempPath(), $"tiny11options-{Environment.ProcessId}");
-        try
-        {
-            Directory.CreateDirectory(tempPath);
-            var probe = Path.Combine(tempPath, ".write-probe");
-            File.WriteAllText(probe, "");
-            File.Delete(probe);
-            return tempPath;
-        }
-        catch
-        {
-            // %TEMP% non-writable - fall back to %LOCALAPPDATA%
-            var fallback = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "tiny11options", "runtime", $"{Environment.ProcessId}");
-            Directory.CreateDirectory(fallback);
-            return fallback;
-        }
-    }
-
-    private static void TryCleanup(string dir)
-    {
-        try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
-        catch { /* non-fatal: %TEMP% reaped at reboot */ }
-    }
-
-    internal static IEnumerable<string> AllResources()
-    {
-        foreach (var r in StaticResources) yield return r;
-
-        var asm = typeof(HeadlessRunner).Assembly;
-        foreach (var name in asm.GetManifestResourceNames()
-                                 .Where(n => n.StartsWith("catalog/", StringComparison.OrdinalIgnoreCase)))
-        {
-            yield return name;
-        }
     }
 }
