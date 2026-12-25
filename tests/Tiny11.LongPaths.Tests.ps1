@@ -252,6 +252,39 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real links, roboco
         $sddl[0] | Should -Match '^O:BA.*D:P'     # P: nothing is inherited
         @([regex]::Matches($sddl[0], ';;;([^)]+)\)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique) | Should -Be @('BA', 'SY')
     }
+    It 'refuses a folder that somebody prepared: <What>' -ForEach @(
+        @{ What = 'the rights that %ProgramData% passes on'; Sddl = $null; Owner = $null; Ours = $false }
+        @{ What = 'users may write'; Sddl = 'O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x100116;;;BU)'; Owner = $null; Ours = $false }
+        @{ What = 'another owner, who can change the rights'; Sddl = 'O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)'; Owner = '*S-1-5-32-545'; Ours = $false }
+        @{ What = 'the control, with our rights'; Sddl = 'O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)'; Owner = $null; Ours = $true }
+    ) {
+        $dir = Join-Path $env:ProgramData "t11-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        try {
+            if ($Sddl) {
+                $acl = [System.Security.AccessControl.DirectorySecurity]::new()
+                $acl.SetSecurityDescriptorSddlForm($Sddl)
+                Set-Acl -LiteralPath $dir -AclObject $acl
+            }
+            if ($Owner) { $null = & (Join-Path $env:SystemRoot 'System32\icacls.exe') $dir '/setowner' $Owner; $LASTEXITCODE | Should -Be 0 }
+            $said = Invoke-Ps51 "& (Get-Module Tiny11.Hives) { param(`$Path) Test-AdminFolder -Path `$Path } '$dir'"
+            $said | Should -Be "$Ours"
+            # A link in it, into a work folder: it goes only when the folder is ours.
+            $mount = Join-Path $TestDrive "$([guid]::NewGuid())\mount"
+            New-Item -ItemType Directory -Force -Path $mount | Out-Null
+            Set-Content -LiteralPath "$mount.tiny11" -Value 'ours'
+            New-Item -ItemType Junction -Path (Join-Path $dir 'l') -Target $mount | Out-Null
+            Join-Path $dir 'l' | Should -Exist
+            Invoke-Ps51 'Remove-Tiny11ShortLink' | Should -BeNullOrEmpty
+            Test-Path -LiteralPath $dir | Should -Be (-not $Ours)
+            Test-Path -LiteralPath $mount | Should -BeTrue
+        } finally {
+            if (Test-Path -LiteralPath $dir) {
+                foreach ($link in Get-ChildItem -LiteralPath $dir -Force) { $link.Delete() }
+                [System.IO.Directory]::Delete($dir)
+            }
+        }
+    }
     It 'removes a folder of the image with a file at 303 characters, and leaves the target of a link in it' {
         $mount = New-MountPath -In $env:TEMP
         $null = New-LockedTree -At "$mount\Program Files (x86)\Microsoft\Edge" -FileLength 303 -LinkTo $script:out
