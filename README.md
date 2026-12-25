@@ -269,13 +269,15 @@ A PC can run one build at a time, whichever way it was started: a second one sto
 
 **The build's own folders.** A Standard build works in `tiny11` and `scratchdir` inside the scratch folder, a Core build in `source` and `mount`. Beside each one it puts a marker file, for example `source.tiny11`. The build and the cleanup delete only folders with a marker. If the scratch folder already has a folder of that name with files in it and no marker, the build stops before it writes anything: choose another scratch folder.
 
-**Canceling in the wizard.** "Cancel build" stops the build and everything it started. "Cancel build & clean up" also discards the mounted image and deletes the work folders; it is available once the Windows image is mounted. After a plain cancel or a failed build, the same cleanup is offered as "Run cleanup automatically" while the image is still mounted, with the commands to do it by hand below it. A build canceled earlier, while the ISO is being copied, leaves the copied files in the scratch folder. The next build with the same scratch folder clears them.
+**Canceling in the wizard.** "Cancel build" stops the build and everything it started. "Cancel build & clean up" also deletes the work folders, and first discards the Windows image if one is mounted. Both work from the start of the build; if nothing has been copied yet, there is nothing to delete, and the second one only cancels. After a plain cancel or a failed build that left work folders behind, the same cleanup is offered as "Run cleanup automatically", with the commands to do it by hand below it.
 
-**Closing the window during a build** asks first. "Yes" cancels the build, cleans up as above and closes. If that fails, the window stays open and shows why. If the app itself is ended from outside, Windows ends the build with it, without a cleanup.
+If you skip the cleanup, the files stay, often several GB. The next build with the same scratch folder clears them, but the app suggests a new scratch folder each time it starts.
+
+**Closing the window during a build** asks first. "Yes" cancels the build, deletes any work folders it left, as above, and closes. If that fails, the window stays open and shows why. If the app itself is ended from outside, Windows ends the build with it, without a cleanup.
 
 **When the cleanup stops with "REBOOT REQUIRED"**, Windows still holds the image. Restart the PC, then build again with the same scratch folder: the build discards the old image first.
 
-**After a finished build**, Standard has already deleted its work folders. Core leaves its folders, which are several GB: "Clean up scratch directory" on the Build complete card removes them. The finished ISO is safe, because the cleanup refuses to run when the ISO is inside a folder it would delete.
+**After a finished build**, the Build complete card shows "Clean up scratch directory" if work folders are left. A Core build leaves them, several GB; a Standard build deletes its own, so the button appears only when that failed. The finished ISO is safe, because the cleanup refuses to run when the ISO is inside a folder it would delete.
 
 **Folders left by version 1.0.31 or older** have no marker, so nothing deletes them for you. Delete them yourself, but look into `scratchdir` or `mount` first. If it is not empty, an image may still be mounted there: restart the PC, run `dism /Unmount-Image /MountDir:"<that folder>" /Discard` in an elevated terminal, and delete both folders when it is empty. The older suggested scratch folders are in `<Documents>\tiny11_outputs`, next to your finished ISOs.
 
