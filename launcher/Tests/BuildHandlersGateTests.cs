@@ -81,4 +81,51 @@ public sealed class BuildHandlersGateTests : IDisposable
         Assert.Null(await start);
         Assert.Equal(UpdateStart.Started, _gate.TryBeginUpdate());
     }
+
+    [Fact]
+    public async Task ASecondStart_IsRefusedWhileTheFirstOneStillPrepares()
+    {
+        var dismount = new TaskCompletionSource();
+        var starter = new FakeStarter();
+        var handler = new BuildHandlers(_bridge, _resources, _gate, starter);
+        typeof(BuildHandlers).GetField("_pendingDismount", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(handler, dismount.Task);
+
+        var first = handler.HandleAsync("start-build", BuildPayload());
+        var second = handler.HandleAsync("start-build", BuildPayload());
+        Assert.True(second.IsCompleted, "It must be refused at once.");
+        Assert.Equal("handler-error", (await second)!.Type);
+
+        dismount.SetResult();
+        Assert.Equal("build-started", (await first)!.Type);
+        Assert.Single(starter.Children);
+    }
+
+    [Theory]
+    [InlineData("refused")]
+    [InlineData("update")]
+    [InlineData("canceled")]
+    [InlineData("failed")]
+    public async Task AStartThatComesToNothing_LeavesTheSlotFree(string why)
+    {
+        var starter = new FakeStarter();
+        var handler = new BuildHandlers(_bridge, _resources, _gate, starter);
+        var payload = BuildPayload();
+        if (why == "refused") payload["outputIso"] = "";
+        if (why == "update") _gate.TryBeginUpdate();
+        if (why == "failed") starter.Fails = true;
+        var dismount = new TaskCompletionSource();
+        if (why == "canceled")
+            typeof(BuildHandlers).GetField("_pendingDismount", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(handler, dismount.Task);
+
+        var start = handler.HandleAsync("start-build", payload);
+        if (why == "canceled") await handler.HandleAsync("cancel-build", null);
+        dismount.SetResult();
+        if (why == "failed") await Assert.ThrowsAnyAsync<Exception>(() => start);
+        else Assert.NotEqual("build-started", (await start)?.Type);
+        Assert.Empty(starter.Children);
+
+        if (why == "update") _gate.EndUpdate();
+        starter.Fails = false;
+        Assert.Equal("build-started", (await handler.HandleAsync("start-build", BuildPayload()))!.Type);
+    }
 }

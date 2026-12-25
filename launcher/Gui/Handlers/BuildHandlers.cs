@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using Tiny11Options.Launcher.Gui.Bridge;
 using Tiny11Options.Launcher.Subprocess;
@@ -34,6 +35,9 @@ public class BuildHandlers : IBridgeHandler
 
     private static readonly TimeSpan StopPatience = TimeSpan.FromSeconds(15);
 
+    private const string AlreadyBuilding = "a build is already in progress";
+
+    private int _starting;  // 1 from the start request until its process runs or it is refused
     private IChildProcess? _activeBuild;
     private Task _finishing = Task.CompletedTask;
     // Persisted from start-build so CancelAsync / FinishBuildAsync can dismount
@@ -57,10 +61,17 @@ public class BuildHandlers : IBridgeHandler
     {
         if (type == "cancel-build") return await CancelAsync();
 
+        // Taken before the first wait, so a second request cannot get past the check while the first one still prepares.
+        if (Interlocked.Exchange(ref _starting, 1) != 0) return Error(AlreadyBuilding);
+        try { return await StartAsync(payload); }
+        finally { Volatile.Write(ref _starting, 0); }
+    }
+
+    private async Task<Bridge.BridgeMessage?> StartAsync(JsonObject? payload)
+    {
         // Cleared when the last build's exit has been dealt with, which is later than the exit itself. A build started
         // in between would reset the flags below and receive the old one's "exited with code -1".
-        if (_activeBuild is not null)
-            return Error("a build is already in progress");
+        if (_activeBuild is not null) return Error(AlreadyBuilding);
 
         // PORTED: tiny11maker.ps1:271-278 (legacy `build` worker payload reads).
         // Legacy reads source / imageIndex / scratchDir / outputPath / unmountSource /
@@ -87,7 +98,7 @@ public class BuildHandlers : IBridgeHandler
 
         // Reset per-run flags BEFORE spawning the build process so a prior cancelled
         // run's flag state doesn't bleed into this one. Without the reset,
-        // _terminalMarkerSeen=true (set by a prior cancel) would persist and the
+        // _terminalMarkerSeen=true (set by a prior cancel) would persist and
         // FinishBuildAsync would silently skip on a legitimate post-reset crash.
         _terminalMarkerSeen = false;
         _cancelRequested = false;
