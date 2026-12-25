@@ -29,6 +29,37 @@ function Invoke-RegistryAction {
     }
 }
 
+function ConvertTo-OnlineRegistryValue {
+    # Reads a catalog value the way reg.exe reads the same text in the offline build, so both
+    # passes write the same data: DWORD and QWORD are unsigned, in decimal or 0x hex; BINARY is
+    # hex pairs (spaces between them are allowed); MULTI_SZ is separated by \0.
+    # Set-ItemProperty wants the signed Int32/Int64 with the same bits.
+    param([Parameter(Mandatory)][string]$ValueType, [AllowEmptyString()][string]$Value)
+    try {
+        switch ($ValueType) {
+            'REG_DWORD' {
+                $number = if ($Value -match '^0x') { [Convert]::ToUInt32($Value, 16) } else { [uint32]::Parse($Value) }
+                return [BitConverter]::ToInt32([BitConverter]::GetBytes($number), 0)
+            }
+            'REG_QWORD' {
+                $number = if ($Value -match '^0x') { [Convert]::ToUInt64($Value, 16) } else { [uint64]::Parse($Value) }
+                return [BitConverter]::ToInt64([BitConverter]::GetBytes($number), 0)
+            }
+            'REG_BINARY' {
+                $hex = $Value -replace '\s', ''
+                if ($hex.Length % 2) { throw 'odd number of hex digits' }
+                $bytes = New-Object byte[] ($hex.Length / 2)
+                for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = [Convert]::ToByte($hex.Substring(2 * $i, 2), 16) }
+                return , $bytes
+            }
+            'REG_MULTI_SZ' { return , [string[]]($Value -split '\\0') }
+            default        { return $Value }
+        }
+    } catch {
+        throw "'$Value' is not a valid $ValueType value: $($_.Exception.Message)"
+    }
+}
+
 function Get-Tiny11RegistryOnlineCommand {
     [CmdletBinding()]
     param([Parameter(Mandatory)] $Action)
@@ -47,6 +78,11 @@ function Get-Tiny11RegistryOnlineCommand {
 
     $isNtUser = ($Action.hive -eq 'NTUSER')
 
+    # The catalog names ControlSet001, the only set an offline image has. A running Windows can be
+    # on another number, and CurrentControlSet always points at the one in use.
+    $key = $Action.key
+    if ($Action.hive -eq 'SYSTEM') { $key = $key -replace '^ControlSet001(?=\\|$)', 'CurrentControlSet' }
+
     switch ($Action.op) {
         'set' {
             $type = switch ($Action.valueType) {
@@ -58,13 +94,7 @@ function Get-Tiny11RegistryOnlineCommand {
                 'REG_MULTI_SZ'  { 'MultiString' }
                 default         { throw "Unknown registry valueType: $($Action.valueType)" }
             }
-            $parsedValue = switch ($Action.valueType) {
-                'REG_DWORD'    { [int]   $Action.value }
-                'REG_QWORD'    { [long]  $Action.value }
-                'REG_BINARY'   { ,([byte[]] (-split ($Action.value) | ForEach-Object { [Convert]::ToByte($_, 16) })) }
-                'REG_MULTI_SZ' { ,([string[]] ($Action.value -split '\|')) }
-                default        { [string]$Action.value }
-            }
+            $parsedValue = ConvertTo-OnlineRegistryValue -ValueType $Action.valueType -Value ([string]$Action.value)
 
             if ($isNtUser) {
                 ,([pscustomobject]@{
@@ -75,8 +105,8 @@ function Get-Tiny11RegistryOnlineCommand {
             } else {
                 ,([pscustomobject]@{
                     Kind = 'Set-RegistryValue'
-                    Args = [ordered]@{ KeyPath = "$hivePrefix\$($Action.key)"; Name = $Action.name; Type = $type; Value = $parsedValue }
-                    Description = "Set $hivePrefix\$($Action.key)!$($Action.name) = $($Action.value)"
+                    Args = [ordered]@{ KeyPath = "$hivePrefix\$key"; Name = $Action.name; Type = $type; Value = $parsedValue }
+                    Description = "Set $hivePrefix\$key!$($Action.name) = $($Action.value)"
                 })
             }
         }
@@ -90,8 +120,8 @@ function Get-Tiny11RegistryOnlineCommand {
             } else {
                 ,([pscustomobject]@{
                     Kind = 'Remove-RegistryKey'
-                    Args = [ordered]@{ KeyPath = "$hivePrefix\$($Action.key)" }
-                    Description = "Remove $hivePrefix\$($Action.key)"
+                    Args = [ordered]@{ KeyPath = "$hivePrefix\$key" }
+                    Description = "Remove $hivePrefix\$key"
                 })
             }
         }

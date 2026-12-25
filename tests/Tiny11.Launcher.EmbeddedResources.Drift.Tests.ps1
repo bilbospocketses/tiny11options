@@ -89,7 +89,7 @@ Describe 'launcher/tiny11options.Launcher.csproj <EmbeddedResource> drift' {
 
     It 'autounattend.template.xml is embedded' {
         $script:embeddedIncludes | Should -Contain '..\autounattend.template.xml' `
-            -Because 'autounattend.template.xml is required by Get-Tiny11AutounattendTemplate 3-tier acquisition (local file -> network fetch -> embedded fallback). Without it the launcher misses the embedded-fallback resource.'
+            -Because 'autounattend.template.xml is the file Get-Tiny11AutounattendTemplate reads first. Without it the build falls back to the copy inside Tiny11.Autounattend.psm1.'
     }
 
     It 'every entry in $intentionallyNotEmbedded still exists on disk' {

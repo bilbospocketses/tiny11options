@@ -30,7 +30,8 @@ param()
 
 $ErrorActionPreference = 'Stop'
 
-# 52 catalog provisioned-appx package prefixes (Worker default removes all).
+# 52 catalog provisioned-appx package names (Worker default removes all). The cleanup script
+# matches the whole name, so these checks do too.
 # Grouped by category to match catalog/catalog.json ordering.
 $expected = @(
     # store-apps (33)
@@ -41,7 +42,7 @@ $expected = @(
     'Microsoft.BingNews',
     'Microsoft.BingSearch',
     'Microsoft.BingWeather',
-    'Microsoft.Windows.CrossDevice',
+    'MicrosoftWindows.CrossDevice',
     'Microsoft.GetHelp',
     'Microsoft.Getstarted',
     'Microsoft.Microsoft3DViewer',
@@ -103,7 +104,7 @@ Write-Host ''
 # Arm 1: Get-AppxPackage -AllUsers (currently installed for any user).
 Write-Host '[1/2] Get-AppxPackage -AllUsers ...'
 $installedNames = Get-AppxPackage -AllUsers | Select-Object -ExpandProperty Name -Unique
-$stillInstalled = @($expected | Where-Object { $installedNames -match [regex]::Escape($_) })
+$stillInstalled = @($expected | Where-Object { $installedNames -contains $_ })
 
 if ($stillInstalled.Count -gt 0) {
     Write-Host '      STILL PRESENT (cleanup did not remove these):' -ForegroundColor Yellow
@@ -116,7 +117,7 @@ if ($stillInstalled.Count -gt 0) {
 Write-Host ''
 Write-Host '[2/2] Get-AppxProvisionedPackage -Online ...'
 $provNames = Get-AppxProvisionedPackage -Online | Select-Object -ExpandProperty DisplayName -Unique
-$stillProvisioned = @($expected | Where-Object { $provNames -match [regex]::Escape($_) })
+$stillProvisioned = @($expected | Where-Object { $provNames -contains $_ })
 
 if ($stillProvisioned.Count -gt 0) {
     Write-Host '      STILL PROVISIONED (would be restaged for new users):' -ForegroundColor Yellow

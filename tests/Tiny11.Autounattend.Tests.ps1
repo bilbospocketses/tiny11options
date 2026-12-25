@@ -52,6 +52,12 @@ Describe "Get-Tiny11AutounattendBindings" {
         $b['IMAGE_INDEX']                 | Should -Be '6'
     }
 
+    It "binds ARCH to amd64 unless the caller names arm64 (S-17)" {
+        (Get-Tiny11AutounattendBindings -ResolvedSelections @{} -ImageIndex 1)['ARCH']                      | Should -Be 'amd64'
+        (Get-Tiny11AutounattendBindings -ResolvedSelections @{} -ImageIndex 1 -Architecture arm64)['ARCH'] | Should -Be 'arm64'
+        { Get-Tiny11AutounattendBindings -ResolvedSelections @{} -ImageIndex 1 -Architecture x86 } | Should -Throw '*Architecture*'
+    }
+
     It "defaults COMPACT_INSTALL to true (Compact OS on by default)" {
         $selections = New-Tiny11Selections    -Catalog $script:catalog
         $resolved   = Resolve-Tiny11Selections -Catalog $script:catalog -Selections $selections

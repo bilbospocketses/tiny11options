@@ -92,6 +92,10 @@ jobs:
       - name: Test (xUnit)
         run: dotnet test launcher/Tests/tiny11options.Launcher.Tests.csproj -c Release --no-build --logger "trx;LogFileName=test-results.trx"
 
+      - name: Check that no xUnit test was skipped
+        shell: pwsh
+        run: ./.github/scripts/assert-trx-all-passed.ps1 -Path launcher/Tests/TestResults/test-results.trx
+
       - name: Test (Pester)
         shell: pwsh
         # tests/Run-Tests.ps1 owns the Pester version (its PESTER_PIN line). Read it from

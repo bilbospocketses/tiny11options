@@ -20,6 +20,16 @@ Describe 'New-Tiny11PostBootSetupCompleteScript' {
     It 'self-deletes via del /F /Q "%~f0"' {
         $script:cmd | Should -Match 'del /F /Q "%~f0"'
     }
+    It 'starts with the shared opening that lets only one copy run at a time' {
+        $script:cmd | Should -Match '^@echo off'
+        $script:cmd.Replace("`r`n", "`n").StartsWith((New-Tiny11SetupCompleteOpening).Replace("`r`n", "`n")) | Should -BeTrue
+        New-Tiny11SetupCompleteOpening | Should -Match '9>"%~dp0tiny11-setup\.lock" call "%~f0" locked'
+    }
+    It 'runs the image''s own SetupComplete.cmd before anything of ours' {
+        $own = $script:cmd.IndexOf('cmd.exe /d /c ""%~dp0SetupComplete.orig.cmd""')
+        $own | Should -BeGreaterThan -1
+        $own | Should -BeLessThan $script:cmd.IndexOf('schtasks /create')
+    }
     It 'is pure ASCII' {
         ($script:cmd.ToCharArray() | Where-Object { [int]$_ -gt 127 }).Count | Should -Be 0
     }

@@ -6,7 +6,7 @@ This project is a standalone fork; we do not contribute back to the upstream `nt
 
 ## Prerequisites
 
-- **PowerShell 5.1** (Windows built-in) — the legacy `tiny11maker.ps1` + `tiny11Coremaker.ps1` runtimes target Windows PowerShell, not PowerShell 7+
+- **PowerShell 5.1** (Windows built-in) — the app runs every build in it, so the build scripts and `src/` modules must work there, not only in PowerShell 7+
 - **.NET 10 SDK** (pinned via `global.json`) — install the matching SDK from [dotnet.microsoft.com](https://dotnet.microsoft.com/download)
 - **WebView2 Runtime** — bundled with modern Windows 11 / Edge; install from Microsoft if missing for older hosts
 - **Pester 6.1.0** — pinned in `tests/Run-Tests.ps1` (its `PESTER_PIN` line; CI reads the same line). Install via `Install-Module -Name Pester -RequiredVersion 6.1.0`
@@ -23,13 +23,13 @@ dotnet build tiny11options.sln -c Release
 
 For local development, the launcher runs the WebView2 UI plus the PowerShell modules; launch it via `dotnet run --project launcher/tiny11options.Launcher.csproj`.
 
-The legacy PowerShell path (no UI) still works for direct CLI use:
+To build an ISO from a checkout without the launcher, use the command-line script, from an elevated Windows PowerShell terminal:
 
 ```powershell
-pwsh -NoProfile -File tiny11maker.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tiny11maker.ps1 -Source "C:\path\to\Win11.iso" -Edition "Windows 11 Pro" -OutputPath "C:\out\tiny11.iso" -NonInteractive
 ```
 
-**Prerequisite for the legacy PS path:** the WPF wizard imports `Tiny11.WebView2.psm1`, which loads Microsoft.Web.WebView2 DLLs from the NuGet global packages folder (`%USERPROFILE%\.nuget\packages\microsoft.web.webview2\<version>\`). Run `dotnet restore launcher/tiny11options.Launcher.csproj` once before invoking `tiny11maker.ps1` to populate the cache. The .NET launcher (`tiny11options.exe`) bundles these DLLs into the published single-file binary, so production users never need this restore step — it only applies when running the legacy PS path from a source checkout.
+It opens no window; the wizard is in the launcher only.
 
 ## Development Workflow
 
@@ -39,14 +39,14 @@ dotnet test launcher/Tests/tiny11options.Launcher.Tests.csproj -c Release  # xUn
 pwsh -NoProfile -File tests/Run-Tests.ps1            # Pester (PowerShell module tests)
 ```
 
-The Pester runner re-launches itself in a fresh `pwsh -NoProfile -NonInteractive` and imports exactly the pinned Pester (6.1.0), so an already-loaded Pester in your shell cannot win over the pin and the suite cannot silently drift to whatever the gallery calls latest. `-PesterVersion` trials a newer engine without editing the pin.
+The Pester runner re-launches itself in a fresh `pwsh -NoProfile -NonInteractive` and imports exactly the pinned Pester (6.1.0), so an already-loaded Pester in your shell cannot win over the pin and the suite cannot silently drift to whatever the gallery calls latest. `-PesterVersion` trials a newer engine without editing the pin. A skipped or inconclusive test fails the run. The `Synthetic` tests need administrator rights: without them, run with `-ExcludeTag Synthetic`.
 
 ## Project Structure
 
 ```
 tiny11options/
-├── tiny11maker.ps1                  Legacy CLI entrypoint (full ISO build)
-├── tiny11Coremaker.ps1              Legacy CLI entrypoint (Core variant)
+├── tiny11maker.ps1                  Command-line build (no window)
+├── tiny11Coremaker.ps1              Reference copy of the upstream Core script; refuses to run
 ├── tiny11maker-from-config.ps1      Headless / config-driven build
 ├── tiny11Coremaker-from-config.ps1  Headless / config-driven Core build
 ├── tiny11-iso-validate.ps1          ISO sanity check
@@ -54,7 +54,7 @@ tiny11options/
 ├── tiny11-cancel-cleanup.ps1        Scratch cleanup on cancellation
 ├── autounattend.template.xml        Bundled autounattend template (embedded in the exe; no runtime fetch as of v1.0.28)
 ├── catalog/                         Removal lists, registry tweaks, capability deprovisioning data
-├── config/                          Default JSON profiles consumed by the GUI + headless flows
+├── config/                          Example JSON profiles for -Config and "Load profile"; nothing loads them by itself
 ├── src/                             PowerShell modules (Tiny11.*.psm1)
 ├── ui/                              WebView2 UI assets (index.html, app.js, style.css)
 ├── launcher/                        .NET 10 WebView2 host
@@ -70,7 +70,7 @@ tiny11options/
 - **C# 13 / .NET 10:** nullable reference types enabled; file-scoped namespaces; primary constructors welcome; `dotnet format` clean before commit
 - **No PowerShell string interpolation into native commands** — use parameter binding / argument arrays; `Invoke-RegCommand` (in `src/Tiny11.Hives.psm1`) wraps `reg.exe` safely
 - **Offline registry hives: `reg.exe` only — never the .NET registry provider.** Read/write loaded offline hives via `reg.exe` (`Invoke-RegCommand` / `Get-Tiny11RegValueNames` / `Test-Tiny11HiveLoaded`), never `Get-Item`/`Set-ItemProperty`/`Test-Path` on `HKLM:\z*`. The provider caches an in-process hive handle that survives `reg unload` and locks `Dismount-WindowsImage -Save` ("being used by another process"). Enforced by `tests/Tiny11.OfflineHive.NoProvider.Drift.Tests.ps1`. Build-process `reg.exe`/`dism.exe`/`robocopy.exe` resolve from the absolute `%SystemRoot%\System32` path (`Get-Tiny11RegExePath` / `Get-Tiny11DismExePath`), not `%PATH%`.
-- **Logging:** use the launcher's bridge-routed logger; do not `Write-Host` in PS modules (breaks the UI bridge); use `Write-BridgeLog -Level Info/Warning/Error`
+- **Logging:** do not `Write-Host` in PS modules: the launcher reads the build's standard output as JSON lines. Report progress through the `-ProgressCallback` the pipeline passes in; the wrapper scripts turn it into those lines (`Write-Marker`). In Core code, `Write-CoreLog` writes to the build log
 - **No AI-generated attribution lines** in commit messages
 
 ## Tests
