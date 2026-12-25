@@ -12,7 +12,7 @@ internal sealed record HeadlessScriptArgs(string[] Args, string ScratchDir, stri
 
 // tiny11maker.ps1 runs from a folder of the launcher that all its runs share. The script's
 // own defaults for -ScratchDir and -OutputPath are next to the script, and neither the
-// work folders nor the ISO belong there. The two defaults are therefore always
+// work folders nor the ISO belong there. Both values are therefore always
 // passed explicitly, and every path is made absolute against the caller's directory.
 //
 // -NonInteractive is added when it is missing: a headless run has no window to fall back
@@ -55,8 +55,11 @@ internal static class HeadlessPaths
             result[at.Index] = args[at.Index][..at.Offset] + MakeAbsolute(value, callerDirectory);
         }
 
+        var ownScratch = bound.TryGetValue("ScratchDir", out var given) && !string.IsNullOrWhiteSpace(result[given.Index][given.Offset..]);
         var scratch = Default("ScratchDir", MakeAbsolute(defaultScratchDir, callerDirectory));
-        Default("OutputPath", MakeAbsolute(defaultOutputPath, callerDirectory));
+        // With a scratch folder of the caller's choice, the ISO goes into it, as up to v1.0.31: that drive may have been
+        // picked because the system drive is too small. The build and its cleanup delete only their own folders in there.
+        Default("OutputPath", ownScratch ? Path.Combine(scratch, "tiny11.iso") : MakeAbsolute(defaultOutputPath, callerDirectory));
         if (!switches.Contains("NonInteractive")) result.Add("-NonInteractive");
 
         var source = bound.TryGetValue("Source", out var s) ? result[s.Index][s.Offset..] : null;

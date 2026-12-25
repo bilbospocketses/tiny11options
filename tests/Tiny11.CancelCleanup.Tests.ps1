@@ -66,6 +66,14 @@ Describe 'tiny11-cancel-cleanup.ps1 -- behavior' {
             'unlock')
         $sim.wimThereAtLastDism | Should -BeTrue
     }
+    It 'leaves everything else in the scratch folder alone, an ISO from an earlier build for example' {
+        $iso = Join-Path (Split-Path -Parent $sim.mount) 'tiny11.iso'
+        Set-Content -LiteralPath $iso -Value 'an earlier iso'
+        Invoke-Cleanup
+        $script:last.type | Should -Be 'cleanup-complete'
+        $sim.mount, $sim.source | Should -Not -Exist
+        Get-Content -LiteralPath $iso | Should -Be 'an earlier iso'
+    }
     It 'cleans up below a user name with an accent, and writes every marker in plain ASCII' {
         $user = Join-Path $TestDrive "Jos$([char]0xE9) $([guid]::NewGuid())"
         $sim.mount, $sim.source = (Join-Path $user 'mount'), (Join-Path $user 'source')

@@ -112,6 +112,15 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         $script:sim.log.IndexOf('oscdimg-resolve') | Should -BeLessThan $script:sim.log.IndexOf('mount-source')
         $script:sim.outDirThere | Should -BeTrue
     }
+    It 'leaves an ISO that goes into the scratch folder itself' {
+        # Where a headless build with -ScratchDir and no -OutputPath puts it.
+        $iso = Join-Path $script:scratch 'tiny11.iso'
+        Mock -ModuleName Tiny11.Worker Invoke-Tiny11Oscdimg { Set-Content -LiteralPath $OutputPath -Value 'the iso' }
+        Invoke-Sim -With @{ OutputPath = $iso }
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:tiny, $script:mount | Should -Not -Exist
+        Get-Content -LiteralPath $iso | Should -Be 'the iso'
+    }
     It 'refuses an output path inside a folder it is going to delete' {
         Invoke-Sim -With @{ OutputPath = (Join-Path $script:tiny 'my.iso') }
         $script:sim.error | Should -Match 'my\.iso.*a folder the build deletes'
