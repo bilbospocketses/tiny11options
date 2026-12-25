@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
 using Tiny11Options.Launcher.Gui.Bridge;
 using Tiny11Options.Launcher.Subprocess;
@@ -13,85 +14,64 @@ public class BuildHandlers : IBridgeHandler
 {
     private readonly Bridge.Bridge _bridge;
     private readonly string _resourcesDir;
+    private readonly ActivityGate _gate;
+    private readonly IChildStarter _starter;
 
-    public BuildHandlers(Bridge.Bridge bridge, string resourcesDir)
+    public BuildHandlers(Bridge.Bridge bridge, string resourcesDir, ActivityGate? gate = null, IChildStarter? starter = null)
     {
         _bridge = bridge;
         _resourcesDir = resourcesDir;
+        _gate = gate ?? new ActivityGate();
+        _starter = starter ?? new ChildStarter();
     }
+
+    /// Until the build's process has ended and its last output has been dealt with.
+    public bool IsBuilding => _activeBuild is not null;
+
+    /// The work folders of the last build, from the first mount on. What a cleanup needs.
+    public (string MountDir, string SourceDir)? LastMount { get; private set; }
 
     public IEnumerable<string> HandledTypes => new[] { "start-build", "cancel-build" };
 
-    private Process? _activeBuild;
-    // Persisted from start-build so cancel-build / stderr-fallback can dismount
+    private static readonly TimeSpan StopPatience = TimeSpan.FromSeconds(15);
+
+    private const string AlreadyBuilding = "a build is already in progress";
+
+    private int _starting;  // 1 from the start request until its process runs or it is refused
+    private IChildProcess? _activeBuild;
+    private Task _finishing = Task.CompletedTask;
+    // Persisted from start-build so CancelAsync / FinishBuildAsync can dismount
     // the source ISO if the build process was killed mid-preflight (before its
-    // own try/finally Dismount-Tiny11Source ran). Process.Kill bypasses finally
+    // own try/finally Dismount-Tiny11Source ran). Ending a process bypasses its finally
     // blocks entirely, so without this catch-all the user is left with a phantom
     // virtual drive until they reboot or manually dismount.
     private string _activeSource = "";
+    // The dismount a cancel started. The next build waits for it, or it would dismount that build's source.
+    private Task _pendingDismount = Task.CompletedTask;
 
     // A13 (v1.0.3): optional per-build log writer. Opened in start-build when
     // the Step 1 "Log build output" checkbox is on (logBuildOutput=true in the
-    // payload), teed from ForwardJsonLine on every JSON marker, closed in the
-    // stderr-fallback Task's finally block (covers normal completion, errors,
-    // cancellation, and abnormal exits in one place). _logLock serializes the
-    // three writer threads: stdout reader (ForwardJsonLine), stderr-fallback,
-    // and the cancel handler on the WebView2 message-pump thread.
+    // payload). Gets every marker, and as it came every other line the build
+    // prints, stderr included: that is where the scripts' tools report trouble.
+    // Closed in FinishBuildAsync. _logLock serializes the writer threads.
     private StreamWriter? _activeLogWriter;
     private readonly object _logLock = new();
 
     public async Task<Bridge.BridgeMessage?> HandleAsync(string type, JsonObject? payload)
     {
-        if (type == "cancel-build")
-        {
-            // PORTED: tiny11maker.ps1:289 (legacy `cancel` handler). Legacy used a
-            // CancellationTokenSource on the runspace worker; the worker observed
-            // cancellation and posted build-error {message="...cancelled..."}, which
-            // JS handles via its existing build-error path (renders error screen).
-            // We emulate that by sending build-error directly here so JS doesn't
-            // need a separate build-cancelled handler -- and the wizard exits the
-            // progress state cleanly. The Process.Kill stops the actual work; this
-            // bridge message stops the UI hang.
-            //
-            // CRITICAL ORDER: set _terminalMarkerSeen + _cancelRequested BEFORE Kill().
-            // Kill(entireProcessTree: true) walks the process tree signalling each
-            // child and can block briefly; during that window, the stderr-fallback
-            // Task awaiting WaitForExitAsync can wake up the instant the root process
-            // dies, run its !_terminalMarkerSeen check, see false, and fire a
-            // spurious "Build process exited with code -1 and no output" build-error
-            // that overwrites the friendly "Build cancelled by user." message in JS.
-            // Setting both flags first closes that race window; _cancelRequested is
-            // the belt-and-suspenders guard the fallback uses to convert any
-            // post-cancel build-error into the cancel message even if the timing
-            // somehow still slips. C5g iteration-4 regression: 2026-05-12.
-            _terminalMarkerSeen = true;
-            _cancelRequested = true;
-            // Kill can throw InvalidOperationException (process already exited
-            // between our HasExited checks elsewhere and this call) or
-            // Win32Exception (rare AccessDenied on locked-down child). Swallow:
-            // flags are already set; we still need to fire dismount + return the
-            // friendly build-error below. Without this catch the exception would
-            // propagate to the bridge dispatcher and JS would see no build-error,
-            // leaving the UI stuck on the progress screen.
-            try { _activeBuild?.Kill(entireProcessTree: true); }
-            catch { /* see note above */ }
-            // Catch-all: dismount the source ISO if the build was cancelled mid-
-            // preflight (Phase 1 mounts the ISO, copies to scratch, dismounts in
-            // a try/finally -- but Process.Kill bypasses finally entirely, so a
-            // cancel during the copy leaves the ISO mounted to a phantom drive).
-            // Idempotent: silently no-ops if the ISO isn't currently attached.
-            // Fire-and-forget so the UI thread isn't blocked by the 10s timeout.
-            // See DismountSourceIsoIfApplicable XML comment for the accepted-race note.
-            _ = DismountSourceIsoIfApplicable();
-            return new Bridge.BridgeMessage
-            {
-                Type = "build-error",
-                Payload = new JsonObject { ["message"] = "Build cancelled by user." },
-            };
-        }
+        if (type == "cancel-build") return await CancelAsync();
 
-        if (_activeBuild is { HasExited: false })
-            return Error("a build is already in progress");
+        // Taken before the first wait, so a second request cannot get past the check while the first one still prepares.
+        if (Interlocked.Exchange(ref _starting, 1) != 0) return Error(AlreadyBuilding);
+        try { return await StartAsync(payload); }
+        finally { Volatile.Write(ref _starting, 0); }
+    }
+
+    private async Task<Bridge.BridgeMessage?> StartAsync(JsonObject? payload)
+    {
+        // Cleared when the last build's exit has been dealt with, which is later than the exit itself. A build started
+        // in between would reset the flags below and receive the old one's "exited with code -1".
+        if (_activeBuild is not null) return Error(AlreadyBuilding);
 
         // PORTED: tiny11maker.ps1:271-278 (legacy `build` worker payload reads).
         // Legacy reads source / imageIndex / scratchDir / outputPath / unmountSource /
@@ -112,14 +92,18 @@ public class BuildHandlers : IBridgeHandler
             return Error("Output ISO path is required. Set the Output ISO field on the Build step before clicking Build ISO.");
         if (string.IsNullOrWhiteSpace(src))
             return Error("Source path is required. Choose an ISO or DVD on Step 1 before building.");
+        if (PathValidationHandlers.OutputConflict(outputIso, src, scratchDir) is { } conflict)
+            return Error(conflict);
+        PathValidationHandlers.CreateDefaultOutputFolder(outputIso);
 
         // Reset per-run flags BEFORE spawning the build process so a prior cancelled
         // run's flag state doesn't bleed into this one. Without the reset,
-        // _terminalMarkerSeen=true (set by a prior cancel) would persist and the
-        // stderr-fallback would silently skip on a legitimate post-reset crash.
+        // _terminalMarkerSeen=true (set by a prior cancel) would persist and
+        // FinishBuildAsync would silently skip on a legitimate post-reset crash.
         _terminalMarkerSeen = false;
         _cancelRequested = false;
         _activeSource = src;
+        LastMount = null;
         var unmountSource = payload?["unmountSource"]?.GetValue<bool>() ?? false;
         var fastBuild = payload?["fastBuild"]?.GetValue<bool>() ?? false;
         var installPostBootCleanup = payload?["installPostBootCleanup"]?.GetValue<bool>() ?? true;
@@ -150,15 +134,24 @@ public class BuildHandlers : IBridgeHandler
         }
 
         string psArgs;
+        string? configPath = null;
         if (coreMode)
         {
             psArgs = BuildCoreArgs(_resourcesDir, src, outputIso, scratchDir, imageIndex, editionName, unmountSource, enableNet35, fastBuild, installPostBootCleanup);
         }
         else
         {
-            var configPath = Path.Combine(_resourcesDir, $"build-config-{Guid.NewGuid():N}.json");
+            configPath = Path.Combine(_resourcesDir, $"build-config-{Guid.NewGuid():N}.json");
             await File.WriteAllTextAsync(configPath, payload?.ToJsonString() ?? "{}");
             psArgs = BuildStandardArgs(_resourcesDir, configPath, src, outputIso, scratchDir, imageIndex, editionName, unmountSource, fastBuild, installPostBootCleanup);
+        }
+
+        await _pendingDismount;
+        // Canceled during one of the waits above: the page has its answer, and nothing may start now.
+        if (_cancelRequested || !_gate.TryBeginJob())
+        {
+            TryDelete(configPath);
+            return _cancelRequested ? null : Error(ActivityGate.UpdateRunning);
         }
 
         // A13: open the build log writer BEFORE Process.Start. A failure to open
@@ -166,9 +159,8 @@ public class BuildHandlers : IBridgeHandler
         // build-progress stream so the user sees it without aborting the build.
         // Path resolves via BuildLogPathResolver (scratchDir/tiny11build.log,
         // falling back to %TEMP%/tiny11build.log when scratchDir is blank).
-        // Defensive: dispose any leaked writer from a prior failed Process.Start
-        // before opening a fresh one (the stderr-fallback finally only closes
-        // the writer when a Process actually started).
+        // Defensive: dispose any leaked writer from a prior failed start
+        // before opening a fresh one.
         CloseActiveLog(null);
         if (logBuildOutput)
         {
@@ -206,149 +198,107 @@ public class BuildHandlers : IBridgeHandler
 
         var psi = new ProcessStartInfo
         {
-            FileName = "powershell.exe",
+            FileName = SystemTools.PowerShell,
             Arguments = psArgs,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
             WorkingDirectory = _resourcesDir,
         };
 
+        IChildProcess build;
         try
         {
-            _activeBuild = Process.Start(psi);
+            // The wrapper writes ALL bridge traffic (build-progress, build-complete,
+            // build-error) to STDOUT; a single forwarder routes it by `type`.
+            // The build ends with the launcher: without a window nobody could
+            // follow or cancel it, and the next build would collide with it.
+            build = _starter.Start(psi, ForwardJsonLine, line => WriteToLog("[stderr] " + line), endsWithLauncher: true);
         }
         catch
         {
-            // Close the log writer before re-throwing so we don't leak the file
-            // handle into the bridge dispatcher's exception path. The bridge
-            // will surface the exception to JS via its generic handler-error
-            // route; without this catch, the writer would stay open until the
-            // next start-build, blocking the file on the next attempt.
+            // The bridge surfaces the exception to JS as handler-error.
             CloseActiveLog(null);
+            TryDelete(configPath);
+            _gate.EndJob();
             throw;
         }
-        if (_activeBuild is null)
-        {
-            CloseActiveLog(null);
-            return Error("Failed to spawn pwsh for build");
-        }
-
-        // Stream stdout line-by-line. The wrapper writes ALL bridge traffic
-        // (build-progress, build-complete, build-error) to STDOUT — single forwarder
-        // routes everything by `type`.
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                string? line;
-                while ((line = await _activeBuild.StandardOutput.ReadLineAsync()) is not null)
-                {
-                    ForwardJsonLine(line);
-                }
-            }
-            catch { /* read loop must not crash bridge */ }
-        });
-
-        // STDERR fallback: if the wrapper crashes BEFORE its catch block (e.g. parse
-        // error, ImportModule failure), it never writes a build-error JSON marker.
-        // Capture stderr and emit build-error on non-zero exit only when no
-        // build-error / build-complete has come through stdout.
-        // Capture _activeBuild AND _activeLogWriter AND _activeSource into the
-        // closure so the finally block can dispose the right Process, close the
-        // right writer, and clear the right source path even if a fresh
-        // start-build has replaced any of these instance fields before this
-        // fallback Task runs to completion.
-        // v1.0.8 audit WARNING launcher B2: per-run identity capture for all
-        // three fields. Pre-fix, only _activeBuild had the ReferenceEquals
-        // guard; _activeLogWriter (line 182 writer-open is BEFORE line 219
-        // process-start) and _activeSource (set at start-build entry) could
-        // already point at the NEW build's values during the audit's window.
-        // The finally would then close the new writer and wipe the new source.
-        var capturedBuild = _activeBuild;
-        var capturedWriter = _activeLogWriter;
-        var capturedSource = _activeSource;
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await capturedBuild.WaitForExitAsync();
-                // Belt-and-suspenders: if _cancelRequested is set, the cancel handler
-                // already returned the "Build cancelled by user." build-error and JS
-                // rendered it. Skip the fallback entirely so we never overwrite that
-                // with the misleading "exit -1" message. The _terminalMarkerSeen check
-                // covers the normal completion/error paths.
-                if (_cancelRequested || _terminalMarkerSeen) return;
-                // Abnormal exit BEFORE the script's own try/finally ran (parse error,
-                // ImportModule failure, etc.) -- the source ISO may still be attached
-                // if the crash landed between Mount-Tiny11Source and Dismount-Tiny11Source.
-                // Same catch-all as the cancel handler; idempotent if not mounted.
-                // We're already on a Task.Run background thread here, so awaiting
-                // is fine -- and we want the dismount to complete before the
-                // build-error reaches JS so users see consistent state.
-                await DismountSourceIsoIfApplicable();
-                if (capturedBuild.ExitCode != 0)
-                {
-                    var err = await capturedBuild.StandardError.ReadToEndAsync();
-                    _bridge.SendToJs(new Bridge.BridgeMessage
-                    {
-                        Type = "build-error",
-                        Payload = new JsonObject
-                        {
-                            ["message"] = string.IsNullOrWhiteSpace(err)
-                                ? $"Build process exited with code {capturedBuild.ExitCode} and no output"
-                                : err.Trim(),
-                        },
-                    });
-                }
-            }
-            finally
-            {
-                // Release the Process handle + std stream buffers and clear the
-                // stale source path. If a new start-build raced this Task and
-                // already replaced _activeBuild, ReferenceEquals keeps us from
-                // nulling the fresh reference; only clear the slots we owned.
-                // v1.0.8 audit WARNING launcher B1: cache HasExited/ExitCode to
-                // locals BEFORE Dispose -- Process docs warn that accessing
-                // these properties on a disposed Process is contract-undefined
-                // (InvalidOperationException risk). HasExited itself can throw
-                // if the process never started, so wrap in its own try/catch.
-                int? cachedExitCode = null;
-                try { if (capturedBuild.HasExited) { cachedExitCode = capturedBuild.ExitCode; } } catch { /* HasExited can throw if process never started */ }
-                try { capturedBuild.Dispose(); } catch { /* dispose must not throw out of finally */ }
-                if (ReferenceEquals(_activeBuild, capturedBuild))
-                {
-                    _activeBuild = null;
-                }
-                // v1.0.8 audit B2: gate _activeSource clear on per-build identity
-                // (string equality since ReferenceEquals on interned strings is
-                // unreliable). Pre-fix this was inside the process-identity
-                // guard but the race lets _activeSource diverge from
-                // _activeBuild in the writer-open → process-start window.
-                if (_activeSource == capturedSource)
-                {
-                    _activeSource = "";
-                }
-                // v1.0.8 audit B2: gate CloseActiveLog on writer identity. A13
-                // semantics preserved -- still covers normal completion,
-                // build-error, cancel, and abnormal exits.
-                if (ReferenceEquals(_activeLogWriter, capturedWriter))
-                {
-                    CloseActiveLog(cachedExitCode);
-                }
-            }
-        });
+        _activeBuild = build;
+        _finishing = FinishBuildAsync(build, configPath);
 
         return new Bridge.BridgeMessage { Type = "build-started", Payload = new JsonObject() };
     }
 
-    // Both flags use `volatile` so writes from the cancel handler (HandleAsync runs
-    // on the WebView2 message-pump thread) are immediately visible to the stderr-
-    // fallback Task (running on a thread pool worker, resuming after
-    // WaitForExitAsync). Plain bool fields are atomic but unordered in the C#
-    // memory model; volatile gives us release-acquire semantics so the flag-then-
-    // Kill sequence in the cancel handler is observed in order on the fallback side.
+    private async Task<Bridge.BridgeMessage?> CancelAsync()
+    {
+        // The flags go first: the moment the process dies, FinishBuildAsync would otherwise report "exited with code -1"
+        // over the cancel message.
+        var markerSeen = _terminalMarkerSeen;
+        _terminalMarkerSeen = true;
+        _cancelRequested = true;
+        var source = _activeSource;
+
+        if (_activeBuild is { } build)
+        {
+            // The answer means that the build has ended: the page starts the cleanup on it.
+            if (!await build.StopAsync(StopPatience))
+            {
+                _terminalMarkerSeen = markerSeen;
+                _cancelRequested = false;
+                return Bridge.BridgeMessage.HandlerError("cancel-build", "The build could not be stopped and is still running. Try again, or close tiny11options, which ends it too.");
+            }
+            await _finishing;
+        }
+
+        // Stopping the process skips its own `finally`, so a cancel during the copy leaves the source ISO mounted. Not
+        // awaited, so that the page hears about the cancel at once; the next build waits for it.
+        _pendingDismount = DismountIso(source);
+        return new Bridge.BridgeMessage
+        {
+            Type = "build-error",
+            Payload = new JsonObject { ["message"] = "Build cancelled by user." },  // spelling: allow
+        };
+    }
+
+    private async Task FinishBuildAsync(IChildProcess build, string? configPath)
+    {
+        int? exitCode = null;
+        try
+        {
+            var exit = await build.Finished;
+            exitCode = exit.ExitCode;
+            if (_cancelRequested || _terminalMarkerSeen) return;
+
+            // It ended without saying how, whatever its exit code: a parse error, a module that did not load, a crash.
+            // Its own `finally` may not have run either, so the source ISO can still be mounted.
+            await DismountSourceIsoIfApplicable();
+            _bridge.SendToJs(new Bridge.BridgeMessage
+            {
+                Type = "build-error",
+                Payload = new JsonObject
+                {
+                    ["message"] = string.IsNullOrWhiteSpace(exit.Stderr)
+                        ? $"Build process exited with code {exit.ExitCode} and no output"
+                        : exit.Stderr.Trim(),
+                },
+            });
+        }
+        catch { /* the page is gone; the rest still has to happen */ }
+        finally
+        {
+            CloseActiveLog(exitCode);
+            TryDelete(configPath);
+            _activeSource = "";
+            _activeBuild = null;
+            _gate.EndJob();
+        }
+    }
+
+    // The config holds the user's paths, and nothing reads it after the build.
+    private static void TryDelete(string? path)
+    {
+        try { if (path is not null) File.Delete(path); } catch { /* a leftover does no harm */ }
+    }
+
+    // `volatile`: written by the cancel handler on the WebView2 message-pump
+    // thread, read by FinishBuildAsync and ForwardJsonLine on pool threads.
     private volatile bool _terminalMarkerSeen;
     private volatile bool _cancelRequested;
 
@@ -356,9 +306,15 @@ public class BuildHandlers : IBridgeHandler
     {
         try
         {
-            var node = JsonNode.Parse(line) as JsonObject;
+            JsonObject? node = null;
+            try { node = JsonNode.Parse(line) as JsonObject; } catch (System.Text.Json.JsonException) { }
             var t = node?["type"]?.ToString();
-            if (t is "build-progress" or "build-complete" or "build-error")
+            if (t is not ("build-progress" or "build-complete" or "build-error"))
+            {
+                // Not ours: a tool's own output, or a plain warning. The page cannot show it, but the log must have it.
+                if (!string.IsNullOrWhiteSpace(line)) WriteToLog(line);
+            }
+            else
             {
                 if (t is "build-complete" or "build-error") _terminalMarkerSeen = true;
                 // Race guard against the d637289-flagged double-emit case: when the
@@ -371,7 +327,7 @@ public class BuildHandlers : IBridgeHandler
                 // message wins in JS rendering, so the behavior was correct but
                 // the cause-of-failure ordering was reversed on screen. Note we
                 // still set _terminalMarkerSeen above before this gate -- that
-                // protects the stderr-fallback Task from firing a spurious
+                // protects FinishBuildAsync from firing a spurious
                 // post-exit message. build-progress / build-complete are NOT
                 // gated: surplus progress is harmless, and build-complete with
                 // _cancelRequested=true means the script raced past our Kill and
@@ -382,6 +338,9 @@ public class BuildHandlers : IBridgeHandler
                 // doesn't silently drop the log line). Skip when no log is open.
                 var payloadForLog = node!["payload"] as JsonObject;
                 WriteToLog(BuildLogMessage(t, payloadForLog));
+                if (payloadForLog?["mountDir"]?.ToString() is { Length: > 0 } mountDir
+                    && payloadForLog["sourceDir"]?.ToString() is { Length: > 0 } sourceDir)
+                    LastMount = (mountDir, sourceDir);
                 // DeepClone the payload so the new BridgeMessage owns it cleanly.
                 // Without the clone, node["payload"] is still parented under `node`
                 // and System.Text.Json throws "node already has a parent" when
@@ -392,7 +351,7 @@ public class BuildHandlers : IBridgeHandler
                 catch { /* SendToJs must not crash the read loop */ }
             }
         }
-        catch { /* malformed line — ignore */ }
+        catch { /* a marker of an unexpected shape must not stop the reader */ }
     }
 
     // A13: render a JSON marker as one log line. build-progress carries
@@ -423,7 +382,7 @@ public class BuildHandlers : IBridgeHandler
 
     // A13: thread-safe write to the active build log. Silent no-op when no
     // log is open. The lock serializes against CloseActiveLog and against
-    // the cancel-handler / stderr-fallback writers; the inner try/catch
+    // the other stream's reader; the inner try/catch
     // swallows transient write failures (disk full, writer racing dispose)
     // so the read loop / cancel handler never crashes the launcher over a
     // log-side issue.
@@ -438,8 +397,8 @@ public class BuildHandlers : IBridgeHandler
         }
     }
 
-    // A13: write a build-end footer and dispose the writer. Called from the
-    // stderr-fallback Task's finally block (single owner of the lifecycle).
+    // A13: write a build-end footer and dispose the writer. Called from
+    // FinishBuildAsync (single owner of the lifecycle).
     // Passing exitCode null indicates "ended without a known exit code"
     // (e.g. cancelled before Process.Start succeeded).
     private void CloseActiveLog(int? exitCode)
@@ -530,7 +489,7 @@ public class BuildHandlers : IBridgeHandler
     }
 
     private static Bridge.BridgeMessage Error(string msg)
-        => new() { Type = "handler-error", Payload = new JsonObject { ["message"] = msg } };
+        => Bridge.BridgeMessage.HandlerError("start-build", msg);
 
     // Catch-all dismount for the source ISO when a build was killed or crashed
     // before its own try/finally Dismount-Tiny11Source could run. Only acts on
@@ -545,28 +504,17 @@ public class BuildHandlers : IBridgeHandler
     // a 10s timeout would freeze the UI for up to 10s. Now: the active-source
     // check is synchronous (captures _activeSource into a local), but the
     // shell-out runs on the thread pool via Task.Run. Caller chooses whether
-    // to await (background-thread callers like the stderr-fallback) or
+    // to await (background-thread callers like FinishBuildAsync) or
     // fire-and-forget (UI-thread cancel handler).
     //
-    // Known race accepted per reviewer guidance ("users can accept best-effort
-    // dismount and don't need synchronous confirmation"): if the user cancels
-    // a build and then IMMEDIATELY starts a new build with the same source
-    // path, the cancel's still-pending dismount Task could fire after the new
-    // build's mount and break it. Practically this requires sub-second user
-    // re-action against a typical 1-3s dismount. If it ever surfaces, gate
-    // start-build on awaiting any prior dismount Task before re-mounting.
-    //
-    // NOTE on Local-Dependencies-Only policy: this shells out to powershell.exe
-    // via system PATH, which is explicitly covered by the dependency policy
-    // waiver in project_tiny11options_dependency_policy.md (vendoring PS5.1 is
-    // impractical for this app; the launcher already shells out to it for
-    // build / cleanup scripts).
-    private Task DismountSourceIsoIfApplicable()
+    // start-build awaits the cancel's dismount (_pendingDismount), so a build
+    // started right after a cancel cannot have its own source dismounted.
+    private Task DismountSourceIsoIfApplicable() => DismountIso(_activeSource);
+
+    private static Task DismountIso(string src)
     {
-        // Capture into a local synchronously so a fresh start-build replacing
-        // _activeSource can't swap the path out from under the background
-        // shell-out. Pre-checks also run sync to avoid spinning up a Task
-        // for the common no-op case (no active source / non-.iso).
+        // Pre-checks run sync to avoid spinning up a Task for the common
+        // no-op case (no active source / non-.iso).
         //
         // COUPLED CONSTRAINT (d637289 review item): the EndsWith(".iso") filter
         // is correct ONLY because the upstream `Resolve-Tiny11Source` in
@@ -577,7 +525,6 @@ public class BuildHandlers : IBridgeHandler
         // stay attached after a build cancel. The paired Pester test in
         // `tests/Tiny11.Iso.Tests.ps1` ("rejects non-.iso file paths like .img")
         // locks in the upstream side; both sides must change together.
-        var src = _activeSource;
         if (string.IsNullOrWhiteSpace(src)) return Task.CompletedTask;
         if (!src.EndsWith(".iso", StringComparison.OrdinalIgnoreCase)) return Task.CompletedTask;
         if (!File.Exists(src)) return Task.CompletedTask;
@@ -586,21 +533,7 @@ public class BuildHandlers : IBridgeHandler
         {
             try
             {
-                // `'` doubling escapes any single-quote in the path; .iso paths almost
-                // never contain quotes but be safe. -ErrorAction SilentlyContinue makes
-                // the not-currently-attached case a no-op.
-                var escaped = src.Replace("'", "''");
-                var cmd = $"Dismount-DiskImage -ImagePath '{escaped}' -ErrorAction SilentlyContinue | Out-Null";
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "powershell.exe",
-                    Arguments = $"-NoProfile -NonInteractive -Command {ArgQuoting.QuoteIfNeeded(cmd)}",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                };
-                using var p = Process.Start(psi);
+                using var p = Process.Start(DismountStartInfo(src));
                 if (p is null) return;
                 if (!p.WaitForExit(10_000))
                 {
@@ -614,5 +547,22 @@ public class BuildHandlers : IBridgeHandler
                 // unobserved Task exception (or block the caller if awaited).
             }
         });
+    }
+
+    // The path goes in through the environment, never into the command text: PowerShell also reads the typographic quotes
+    // as quotes, so a file name could end the string and run as administrator. -ErrorAction SilentlyContinue makes the
+    // not-currently-attached case a no-op.
+    internal static ProcessStartInfo DismountStartInfo(string iso)
+    {
+        const string command = "Dismount-DiskImage -ImagePath $env:TINY11_ISO -ErrorAction SilentlyContinue | Out-Null";
+        var psi = new ProcessStartInfo
+        {
+            FileName = SystemTools.PowerShell,
+            Arguments = $"-NoProfile -NonInteractive -Command {ArgQuoting.QuoteIfNeeded(command)}",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+        };
+        psi.Environment["TINY11_ISO"] = iso;
+        return psi;
     }
 }

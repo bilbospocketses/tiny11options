@@ -7,25 +7,23 @@ namespace Tiny11Options.Launcher.Tests;
 
 public class AutoScratchPathTests
 {
-    [Fact]
-    public void Generate_ReturnsAbsolutePathUnderUserDocumentsTiny11Outputs()
-    {
-        var path = AutoScratchPath.Generate();
-        Assert.True(Path.IsPathFullyQualified(path), $"Expected fully qualified path; got '{path}'");
-        var expectedParent = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            AutoScratchPath.DefaultParentFolderName);
-        Assert.StartsWith(expectedParent, path, StringComparison.OrdinalIgnoreCase);
-    }
+    private static string Known(Environment.SpecialFolder folder) => Environment.GetFolderPath(folder);
 
     [Fact]
-    public void Generate_ParentDirectoryIsExactlyTiny11Outputs()
+    public void Generate_ReturnsAbsolutePathUnderLocalAppData()
     {
+        // Not Documents: OneDrive often syncs it, and would upload a mounted Windows image.
         var path = AutoScratchPath.Generate();
-        var parent = Path.GetDirectoryName(path);
-        Assert.NotNull(parent);
-        Assert.Equal(AutoScratchPath.DefaultParentFolderName, Path.GetFileName(parent));
+        Assert.True(Path.IsPathFullyQualified(path), $"Expected fully qualified path; got '{path}'");
+        Assert.Equal(Path.Combine(Known(Environment.SpecialFolder.LocalApplicationData), "tiny11options", "scratch"), Path.GetDirectoryName(path));
+        Assert.Equal(AutoScratchPath.DefaultScratchParent(), Path.GetDirectoryName(path));
     }
+
+    [Theory]
+    [InlineData(false, "tiny11.iso")]
+    [InlineData(true, "tiny11core.iso")]
+    public void DefaultOutputIso_IsInTiny11OutputsUnderDocuments(bool coreMode, string name)
+        => Assert.Equal(Path.Combine(Known(Environment.SpecialFolder.MyDocuments), "tiny11_outputs", name), AutoScratchPath.DefaultOutputIso(coreMode));
 
     [Fact]
     public void Generate_LeafFolderUsesTiny11HexSuffixPattern()

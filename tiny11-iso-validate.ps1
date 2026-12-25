@@ -4,11 +4,18 @@ param([Parameter(Mandatory)][string]$IsoPath)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# The reply as one line of pure ASCII. This process writes in the console's code page and the launcher reads in another,
+# so an accented letter in a path would arrive as something else. JSON has \uXXXX for that.
+function Write-Reply($Reply) {
+    $json = $Reply | ConvertTo-Json -Compress -Depth 10
+    [Console]::WriteLine([regex]::Replace($json, '[^\x20-\x7E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value }))
+}
+
 $RepoRoot = Split-Path -Parent $PSCommandPath
 Import-Module (Join-Path $RepoRoot 'src\Tiny11.Iso.psm1') -Force
 
 try {
-    if (-not (Test-Path $IsoPath)) { throw "ISO not found: $IsoPath" }
+    if (-not (Test-Path -LiteralPath $IsoPath)) { throw "ISO not found: $IsoPath" }
 
     $mountResult = Mount-Tiny11Source -InputPath $IsoPath
     try {
@@ -25,8 +32,7 @@ try {
             }
         })
 
-        $obj = @{ ok = $true; editions = $editions }
-        [Console]::WriteLine(($obj | ConvertTo-Json -Compress -Depth 10))
+        Write-Reply @{ ok = $true; editions = $editions }
         exit 0
     }
     finally {
@@ -46,7 +52,6 @@ try {
     }
 }
 catch {
-    $obj = @{ ok = $false; message = $_.Exception.Message }
-    [Console]::WriteLine(($obj | ConvertTo-Json -Compress))
+    Write-Reply @{ ok = $false; message = $_.Exception.Message }
     exit 1
 }

@@ -14,7 +14,7 @@
 # two-button Cancel row + chained pendingCleanupAfterCancel flow in
 # renderProgress / build-error handler.
 #
-# These tests exist because we don't have a JS test framework wired up, and
+# These tests match text only; launcher/Tests/Ui runs the page. They exist because
 # the wrapper-script field-stripping incident (`28f4eec` / `2ecef90`) and the
 # mid-build cleanup-vanishes-on-success incident (2026-05-11) both
 # demonstrated that silent gaps between layers cost real time.
@@ -52,8 +52,8 @@ Describe 'ui/app.js -- cleanup wiring' {
             $script:content | Should -Match "function startCleanupFlow[\s\S]{0,400}state\.cleaning\s*=\s*true[\s\S]{0,200}kind:\s*'progress'"
         }
 
-        It 'navigates to Step 3 (building=false, completed=null, step=build)' {
-            $script:content | Should -Match "function startCleanupFlow[\s\S]{0,600}state\.building\s*=\s*false[\s\S]{0,200}state\.completed\s*=\s*null[\s\S]{0,200}state\.step\s*=\s*'build'"
+        It 'navigates to Step 3 (building=false, buildError=null, step=build)' {
+            $script:content | Should -Match "function startCleanupFlow[\s\S]{0,600}state\.building\s*=\s*false[\s\S]{0,200}state\.buildError\s*=\s*null[\s\S]{0,200}state\.step\s*=\s*'build'"
         }
 
         It "posts start-cleanup with state.mountDir + state.sourceDir" {
@@ -178,8 +178,15 @@ Describe 'ui/app.js -- cleanup wiring' {
             $script:content | Should -Match 'function renderComplete[\s\S]{0,800}renderCompletionCleanupBlock\(\)'
         }
 
-        It 'passes outputIso: state.outputPath to start-cleanup (engages script-side ISO guard)' {
-            $script:content | Should -Match "function renderCompletionCleanupBlock[\s\S]{0,1500}type:\s*'start-cleanup'[\s\S]{0,400}outputIso:\s*state\.outputPath"
+        It 'passes outputIso: state.lastBuiltIso to start-cleanup (engages script-side ISO guard)' {
+            $script:content | Should -Match "function renderCompletionCleanupBlock[\s\S]{0,1500}type:\s*'start-cleanup'[\s\S]{0,400}outputIso:\s*state\.lastBuiltIso"
+        }
+
+        It 'every start-cleanup post names the finished ISO' {
+            $posts = [regex]::Matches($script:content, "type:\s*'start-cleanup'")
+            $guarded = [regex]::Matches($script:content, "type:\s*'start-cleanup',\s*payload:\s*\{[^}]*outputIso:\s*state\.lastBuiltIso")
+            $posts.Count | Should -BeGreaterThan 0
+            $guarded.Count | Should -Be $posts.Count
         }
 
         It 'labels the button "Clean up scratch directory"' {
@@ -260,12 +267,12 @@ Describe 'ui/app.js -- cleanup wiring' {
             $script:content | Should -Match 'hive was NOT loaded|hive may not be loaded|not loaded'
         }
 
-        It 'recipe still includes dism /cleanup-mountpoints, takeown, icacls, and Remove-Item against mount + source' {
+        # What the commands do is tested by running them: launcher/Tests/Ui/RecoveryCommandsUiTests.cs.
+        It 'recipe carries dism /cleanup-mountpoints, takeown and icacls that stay off links, and -LiteralPath deletes' {
             $script:content | Should -Match 'dism /cleanup-mountpoints'
-            $script:content | Should -Match 'takeown /F[\s\S]{0,200}/R /D Y'
-            $script:content | Should -Match 'icacls[\s\S]{0,200}/grant Administrators:F'
-            # Both mount and source dirs targeted by Remove-Item.
-            $script:content | Should -Match 'Remove-Item -Path[\s\S]{0,300}\$\{mount\}[\s\S]{0,400}Remove-Item -Path[\s\S]{0,300}\$\{source\}'
+            $script:content | Should -Match 'takeown /F \$mount /A /R /SKIPSL /D \$yes'
+            $script:content | Should -Match "icacls \`$mount /grant '\*S-1-5-32-544:F' /T /C /L"
+            $script:content | Should -Match 'Remove-Item -LiteralPath \$mount [\s\S]{0,800}Remove-Item -LiteralPath \$source '
         }
     }
 

@@ -19,7 +19,10 @@ internal static class Program
         {
             if (args.Length > 0)
             {
+                // A windowed program has no console of its own to write to.
+                ConsoleAttach.AttachToParent();
                 Console.Error.WriteLine(archRejection);
+                ConsoleAttach.Detach();
             }
             else
             {

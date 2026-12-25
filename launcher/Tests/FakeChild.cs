@@ -1,0 +1,54 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading.Tasks;
+using Tiny11Options.Launcher.Subprocess;
+
+namespace Tiny11Options.Launcher.Tests;
+
+/// Stands in for powershell.exe: the test plays the script.
+internal sealed class FakeStarter : IChildStarter
+{
+    public List<FakeChild> Children { get; } = new();
+    public FakeChild Child => Children.Last();
+    public bool Fails { get; set; }
+
+    public IChildProcess Start(ProcessStartInfo psi, Action<string> onStdout, Action<string> onStderr, bool endsWithLauncher)
+    {
+        if (Fails) throw new InvalidOperationException("no powershell");
+        Children.Add(new FakeChild(psi, onStdout, onStderr, endsWithLauncher));
+        return Child;
+    }
+}
+
+internal sealed class FakeChild : IChildProcess
+{
+    private readonly TaskCompletionSource<ChildExit> _finished = new();
+
+    public FakeChild(ProcessStartInfo psi, Action<string> onStdout, Action<string> onStderr, bool endsWithLauncher)
+    {
+        StartInfo = psi;
+        Stdout = onStdout;
+        Stderr = onStderr;
+        EndsWithLauncher = endsWithLauncher;
+    }
+
+    public ProcessStartInfo StartInfo { get; }
+    public Action<string> Stdout { get; }
+    public Action<string> Stderr { get; }
+    public bool EndsWithLauncher { get; }
+    public bool CanBeStopped { get; set; } = true;
+    public Action? OnStop { get; set; }
+
+    public Task<ChildExit> Finished => _finished.Task;
+
+    public void Exit(int code, string stderr = "") => _finished.SetResult(new ChildExit(code, stderr));
+
+    public Task<bool> StopAsync(TimeSpan patience)
+    {
+        OnStop?.Invoke();
+        if (CanBeStopped) _finished.TrySetResult(new ChildExit(-1, ""));
+        return Task.FromResult(CanBeStopped);
+    }
+}

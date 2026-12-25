@@ -3,33 +3,30 @@ using System.IO;
 
 namespace Tiny11Options.Launcher.Gui;
 
-// Returns a candidate scratch-directory path under <UserDocuments>\tiny11_outputs
-// with an 8-char random hex suffix. Used by the WebView2 UI to pre-populate the
-// scratch field on Step 1 so the "all required fields filled" gate is satisfied
-// out of the box without breaking today's no-typing convenience. Does NOT create
-// the directory — the build pipeline creates it at build time, or the user
-// replaces the path with their own choice before that point.
+// The paths a user starts with, for the page and for headless runs. Nothing is created here: the build does that, or the
+// user picks other paths first.
 //
-// v1.0.11: relocated from %TEMP% to <UserDocuments>\tiny11_outputs. The launcher
-// runs elevated (UAC consent) and historically %TEMP% resolution can surprise
-// when the elevated session's TEMP differs from the interactive shell's TEMP.
-// Anchoring to UserDocuments (an SHGetKnownFolderPath lookup tied to the user
-// SID, stable across elevation under the same account) gives a predictable,
-// user-visible location. Pairs with buildAutoOutputPath in ui/app.js, which
-// derives the output ISO from the PARENT of scratchDir — so the default scratch
-// "<Documents>\tiny11_outputs\tiny11-<hex>" yields output "<Documents>\tiny11_outputs\tiny11.iso".
-//
-// Pattern parallels AppVersion.Current(): pure static helper, injected once at
-// app launch via MainWindow.xaml.cs AddScriptToExecuteOnDocumentCreatedAsync
-// into window.__autoScratchPath.
+// The scratch folder is under %LOCALAPPDATA%, because Documents is often inside OneDrive: it would upload a mounted Windows
+// image and hold its files open. Only the finished ISO goes to Documents. Both come from known-folder lookups for the
+// user's account, so elevation does not change them, unlike %TEMP%.
 internal static class AutoScratchPath
 {
     public const string DefaultParentFolderName = "tiny11_outputs";
 
+    /// A scratch folder with a random name of its own: ...\scratch\tiny11-<8 hex digits>.
     public static string Generate()
     {
         var suffix = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
-        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        return Path.Combine(docs, DefaultParentFolderName, $"tiny11-{suffix}");
+        return Path.Combine(DefaultScratchParent(), $"tiny11-{suffix}");
     }
+
+    public static string DefaultScratchParent()
+        => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "tiny11options", "scratch");
+
+    public static string DefaultOutputFolder()
+        => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), DefaultParentFolderName);
+
+    /// Goes with a scratch folder from Generate(). With a scratch folder of the user's choice, the ISO goes beside it.
+    public static string DefaultOutputIso(bool coreMode = false)
+        => Path.Combine(DefaultOutputFolder(), coreMode ? "tiny11core.iso" : "tiny11.iso");
 }
