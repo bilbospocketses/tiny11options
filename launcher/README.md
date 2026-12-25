@@ -46,7 +46,7 @@ dist/raw/tiny11options.exe -NonInteractive `
     -ScratchDir "C:\Temp\scratch"
 ```
 
-Run it from an elevated terminal. Relative paths are read from the folder you run it in, `-NonInteractive` is added when it is missing, and the other arguments pass through to `tiny11maker.ps1`; `Get-Help .\tiny11maker.ps1 -Detailed` lists them. The defaults are those of the wizard: without `-ScratchDir` a new folder, `%LOCALAPPDATA%\tiny11options\scratch\tiny11-<hex>`, and without `-OutputPath` `<Documents>\tiny11_outputs\tiny11.iso`, also when you chose the scratch folder yourself.
+Run it from an elevated terminal. Relative paths are read from the folder you run it in, `-NonInteractive` is added when it is missing, and the other arguments pass through to `tiny11maker.ps1`; `Get-Help .\tiny11maker.ps1 -Detailed` lists them. Without `-ScratchDir` the build uses a new folder, `%LOCALAPPDATA%\tiny11options\scratch\tiny11-<hex>`. Without `-OutputPath` the ISO is `tiny11.iso` in the folder given with `-ScratchDir`, or, without that too, `<Documents>\tiny11_outputs\tiny11.iso`.
 
 The launcher reads the build's output and errors and prints both to the console it was started from, or to a new console when there is none. Ctrl+C ends the build with everything it started, runs `tiny11-cancel-cleanup.ps1` on its work folders, unmounts the source ISO and exits with 14. The other exit codes are in the [main README](../README.md#exit-codes).
 
