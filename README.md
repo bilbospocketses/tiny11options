@@ -275,9 +275,9 @@ A PC can run one build at a time, whichever way it was started: a second one sto
 
 **When the cleanup stops with "REBOOT REQUIRED"**, Windows still holds the image. Restart the PC, then build again with the same scratch folder: the build discards the old image first.
 
-**After a finished build**, Standard has already deleted its work folders. Core leaves `source`, which is several GB: "Clean up scratch directory" on the Build complete card removes it. The finished ISO is safe, because the cleanup refuses to run when the ISO is inside a folder it would delete.
+**After a finished build**, Standard has already deleted its work folders. Core leaves its folders, which are several GB: "Clean up scratch directory" on the Build complete card removes them. The finished ISO is safe, because the cleanup refuses to run when the ISO is inside a folder it would delete.
 
-**Folders left by version 1.0.31 or older** have no marker, so nothing deletes them for you. Delete them yourself. If Windows says that files are in use, an image may still be mounted there: run `dism /Unmount-Image /MountDir:"<folder>" /Discard` in an elevated terminal, on `scratchdir` or `mount`, and then delete both folders. The older suggested scratch folders are in `<Documents>\tiny11_outputs`, next to your finished ISOs.
+**Folders left by version 1.0.31 or older** have no marker, so nothing deletes them for you. Delete them yourself, but look into `scratchdir` or `mount` first. If it is not empty, an image may still be mounted there: restart the PC, run `dism /Unmount-Image /MountDir:"<that folder>" /Discard` in an elevated terminal, and delete both folders when it is empty. The older suggested scratch folders are in `<Documents>\tiny11_outputs`, next to your finished ISOs.
 
 ## WebView2 boundary
 

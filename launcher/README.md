@@ -32,7 +32,7 @@ Output: `dist/raw/tiny11options.exe` (~135 MB self-contained -- includes .NET ru
 
 A headless run still extracts to a temporary folder, `%TEMP%\tiny11options-<pid>`, and deletes it at the end.
 
-Settings (`settings.json`), the browser data of the page and the suggested scratch folders are in `%LOCALAPPDATA%\tiny11options`. Version 1.0.31 and older also kept `resources-cache` and `ui-cache` there. Nothing uses those two any more and nothing deletes them, so you can.
+Settings (`settings.json`), the browser data of the page and the suggested scratch folders are in `%LOCALAPPDATA%\tiny11options`. Version 1.0.31 and older also kept `resources-cache` and `ui-cache` there. Nothing uses those two any more, and nothing deletes them: you may delete them yourself.
 
 Local builds are **unsigned**, and so are the releases so far. Release builds will be signed via Microsoft Trusted Signing once its Azure account is ready (see Trusted Signing section below).
 
