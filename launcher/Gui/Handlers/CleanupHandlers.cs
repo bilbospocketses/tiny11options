@@ -18,24 +18,29 @@ namespace Tiny11Options.Launcher.Gui.Handlers;
 // JSON markers (cleanup-progress / cleanup-complete / cleanup-error) and
 // forwarded via Bridge.SendToJs. No cancel flow -- the cleanup script is
 // bounded (10-30 seconds typical), so we don't expose a "cancel the cleanup"
-// path. The script itself is one-shot per the design decision documented in
-// the v1.0.0 feature spec: button disables on click and never re-enables.
+// path. For the same reason it does not end with the launcher, as a build does:
+// a cleanup that is left alone finishes by itself.
 public class CleanupHandlers : IBridgeHandler
 {
     private readonly Bridge.Bridge _bridge;
     private readonly string _resourcesDir;
     private readonly ActivityGate _gate;
+    private readonly IChildStarter _starter;
 
-    public CleanupHandlers(Bridge.Bridge bridge, string resourcesDir, ActivityGate? gate = null)
+    public CleanupHandlers(Bridge.Bridge bridge, string resourcesDir, ActivityGate? gate = null, IChildStarter? starter = null)
     {
         _bridge = bridge;
         _resourcesDir = resourcesDir;
         _gate = gate ?? new ActivityGate();
+        _starter = starter ?? new ChildStarter();
     }
+
+    /// The last cleanup that was started. True when it reported success.
+    public Task<bool> Running { get; private set; } = Task.FromResult(true);
 
     public IEnumerable<string> HandledTypes => new[] { "start-cleanup" };
 
-    public async Task<Bridge.BridgeMessage?> HandleAsync(string type, JsonObject? payload)
+    public Task<Bridge.BridgeMessage?> HandleAsync(string type, JsonObject? payload)
     {
         var mountDir = payload?["mountDir"]?.ToString() ?? "";
         var sourceDir = payload?["sourceDir"]?.ToString() ?? "";
@@ -45,83 +50,71 @@ public class CleanupHandlers : IBridgeHandler
 
         if (string.IsNullOrWhiteSpace(mountDir) || string.IsNullOrWhiteSpace(sourceDir))
         {
-            return new Bridge.BridgeMessage
+            return Reply(new Bridge.BridgeMessage
             {
                 Type = "cleanup-error",
                 Payload = new JsonObject { ["message"] = "start-cleanup requires mountDir and sourceDir in the payload." },
-            };
+            });
         }
 
         var psArgs = BuildCleanupArgs(_resourcesDir, mountDir, sourceDir, outputIso);
         var psi = new ProcessStartInfo
         {
-            FileName = "powershell.exe",
+            FileName = SystemTools.PowerShell,
             Arguments = psArgs,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
             WorkingDirectory = _resourcesDir,
         };
 
-        if (!_gate.TryBeginJob()) return Error(ActivityGate.UpdateRunning);
+        if (!Running.IsCompleted) return Reply(Error("A cleanup is already running."));
+        if (!_gate.TryBeginJob()) return Reply(Error(ActivityGate.UpdateRunning));
         // A second run (Retry cleanup) must not see the first one's marker, or a crash would never reach the page.
         _terminalMarkerSeen = false;
-        Process? proc = null;
-        try { proc = Process.Start(psi); }
-        finally { if (proc is null) _gate.EndJob(); }
-        if (proc is null) return Error("Failed to spawn pwsh for cleanup");
-
-        // Stream stdout line-by-line; forward known marker types via Bridge.SendToJs.
-        _ = Task.Run(async () =>
+        _succeeded = false;
+        IChildProcess cleanup;
+        try
         {
-            try
-            {
-                string? line;
-                while ((line = await proc.StandardOutput.ReadLineAsync()) is not null)
-                {
-                    ForwardJsonLine(line);
-                }
-            }
-            catch { /* read loop must not crash bridge */ }
-        });
-
-        // STDERR fallback for the "script crashed before its catch block" case
-        // (same shape as BuildHandlers): if the process exited non-zero and no
-        // terminal marker was forwarded, surface stderr as cleanup-error.
-        _ = Task.Run(async () =>
+            cleanup = _starter.Start(psi, ForwardJsonLine, _ => { }, endsWithLauncher: false);
+        }
+        catch
         {
-            try { await proc.WaitForExitAsync(); }
-            finally { _gate.EndJob(); }
-            if (proc.ExitCode != 0 && !_terminalMarkerSeen)
+            _gate.EndJob();
+            throw;
+        }
+        Running = FinishAsync(cleanup);
+        return Reply(new Bridge.BridgeMessage { Type = "cleanup-started", Payload = new JsonObject() });
+    }
+
+    private static Task<Bridge.BridgeMessage?> Reply(Bridge.BridgeMessage message) => Task.FromResult<Bridge.BridgeMessage?>(message);
+
+    private async Task<bool> FinishAsync(IChildProcess cleanup)
+    {
+        try
+        {
+            var exit = await cleanup.Finished;
+            if (!_terminalMarkerSeen)
             {
-                var err = await proc.StandardError.ReadToEndAsync();
                 _bridge.SendToJs(new Bridge.BridgeMessage
                 {
                     Type = "cleanup-error",
                     Payload = new JsonObject
                     {
-                        ["message"] = string.IsNullOrWhiteSpace(err)
-                            ? $"Cleanup process exited with code {proc.ExitCode} and no output"
-                            : err.Trim(),
+                        ["message"] = string.IsNullOrWhiteSpace(exit.Stderr)
+                            ? $"Cleanup process exited with code {exit.ExitCode} and no output"
+                            : exit.Stderr.Trim(),
                     },
                 });
             }
-        });
-
-        return new Bridge.BridgeMessage { Type = "cleanup-started", Payload = new JsonObject() };
+        }
+        catch { /* the page is gone */ }
+        finally { _gate.EndJob(); }
+        return _succeeded;
     }
 
-    // `volatile` matches the sibling field in BuildHandlers. ForwardJsonLine
-    // (line-reader background Task) writes; the stderr-fallback Task reads
-    // after WaitForExitAsync. Both are thread-pool workers, not the same
-    // thread, so we need release-acquire semantics on the flag-then-read
-    // sequence to guarantee the read sees ForwardJsonLine's write. Plain
-    // bool is atomic but unordered in the C# memory model -- without
-    // volatile, the fallback could observe ExitCode != 0 and a stale
-    // _terminalMarkerSeen=false even after a cleanup-error had already been
-    // forwarded, producing a duplicate "exit code N" cleanup-error in JS.
-    // d637289 review consistency fix.
+    private volatile bool _succeeded;
+
+    // `volatile`: ForwardJsonLine writes it on the stdout reader's thread and
+    // FinishAsync reads it on another. Without it a duplicate "exit code N"
+    // cleanup-error could follow the script's own. d637289 review consistency fix.
     private volatile bool _terminalMarkerSeen;
 
     private void ForwardJsonLine(string line)
@@ -133,6 +126,7 @@ public class CleanupHandlers : IBridgeHandler
             if (t is "cleanup-progress" or "cleanup-complete" or "cleanup-error")
             {
                 if (t is "cleanup-complete" or "cleanup-error") _terminalMarkerSeen = true;
+                if (t is "cleanup-complete") _succeeded = true;
                 // DeepClone the payload so the new BridgeMessage owns it cleanly
                 // (same reason as BuildHandlers.ForwardJsonLine -- otherwise
                 // System.Text.Json throws "node already has a parent" when the

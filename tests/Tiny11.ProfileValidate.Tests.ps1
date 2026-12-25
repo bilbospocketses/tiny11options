@@ -114,6 +114,26 @@ Describe "tiny11-profile-validate.ps1" {
     }
 }
 
+Describe "Replies to the launcher are pure ASCII" {
+    # The two sides use different code pages, so anything else arrives damaged. The names are built from code points,
+    # because this file is ASCII too.
+    It "<script> escapes the name <label>" -ForEach @(
+        foreach ($s in @(@{ script = 'tiny11-profile-validate.ps1'; parameter = '-ProfilePath' }, @{ script = 'tiny11-iso-validate.ps1'; parameter = '-IsoPath' })) {
+            foreach ($n in @(@{ label = 'Jose with an accent'; codes = 0x4A, 0x6F, 0x73, 0xE9 }, @{ label = 'Juergen with an umlaut'; codes = 0x4A, 0xFC, 0x72, 0x67, 0x65, 0x6E },
+                             @{ label = 'Yamada in Japanese'; codes = 0x5C71, 0x7530 }, @{ label = 'an emoji'; codes = 0xD83D, 0xDE00 })) {
+                $s + $n
+            }
+        }
+    ) {
+        $name = -join ($codes | ForEach-Object { [char]$_ })
+        $path = "C:\Users\$name\missing.iso"
+        $stdout = & powershell.exe -ExecutionPolicy Bypass -NoProfile -File (Join-Path $PSScriptRoot "..\$script") $parameter $path 2>&1
+        $line = [string]($stdout | Where-Object { $_ -and $_.ToString().Trim() } | Select-Object -Last 1)
+        $line | Should -Match '^[\x20-\x7E]+$'
+        ($line | ConvertFrom-Json).message | Should -BeExactly "$(if ($script -like '*profile*') { 'Profile' } else { 'ISO' }) not found: $path"
+    }
+}
+
 # The launcher's other validation script. Only its own file check is under test, so the file need not be a real ISO.
 Describe "tiny11-iso-validate.ps1" {
     It "finds an ISO whose file name holds brackets" {

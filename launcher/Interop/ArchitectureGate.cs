@@ -49,7 +49,7 @@ internal static class ArchitectureGate
             "The build pipeline itself supports arm64 source ISOs (Core mode detects\n" +
             "the source ISO's architecture and selects the right WinSxS keep list).\n" +
             "To use it on this host, invoke the PowerShell entry-point directly:\n\n" +
-            "    pwsh -NoProfile -File tiny11maker.ps1 -Source <iso> -Edition '<edition>' " +
+            "    pwsh -NoProfile -File tiny11maker.ps1 -NonInteractive -Source <iso> -Edition '<edition>' " +
             "-OutputPath <iso-out>\n\n" +
             "Run the command from cmd.exe or Windows PowerShell 5.1, NOT from pwsh,\n" +
             "to avoid the pwsh-from-pwsh product-key-validation issue on Win11 25H2.\n\n" +

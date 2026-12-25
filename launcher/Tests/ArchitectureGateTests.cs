@@ -46,6 +46,8 @@ public class ArchitectureGateTests
         // or Windows PowerShell 5.1, NOT pwsh -- see tiny11maker.ps1:92).
         var msg = ArchitectureGate.BuildUnsupportedMessage(Architecture.Arm64);
         Assert.Contains("tiny11maker.ps1", msg);
+        // Without this switch the script takes the wizard branch, which does not work there.
+        Assert.Contains("tiny11maker.ps1 -NonInteractive ", msg);
         // Must explicitly steer away from pwsh-from-pwsh to avoid the 25H2
         // product-key-validation issue documented in tiny11maker.ps1:101-114.
         Assert.Contains("cmd.exe", msg);

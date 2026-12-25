@@ -762,6 +762,19 @@ section.build button.primary {
     margin-top: var(--gap);
 }
 
+/* What the build warned about, on the complete and error cards. */
+.build-warnings {
+    margin-top: var(--gap);
+    padding: 8px 12px;
+    border: 1px solid var(--warn-border);
+    border-radius: var(--radius);
+    background: var(--warn-bg);
+    color: var(--warn-fg);
+    font-size: 13px;
+}
+.build-warnings p { margin: 0; }
+.build-warnings ul { margin: 4px 0 0 0; padding-left: 20px; }
+
 /* Cleanup panels — cancel/error (yellow warning) and build-complete (plain).
    Theme-aware via var(--bg-card)/var(--border); replaced previous inline
    #fafafa/#ddd which ignored dark mode. */
@@ -1118,6 +1131,7 @@ section.build button.primary {
 
 .step3-cta-card { text-align: center; padding: 20px; }
 .step3-cta-hint { font-size: 12px; color: var(--section-heading-color); margin: 0 0 12px; }
+.step3-cta-warning { font-size: 13px; color: var(--warn-fg); margin: 0 0 12px; }
 .step3-cta-button {
     padding: 12px 28px;
     font-size: 15px;

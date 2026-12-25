@@ -87,4 +87,35 @@ public class UserSettingsTests
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
+
+    [Fact]
+    public void FitTo_ReducesTheSizeToTheScreen_AndNeverEnlargesIt()
+    {
+        var s = new UserSettings { WindowWidth = 3800, WindowHeight = 900 };
+        s.FitTo(1920, 1040);
+        Assert.Equal((1920, 900), (s.WindowWidth, s.WindowHeight));
+    }
+
+    [Fact]
+    public void Save_ReplacesTheFileAsAWhole()
+    {
+        var path = TempPath();
+        try
+        {
+            new UserSettings { WindowWidth = 1500 }.Save(path);
+            new UserSettings { WindowWidth = 1600 }.Save(path);
+            Assert.Equal(1600, UserSettings.Load(path).WindowWidth);
+            Assert.False(File.Exists(path + ".tmp"));
+
+            // A save that cannot finish leaves the old settings as they were.
+            Directory.CreateDirectory(path + ".tmp");
+            Assert.ThrowsAny<Exception>(() => new UserSettings { WindowWidth = 1700 }.Save(path));
+            Assert.Equal(1600, UserSettings.Load(path).WindowWidth);
+        }
+        finally
+        {
+            File.Delete(path);
+            if (Directory.Exists(path + ".tmp")) Directory.Delete(path + ".tmp");
+        }
+    }
 }

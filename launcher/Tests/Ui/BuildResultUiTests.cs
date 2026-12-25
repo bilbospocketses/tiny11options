@@ -98,22 +98,108 @@ public class BuildResultUiTests : UiTest
         await Expect(ui.BuildIso).ToBeEnabledAsync();
     });
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task WhatTheBuildWarnedAbout_IsOnTheResultCard(bool succeeded) => RunAsync(async ui =>
+    {
+        const string warning = "Warning: Failed to unload hive SOFTWARE";
+        await ui.StartBuildAsync();
+        await ui.SendAsync("build-progress", new { phase = "warning", step = warning, percent = 60 });
+        await ui.SendAsync("build-progress", new { phase = "iso", step = "Building ISO", percent = 96 });
+        if (succeeded) await ui.SendAsync("build-complete", new { outputPath = @"D:\out.iso" });
+        else await ui.SendAsync("build-error", new { message = "Boom" });
+        await Expect(ui.Page.Locator(".build-warnings li")).ToHaveTextAsync(warning);
+
+        await ui.Button("Back to build").ClickAsync();
+        await ui.BuildIso.ClickAsync();
+        await ui.SendAsync("build-complete", new { outputPath = @"D:\out.iso" });
+        await Expect(ui.Page.Locator(".build-warnings")).ToHaveCountAsync(0);
+    });
+
     [Fact]
-    public Task TheManualCommands_QuoteThePathSoPowerShellTakesItLiterally() => RunAsync(async ui =>
+    public Task ACancelThatFails_LeavesTheBuildRunning_AndCanBeRepeated() => RunAsync(async ui =>
     {
         await ui.StartBuildAsync();
+        await ui.MountedAsync();
+        await ui.Button("Cancel build & clean up").ClickAsync();
+        await Expect(ui.Button("Cancel build")).ToBeDisabledAsync();
+        await ui.SendAsync("handler-error", new { requestType = "cancel-build", message = "The build could not be stopped" });
+
+        await Expect(ui.Page.GetByText("The build could not be stopped")).ToBeVisibleAsync();
+        await Expect(ui.Heading("Building tiny11 image...")).ToBeVisibleAsync();
+        Assert.Empty(await ui.SentAsync("start-cleanup"));
+        await ui.Button("Cancel build").ClickAsync();
+        Assert.Equal(2, (await ui.SentAsync("cancel-build")).Count);
+        await Expect(ui.Page.GetByText("The build could not be stopped")).ToHaveCountAsync(0);
+    });
+
+    [Fact]
+    public Task AnImageThatCouldNotBeUnmounted_BringsTheRecoveryCard() => RunAsync(async ui =>
+    {
+        await ui.StartBuildAsync();
+        await ui.MountedAsync();
         await ui.SendAsync("build-progress", new
         {
-            phase = "mount-state", step = "Mounted", percent = 16, mountActive = true,
-            mountDir = @"D:\iso[1]\$tmp\it's\mount", sourceDir = @"D:\iso[1]\$tmp\it’s\source",
+            phase = "mount-state", step = "install.wim: saved=False, unmounted=False", percent = 81,
+            mountActive = true, mountDir = @"E:\s\scratchdir", sourceDir = @"E:\s\tiny11",
         });
-        await ui.SendAsync("build-error", new { message = "Boom" });
+        await ui.SendAsync("build-error", new { message = "The image could not be unmounted" });
 
-        var commands = (await ui.Page.Locator(".cleanup-cmd").InnerTextAsync()).Split('\n');
-        Assert.Contains(@"dism /unmount-image '/mountdir:D:\iso[1]\$tmp\it''s\mount' /discard", commands);
-        Assert.Contains(@"takeown /F 'D:\iso[1]\$tmp\it''s\mount' /R /D Y", commands);
-        Assert.Contains(@"icacls 'D:\iso[1]\$tmp\it''s\mount' /grant Administrators:F /T /C", commands);
-        Assert.Contains(@"Remove-Item -LiteralPath 'D:\iso[1]\$tmp\it''s\mount' -Recurse -Force -ErrorAction SilentlyContinue", commands);
-        Assert.Contains(@"Remove-Item -LiteralPath 'D:\iso[1]\$tmp\it’’s\source' -Recurse -Force -ErrorAction SilentlyContinue", commands);
+        await Expect(ui.Page.GetByText("The image could not be unmounted")).ToBeVisibleAsync();
+        await Expect(ui.Page.Locator(".cleanup-cmd")).ToContainTextAsync(@"$mount  = 'E:\s\scratchdir'");
+        await ui.Button("⚠ Run cleanup automatically").ClickAsync();
+        var cleanup = await ui.SentOnceAsync("start-cleanup");
+        Assert.Equal(@"E:\s\scratchdir", cleanup["mountDir"]!.ToString());
+        Assert.Equal(@"E:\s\tiny11", cleanup["sourceDir"]!.ToString());
+    });
+
+    [Fact]
+    public Task AnotherBuildOnThisPc_IsNamedAsTheReason() => RunAsync(async ui =>
+    {
+        const string busy = "Another tiny11options build is already running on this PC. Wait until it has finished, or cancel it, and then try again.";
+        await ui.StartBuildAsync();
+        await ui.SendAsync("build-error", new { message = busy });
+        await Expect(ui.Heading("Build failed")).ToBeVisibleAsync();
+        await Expect(ui.Page.GetByText(busy)).ToBeVisibleAsync();
+
+        await ui.Button("Back to build").ClickAsync();
+        await ui.BuildIso.ClickAsync();
+        await ui.MountedAsync();
+        await ui.SendAsync("build-error", new { message = "Boom" });
+        await ui.Button("⚠ Run cleanup automatically").ClickAsync();
+        await ui.SendAsync("cleanup-error", new { message = busy });
+        await Expect(ui.Page.GetByText("Cleanup failed: " + busy)).ToBeVisibleAsync();
+        await Expect(ui.Button("Retry cleanup")).ToBeEnabledAsync();
+    });
+
+    [Fact]
+    public Task ACleanupThatTheLauncherStarted_CannotBeStartedAgain() => RunAsync(async ui =>
+    {
+        await ui.StartBuildAsync();
+        await ui.MountedAsync();
+        await ui.SendAsync("build-error", new { message = "Build cancelled by user." });  // spelling: allow
+        await ui.SendAsync("cleanup-progress", new { step = "Removing", percent = 60 });
+        await Expect(ui.Button("⚠ Run cleanup automatically")).ToBeDisabledAsync();
+    });
+
+    [Fact]
+    public Task AnExistingOutputIso_IsPointedOutOnStep3_WithoutBlockingTheBuild() => RunAsync(async ui =>
+    {
+        var warning = ui.Page.GetByText("The output ISO already exists. This build will replace it.");
+        await ui.LoadIsoAsync();
+        await ui.Crumb("build").ClickAsync();
+        Assert.Equal(UiPage.AutoOutput, (await ui.SentOnceAsync("validate-output"))["path"]!.ToString());
+        await Expect(warning).ToHaveCountAsync(0);
+        await ui.SendAsync("validated-output", new { path = UiPage.AutoOutput, valid = true, message = "", exists = true });
+        await Expect(warning).ToBeVisibleAsync();
+
+        await ui.BuildIso.ClickAsync();
+        await ui.SendAsync("build-complete", new { outputPath = UiPage.AutoOutput });
+        await ui.Button("Back to build").ClickAsync();
+        Assert.Equal(2, (await ui.SentAsync("validate-output")).Count);
+        await ui.SendAsync("validated-output", new { path = UiPage.AutoOutput, valid = true, message = "", exists = false });
+        await Expect(ui.BuildIso).ToBeEnabledAsync();
+        await Expect(warning).ToHaveCountAsync(0);
     });
 }
