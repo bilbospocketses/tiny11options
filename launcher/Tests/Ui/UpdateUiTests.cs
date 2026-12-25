@@ -61,7 +61,7 @@ public class UpdateUiTests : UiTest
         await Expect(Badge(ui)).ToBeDisabledAsync();
 
         await ui.MountedAsync();
-        await ui.SendAsync("build-complete", new { outputPath = @"D:\out.iso" });
+        await ui.SendAsync("build-complete", new { outputPath = @"D:\out.iso", leftover = UiPage.Leftover });
         await Expect(Badge(ui)).ToBeEnabledAsync();
         await ui.Button("Clean up scratch directory").ClickAsync();
         await Expect(Badge(ui)).ToBeDisabledAsync();

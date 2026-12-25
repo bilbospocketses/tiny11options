@@ -93,6 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A failed start names its cause.** Every failure was reported as a missing WebView2 Runtime. A window size saved on a larger monitor is reduced to fit, and a settings file that cannot be written no longer keeps the window from closing.
 - **A script that was damaged or removed, by a virus scanner for example, comes back at the next start.** The app looked only at a note saying that it had extracted its files, so one bad file broke every start from then on.
 - **The app's scripts are kept where other programs cannot change them:** `%ProgramData%\tiny11options`, writable by administrators only, instead of the user's own `%LOCALAPPDATA%`. They run as administrator. Headless runs use the same files; until now they ran their own copy from `%TEMP%`. Files of older versions in the new place are deleted after an update.
+- **A build canceled while it copies the ISO no longer leaves gigabytes behind.** "Cancel build & clean up" was available only once the image was mounted, and closing the window cleaned up only then, although the copy is already on disk. The cleanup is now offered, and runs when the window is closed, whenever the build has left its work folders. After a build that cleared them itself, it is not offered any more.
 
 ### Added
 
