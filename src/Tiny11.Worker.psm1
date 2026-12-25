@@ -277,6 +277,16 @@ function New-Tiny11OutputFolder {
 $script:OscdimgUrl    = 'https://msdl.microsoft.com/download/symbols/oscdimg.exe/3D44737265000/oscdimg.exe'
 $script:OscdimgSha256 = 'f5129f313ed7eb46f2677cf522e64264a225f226307ed0ddb52bb14c46e7cfdd'
 
+function Get-Sha256 {
+    param([Parameter(Mandatory)][string]$Path)
+    # Not Get-FileHash: Windows PowerShell can fail to find it when it inherits the module folder of
+    # PowerShell 7 (PSModulePath), for example from a program started in a PowerShell 7 window.
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = [System.IO.File]::OpenRead($Path)
+    try { [System.BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '' }
+    finally { $stream.Dispose(); $sha.Dispose() }
+}
+
 function Get-AdkOscdimgPath {
     # The copy of an installed Windows ADK, or nothing. Program Files is not writable without
     # administrator rights, so this one needs no check.
@@ -296,7 +306,7 @@ function Resolve-Tiny11Oscdimg {
     # that was cut off never looks like the tool.
     $local = Join-Path $CacheDir 'oscdimg.exe'
     if (Test-Path -LiteralPath $local) {
-        if ((Get-FileHash -LiteralPath $local -Algorithm SHA256).Hash -ieq $script:OscdimgSha256) { return $local }
+        if ((Get-Sha256 -Path $local) -ieq $script:OscdimgSha256) { return $local }
         Remove-Item -LiteralPath $local -Force -ErrorAction Stop
     }
     $partial = "$local.partial"
@@ -304,7 +314,7 @@ function Resolve-Tiny11Oscdimg {
         $ProgressPreference = 'SilentlyContinue'    # the progress bar makes the download crawl
         try { Invoke-WebRequest -Uri $script:OscdimgUrl -OutFile $partial -UseBasicParsing -ErrorAction Stop }
         catch { throw "oscdimg.exe, which writes the ISO, could not be downloaded from ${script:OscdimgUrl}: $($_.Exception.Message) Connect the PC to the internet, or install the Deployment Tools of the Windows ADK, and build again." }
-        $hash = (Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash
+        $hash = Get-Sha256 -Path $partial
         if ($hash -ine $script:OscdimgSha256) { throw "The oscdimg.exe downloaded from $($script:OscdimgUrl) does not match the expected file (SHA-256 $hash), so it was not used. Try again, or install the Deployment Tools of the Windows ADK." }
         Move-Item -LiteralPath $partial -Destination $local -Force -ErrorAction Stop
     } finally {

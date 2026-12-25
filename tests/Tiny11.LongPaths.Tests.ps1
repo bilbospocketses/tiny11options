@@ -51,13 +51,15 @@ Describe 'Use-Tiny11ShortPath' {
     It 'works on the real path when no link can be made, and says so' {
         Mock -ModuleName Tiny11.Hives New-FolderLink { throw 'refused' }
         Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $Short } -WarningVariable w -WarningAction SilentlyContinue | Should -Be $script:windows
-        "$w" | Should -Match 'No short link.*260'
+        "$w" | Should -Match 'No short link.*: refused\. .*260'
         Get-Link | Should -BeNullOrEmpty
     }
     It 'does not use a folder that others can change' {
         Mock -ModuleName Tiny11.Hives Test-AdminFolder { $false }
         Mock -ModuleName Tiny11.Hives New-FolderLink { throw 'must not be called' }
-        Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $Short } -WarningAction SilentlyContinue | Should -Be $script:windows
+        Use-Tiny11ShortPath -Path $script:windows -Script { param($Short) $Short } -WarningVariable w -WarningAction SilentlyContinue | Should -Be $script:windows
+        "$w" | Should -Match 'does not have the owner and rights'
+        Get-Link | Should -BeNullOrEmpty
         Should -Invoke -ModuleName Tiny11.Hives New-FolderLink -Times 0 -Exactly
     }
     It 'does not use a link that leads somewhere else' {
@@ -233,12 +235,31 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real links, roboco
             Set-Content -LiteralPath $file -Value ("`$ErrorActionPreference = 'Stop'`r`nforeach (`$m in 'Tiny11.Worker', 'Tiny11.Core') { Import-Module (Join-Path '$($script:src)' `"`$m.psm1`") -Force -Global -DisableNameChecking }`r`n" + $Body)
             @(& $script:powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $file 2>&1 | ForEach-Object { "$_" })
         }
+        function Invoke-Ps51Below7 {
+            param([string]$Body)
+            # As when Windows PowerShell is started from a program that runs in a PowerShell 7 window: it
+            # gets the module folder of PowerShell 7, first. (PowerShell 7 itself takes it out, so not `&`.)
+            $file = Join-Path $TestDrive "$([guid]::NewGuid()).ps1"
+            Set-Content -LiteralPath $file -Value ("`$ErrorActionPreference = 'Stop'`r`nforeach (`$m in 'Tiny11.Worker', 'Tiny11.Core') { Import-Module (Join-Path '$($script:src)' `"`$m.psm1`") -Force -Global -DisableNameChecking }`r`n" + $Body)
+            $start = [System.Diagnostics.ProcessStartInfo]::new($script:powershell, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$file`"")
+            $start.UseShellExecute = $false; $start.RedirectStandardOutput = $true; $start.RedirectStandardError = $true
+            $start.Environment['PSModulePath'] = "$(Join-Path $PSHOME 'Modules');$env:PSModulePath"
+            $process = [System.Diagnostics.Process]::Start($start)
+            $errors = $process.StandardError.ReadToEndAsync()
+            $text = $process.StandardOutput.ReadToEnd()
+            $process.WaitForExit()
+            @("$text`n$($errors.Result)" -split '\r?\n' | Where-Object { $_ })
+        }
         function Get-LeftLink { @(Get-ChildItem -LiteralPath $env:ProgramData -Force | Where-Object { $_.Name -match '^t11-' }).Name }
     }
     AfterEach { Get-LeftLink | Should -BeNullOrEmpty }
     AfterAll {
         foreach ($root in $script:roots) {
-            try { if ([System.IO.Directory]::Exists("\\?\$root")) { [System.IO.Directory]::Delete("\\?\$root", $true) } }
+            try {
+                if (-not [System.IO.Directory]::Exists("\\?\$root")) { continue }
+                Get-ChildItem -LiteralPath "\\?\$root" -Recurse -File -Force | ForEach-Object { $_.IsReadOnly = $false }
+                [System.IO.Directory]::Delete("\\?\$root", $true)
+            }
             catch { Write-Host "Left behind: '$root': $($_.Exception.Message)" }
         }
     }
@@ -251,6 +272,36 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real links, roboco
         $sddl.Count | Should -Be 1
         $sddl[0] | Should -Match '^O:BA.*D:P'     # P: nothing is inherited
         @([regex]::Matches($sddl[0], ';;;([^)]+)\)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique) | Should -Be @('BA', 'SY')
+    }
+    Context 'started with the module folder of PowerShell 7 in front' {
+        It 'is the case that breaks Get-Acl, or the tests below prove nothing' {
+            Invoke-Ps51Below7 "try { `$null = Get-Acl -LiteralPath 'C:\'; 'works' } catch { 'fails' }" | Should -Be 'fails'
+        }
+        It 'makes the link, checks its rights and hashes a file' {
+            $mount = New-MountPath -In $env:TEMP
+            $abc = Join-Path $TestDrive 'abc.bin'
+            [System.IO.File]::WriteAllText($abc, 'abc')
+            $said = @(Invoke-Ps51Below7 "Use-Tiny11ShortPath -Path '$mount' -Script { param(`$Short) `$Short }; & (Get-Module Tiny11.Worker | Select-Object -First 1) { param(`$Path) Get-Sha256 -Path `$Path } '$abc'")
+            $said.Count | Should -Be 2 -Because "$said"
+            $said[0] | Should -Match '\\t11-[0-9a-f]{8}\\l\\mount'
+            $said[1] | Should -Be 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD'
+        }
+        It 'finds every command that our scripts call' {
+            $own = @{}; $calls = @{}
+            $root = Split-Path -Parent $script:src
+            foreach ($f in @(Get-ChildItem -Path "$($script:src)\*.psm1") + @(Get-ChildItem -Path "$root\tiny11*.ps1" -Exclude 'tiny11Coremaker.ps1')) {
+                $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
+                foreach ($d in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) { $own[$d.Name] = 1 }
+                foreach ($c in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) { if ($c.GetCommandName()) { $calls[$c.GetCommandName()] = 1 } }
+            }
+            # tiny11maker.ps1 calls Get-CimInstance only when it runs under PowerShell 7 itself.
+            $names = @($calls.Keys | Where-Object { -not $own[$_] -and $_ -ne 'Get-CimInstance' } | Sort-Object)
+            $names | Should -Contain 'Mount-WindowsImage'
+            # A parameter that does not exist: the command is looked up and loaded, and then nothing runs.
+            $list = "'" + ($names -join "','") + "'"
+            $said = Invoke-Ps51Below7 "foreach (`$n in $list) { try { `$null = & `$n -NoSuchParameter11 } catch [System.Management.Automation.CommandNotFoundException] { `$n } catch { } }; 'end'"
+            $said | Should -Be 'end'
+        }
     }
     It 'refuses a folder that somebody prepared: <What>' -ForEach @(
         @{ What = 'the rights that %ProgramData% passes on'; Sddl = $null; Owner = $null; Ours = $false }

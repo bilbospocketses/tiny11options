@@ -266,6 +266,15 @@ Describe 'Invoke-Tiny11BuildPipeline and the build lock' {
     }
 }
 
+Describe 'Get-Sha256' {
+    It 'gives the SHA-256 of a file, and lets go of the file' {
+        $file = Join-Path $TestDrive '[1] abc.bin'
+        [System.IO.File]::WriteAllText($file, 'abc')     # the example of the standard, FIPS 180-2
+        & (Get-Module Tiny11.Worker) { param($Path) Get-Sha256 -Path $Path } $file | Should -Be 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD'
+        { [System.IO.File]::Delete($file) } | Should -Not -Throw
+    }
+}
+
 Describe 'Resolve-Tiny11Oscdimg' {
     BeforeEach {
         $script:cache = Join-Path $TestDrive ([guid]::NewGuid().ToString())
@@ -273,9 +282,9 @@ Describe 'Resolve-Tiny11Oscdimg' {
         $script:exe = Join-Path $script:cache 'oscdimg.exe'
         $script:good = 'the pinned tool'
         # The stand-in "pinned" hash is the hash of $good; every other content is a mismatch.
-        Mock -ModuleName Tiny11.Worker Get-FileHash {
-            $text = [System.IO.File]::ReadAllText($LiteralPath)
-            [pscustomobject]@{ Hash = $(if ($text -eq 'the pinned tool') { 'F5129F313ED7EB46F2677CF522E64264A225F226307ED0DDB52BB14C46E7CFDD' } else { '00' }) }
+        Mock -ModuleName Tiny11.Worker Get-Sha256 {
+            $text = [System.IO.File]::ReadAllText($Path)
+            if ($text -eq 'the pinned tool') { 'F5129F313ED7EB46F2677CF522E64264A225F226307ED0DDB52BB14C46E7CFDD' } else { '00' }
         }
         Mock -ModuleName Tiny11.Worker Get-AdkOscdimgPath { }
         $script:served = $script:good
