@@ -25,13 +25,13 @@ A catalog-driven Windows 11 image trimmer with an interactive WebView2 + WPF wiz
 | **`tiny11options.exe`** (the app) | Nothing — single Win32 binary, downloaded from [Releases](https://github.com/bilbospocketses/tiny11options/releases) | You want the wizard, or a scripted build without cloning anything |
 | **`tiny11maker.ps1`** (command line only, from a repo clone) | Windows PowerShell 5.1 (built into every Windows install) — OR PowerShell 7+ (`pwsh.exe`, [must be installed separately](https://github.com/PowerShell/PowerShell/releases)) | You've cloned the repo to fork / customize / iterate; you're running CI without distributing the launcher binary; your PC is arm64 |
 
-The wizard is in `tiny11options.exe` only. `tiny11maker.ps1` opens no window: started without options, it points you to the app. Scripted builds work with both, and the examples below show them side by side.
+The wizard is in `tiny11options.exe` only. `tiny11maker.ps1` opens no window: started without a source or an edition, it names what is missing, points you to the app and exits with 1. Scripted builds work with both, and the examples below show them side by side.
 
 ### Interactive (GUI wizard)
 
 A 1200×900 wizard window opens (resizable; size remembered between sessions in `%LOCALAPPDATA%\tiny11options\settings.json`). The theme follows your system light/dark preference on first launch, with a toggle button in the header to override (override is persisted in WebView2 localStorage):
 
-1. **Source** — two-column layout. **Left card (Source & paths)** carries four required fields marked with a red asterisk: Win11 ISO source, edition, scratch directory, output ISO path. Scratch is prefilled with a new folder under `%LOCALAPPDATA%\tiny11options\scratch`, and output with `tiny11.iso` in `<Documents>\tiny11_outputs`; you can replace both. Path fields validate format + parent-exists + writability before letting you advance. A right-aligned "Fields marked with * are required" legend sits in the card header. **Right card (Build options)** carries five toggles: unmount source ISO when finished, fast-build (skip recovery compression), install post-boot cleanup task (default on), log build output (default on; expands an indented "Append to existing log" sub-toggle that preserves prior log entries instead of overwriting), and Core mode (checking it expands a drawer with the Core-mode warning + a ".NET 3.5" sub-option; Core mode skips Step 2 entirely).
+1. **Source** — two-column layout. **Left card (Source & paths)** carries four required fields marked with a red asterisk: Win11 ISO source, edition, scratch directory, output ISO path. Scratch is prefilled with a new folder under `%LOCALAPPDATA%\tiny11options\scratch`, and output with `tiny11.iso` in `<Documents>\tiny11_outputs`; you can replace both. With a scratch folder of your own, the ISO is suggested beside it. Path fields validate format + parent-exists + writability before letting you advance. A right-aligned "Fields marked with * are required" legend sits in the card header. **Right card (Build options)** carries five toggles: unmount source ISO when finished, fast-build (skip recovery compression), install post-boot cleanup task (default on), log build output (default on; expands an indented "Append to existing log" sub-toggle that preserves prior log entries instead of overwriting), and Core mode (checking it expands a drawer with the Core-mode warning + a ".NET 3.5" sub-option; Core mode skips Step 2 entirely).
 2. **Customize** — browse 10 categories of removable items + tweaks; drill into any category to fine-tune; click anywhere on a row to toggle it; "Check all" / "Uncheck all" button operates on the visible filtered set; Save / Load profile JSON; cross-category search.
 3. **Build** — read-only four-card confirmation: **Paths**, **Build mode**, **Customizations**, and a fourth "Ready to build" CTA card. The first three carry per-card "Edit in Step X" buttons that jump back and focus the relevant field. The fourth card transforms in place when you click Build: progress bar + phase + step + cancel buttons during the build, with an expandable "Show build details" panel; completion + error + cancel surfaces also reuse the fourth card while the first three stay frozen at click-time values. The wizard breadcrumb at the top is clickable for both forward and backward navigation (forward gated by the same required-fields check as the Next button; all navigation is disabled mid-build).
 
@@ -56,9 +56,9 @@ Pass `-NonInteractive` and the build args (the same things you'd otherwise click
     -OutputPath "C:\out\tiny11.iso"
 ```
 
-Without `-Config` the build applies every catalog item, the same as `tiny11-classic.json`. To keep some, add `-Config` with the path of a profile: one you saved in the wizard, or one of the [examples](config/examples/), which are in this repo and not in the installed app.
+Without `-Config` the build applies every catalog item, the same as `tiny11-classic.json`. To keep some, add `-Config` with the path of a profile: one you saved in the wizard, or one of the [examples](config/examples/), which are in this repo and not in the installed app. A profile that names an item the catalog does not have is refused, with the unknown IDs in the message.
 
-Relative paths are read from the folder you run the command in. The launcher adds `-NonInteractive` when you leave it out and passes every other argument on to `tiny11maker.ps1`; internally it always invokes Windows PowerShell 5.1, so it's immune to the pwsh-from-pwsh constraint that affects the direct-script path below. `tiny11options.exe` also supports two launcher-only flags for build logging (`--log` / `--append`) — see [Build logging](#build-logging-launcher-only-v103) below.
+Relative paths are read from the folder you run the command in. The launcher adds `-NonInteractive` when you leave it out and passes the other arguments on to `tiny11maker.ps1`; internally it always invokes Windows PowerShell 5.1, so it's immune to the pwsh-from-pwsh constraint that affects the direct-script path below. `tiny11options.exe` also supports two launcher-only flags for build logging (`--log` / `--append`) — see [Build logging](#build-logging-launcher-only-v103) below.
 
 **From source (`tiny11maker.ps1`):** four working forms — all produce identical builds, copy-paste safely into `cmd.exe`, `powershell.exe`, or `pwsh.exe`. **Pick whichever feels least ugly. The ONLY invocation that doesn't work is bare `pwsh -File tiny11maker.ps1` typed into a `pwsh.exe` terminal** (the rejected pwsh-from-pwsh pattern; see the red example at the bottom of this section).
 
@@ -111,15 +111,15 @@ See [Known caveat — pwsh-from-pwsh invocation](#known-caveat--pwsh-from-pwsh-i
 
 #### Args reference (both)
 
-These are the wrapper-script arguments — accepted by both `tiny11options.exe -NonInteractive ...` and `tiny11maker.ps1` direct invocations. The launcher just forwards them verbatim to the script.
+These are the wrapper-script arguments — accepted by both `tiny11options.exe -NonInteractive ...` and `tiny11maker.ps1` direct invocations. The launcher passes them on to the script, after making the paths absolute and filling in the scratch and output paths you left out.
 
 - **`-Source`** — accepts an `.iso` path or a drive letter (`E:`, `E:\`, just `E`).
 - **`-Edition`** — resolves an edition name (case-insensitive exact match) to the right `ImageIndex` by enumerating the source. Cleaner than `-ImageIndex` because the index varies between ISOs.
-- **`-ImageIndex`** — the edition index inside `install.wim` (typically 6 for Pro on consumer ISOs). Mutually exclusive with `-Edition`; use whichever you prefer.
-- **`-Config`** — one of the example profiles in `config/examples/` or your own JSON.
-- **`-ScratchDir`** — working directory the build pipeline uses for scratch space (DISM mount root, hive temp files, intermediate WIM exports). **Needs about 15 GB free, or more**; nothing checks this before the build. Optional. **When invoking `tiny11maker.ps1` directly:** defaults to the script's own directory (`$PSScriptRoot`) — i.e. your repo clone, which usually isn't where you want a multi-GB write. Specify a `-ScratchDir <path>` explicitly to control where it lands. **When invoking via `tiny11options.exe`:** the wizard suggests a new folder, `%LOCALAPPDATA%\tiny11options\scratch\tiny11-<hex>`, which you can replace. In a headless run, pass `-ScratchDir <path>` to choose it.
-- **`-OutputPath`** — output ISO path. Optional. **When invoking `tiny11maker.ps1` directly:** defaults to `<scratchDir>\tiny11.iso` (script-internal fallback). **When invoking via `tiny11options.exe`:** the wizard suggests `<Documents>\tiny11_outputs\tiny11.iso` (`tiny11core.iso` in Core mode). In a headless run, pass `-OutputPath` yourself, so you know where the ISO goes.
-- **`-NonInteractive`** — a scripted build: the script never asks for administrator rights, and stops with an error when it does not have them. `tiny11options.exe` adds it to every headless run.
+- **`-ImageIndex`** — the edition index inside `install.wim` (typically 6 for Pro on consumer ISOs). Mutually exclusive with `-Edition`; use whichever you prefer. An index the source does not have is refused before the copy, with the list of editions.
+- **`-Config`** — one of the example profiles in `config/examples/` or your own JSON. Unknown item IDs are refused.
+- **`-ScratchDir`** — working directory the build pipeline uses for scratch space (DISM mount root, hive temp files, intermediate WIM exports). **Needs about 15 GB free, or more**; nothing checks this before the build. Optional. **When invoking `tiny11maker.ps1` directly:** defaults to the script's own directory (`$PSScriptRoot`) — i.e. your repo clone, which usually isn't where you want a multi-GB write. Specify a `-ScratchDir <path>` explicitly to control where it lands. **When invoking via `tiny11options.exe`:** the wizard suggests a new folder, `%LOCALAPPDATA%\tiny11options\scratch\tiny11-<hex>`, which you can replace. A headless run without `-ScratchDir` makes one there too. The build works in folders of its own inside the scratch folder (see [Canceling and cleaning up](#canceling-and-cleaning-up)).
+- **`-OutputPath`** — output ISO path. Optional. **When invoking `tiny11maker.ps1` directly:** defaults to `<scratchDir>\tiny11.iso` (script-internal fallback). **When invoking via `tiny11options.exe`:** the wizard suggests `<Documents>\tiny11_outputs\tiny11.iso` (`tiny11core.iso` in Core mode). A headless run without `-OutputPath` writes `%LOCALAPPDATA%\tiny11options\scratch\tiny11.iso`, so it is best to pass it. A missing output folder is created; an existing ISO of that name is replaced. A path inside one of the build's work folders is refused.
+- **`-NonInteractive`** — a scripted build: the script never asks for administrator rights, and stops with an error when it does not have them. `tiny11options.exe` adds it to every headless run. Without it, `tiny11maker.ps1` restarts itself as administrator, in a new window.
 - **`-FastBuild`** — skip the post-build recovery-image compression pass (about 25–40 minutes faster; the ISO is about 2 GB larger).
 - **`-NoPostBootCleanup`** — opt out of installing the [post-boot cleanup task](#post-boot-cleanup-task-v101). Default behavior installs the task; this switch suppresses it. Without the task, nothing removes what Windows adds later, the telemetry tasks included (see [What the task does that the build cannot](#what-the-task-does-that-the-build-cannot)).
 
@@ -147,7 +147,7 @@ Two flags consumed by `tiny11options.exe` itself, NOT forwarded to `tiny11maker.
 
   **Position-independent**: `--append` can appear ANYWHERE in your argument list — before `--log`, after `--log`, sandwiched between wrapper params, at the very end — it just needs `--log` to also be present somewhere on the same line. Using `--append` without `--log` is a parse error (exit 12 — "you can't append to nothing").
 
-Headless logging is opt-in — by default, `tiny11options.exe` writes to whatever console is attached (or nothing, in piped contexts where `AttachConsole` fails). If you need a build artifact for troubleshooting, pass `--log`. The Step 1 GUI checkbox ("Log build output", on by default) does NOT carry over to headless invocations; the two paths are independent.
+A headless build prints its output and errors to the terminal you started it from. Started from a program without a console, it opens a console of its own. For a file, pass `--log`; without it, nothing is saved. The Step 1 GUI checkbox ("Log build output", on by default) does NOT carry over to headless invocations; the two paths are independent.
 
 Example with `--log`:
 
@@ -167,6 +167,8 @@ $build = Start-Process .\tiny11options.exe -Wait -PassThru -ArgumentList '-NonIn
 $build.ExitCode
 ```
 
+Ctrl+C in that terminal ends the build with everything it started, cleans up its work folders and unmounts the source ISO. The cleanup can take a few minutes.
+
 | Code | Meaning |
 |---|---|
 | `0` | success |
@@ -176,8 +178,9 @@ $build.ExitCode
 | `11` | `powershell.exe` not found on PATH |
 | `12` | invalid `--log` / `--append` argument |
 | `13` | log file could not be opened |
+| `14` | build canceled with Ctrl+C |
 
-`tiny11maker.ps1` (direct invocation): `0` for success, `1` for build failure (also `1` if the script's pwsh-from-pwsh gate fires — see the red example above).
+`tiny11maker.ps1` (direct invocation): `0` for success, `1` for everything else: a failed build, a missing `-Source` or edition, or the pwsh-from-pwsh gate (see the red example above).
 
 ## Post-boot cleanup task (v1.0.1+)
 
@@ -256,11 +259,25 @@ Significantly more aggressive image reduction. In addition to standard tiny11's 
 
 **Build time:** Core builds take ~30-45 minutes with default compression. The WinSxS-wipe phase alone runs ~5-10 minutes — longer than any single phase in a standard build. **Fast Build** (checkbox in Step 1) skips Phase 22's recovery compression and swaps Phase 20's `/Compress:max` for `/Compress:fast`, saving roughly 15-30 minutes per Core build at the cost of a modestly larger ISO. Recommended for VM testing and iterative builds where ISO size doesn't matter.
 
-**Cancellation cleanup:** if you cancel during the WinSxS-wipe phase, the scratch directory is left in a non-resumable state (locked NTFS permissions, half-populated WinSxS_edit, dangling DISM mount). The Build failed screen surfaces a "⚠ Run cleanup automatically" button that runs the recovery commands for you — one click, no manual elevated-PowerShell session needed. The same commands are shown below the button as a copy-paste fallback for manual control or if the automatic run fails. A canceled Standard build can also leave a mounted image and loaded registry hives behind, because Cancel stops the build process at once; the same button cleans those up.
-
-**Post-build cleanup:** after a successful build, the Build complete screen offers an optional "Clean up scratch directory" button that removes the temporary build directories (multi-GB on Core builds). Your output ISO is preserved — the script refuses to run if the ISO path falls inside one of the cleanup targets.
-
 To select Core mode, check the "Build tiny11 Core" box at the bottom of Step 1. The wizard then skips Step 2 (no per-item customization in Core) and goes directly to Step 3 with a Core-mode summary.
+
+### One build at a time
+
+A PC can run one build at a time, whichever way it was started: a second one stops at once with "Another tiny11options build is already running on this PC". The registry of the image is loaded under fixed names, so two builds would damage each other. The cleanup uses the same lock. The app also does not install an update while a build or a cleanup runs.
+
+### Canceling and cleaning up
+
+**The build's own folders.** A Standard build works in `tiny11` and `scratchdir` inside the scratch folder, a Core build in `source` and `mount`. Beside each one it puts a marker file, for example `source.tiny11`. The build and the cleanup delete only folders with a marker. If the scratch folder already has a folder of that name with files in it and no marker, the build stops before it writes anything: choose another scratch folder.
+
+**Canceling in the wizard.** "Cancel build" stops the build and everything it started. "Cancel build & clean up" also discards the mounted image and deletes the work folders; it is available once the Windows image is mounted. After a plain cancel or a failed build, the same cleanup is offered as "Run cleanup automatically" while the image is still mounted, with the commands to do it by hand below it. A build canceled earlier, while the ISO is being copied, leaves the copied files in the scratch folder. The next build with the same scratch folder clears them.
+
+**Closing the window during a build** asks first. "Yes" cancels the build, cleans up as above and closes. If that fails, the window stays open and shows why. If the app itself is ended from outside, Windows ends the build with it, without a cleanup.
+
+**When the cleanup stops with "REBOOT REQUIRED"**, Windows still holds the image. Restart the PC, then build again with the same scratch folder: the build discards the old image first.
+
+**After a finished build**, Standard has already deleted its work folders. Core leaves `source`, which is several GB: "Clean up scratch directory" on the Build complete card removes it. The finished ISO is safe, because the cleanup refuses to run when the ISO is inside a folder it would delete.
+
+**Folders left by version 1.0.31 or older** have no marker, so nothing deletes them for you. Delete them yourself. If Windows says that files are in use, an image may still be mounted there: run `dism /Unmount-Image /MountDir:"<folder>" /Discard` in an elevated terminal, on `scratchdir` or `mount`, and then delete both folders. The older suggested scratch folders are in `<Documents>\tiny11_outputs`, next to your finished ISOs.
 
 ## WebView2 boundary
 
@@ -282,7 +299,7 @@ Each item has:
 - `actions` — one or more typed action records (`registry`, `registry-pattern-zero`, `provisioned-appx`, `filesystem`, `scheduled-task`)
 - `runtimeDepsOn` — array of other item ids this item needs in order to work. Keeping an item also keeps, and locks, the items it needs. No catalog item uses it today
 
-To add a new removal: append a new item to `catalog.json` matching the schema, run `pwsh -File tests/Run-Tests.ps1` (the catalog-loader tests will validate the schema), and submit a PR or just commit on your own fork.
+To add a new removal: append a new item to `catalog.json` matching the schema, run `pwsh -File tests/Run-Tests.ps1` (the catalog is checked when it is loaded: missing fields, unknown types and repeated ids are errors), and submit a PR or just commit on your own fork.
 
 ## Profile examples
 
@@ -295,7 +312,7 @@ Four profiles are provided in [`config/examples/`](config/examples/):
 | `keep-edge-and-clipchamp.json` | Demonstrates pinning multiple keep-list items at once (used by smoke testing) |
 | `minimal-removal.json` | Conservative — removes only obvious bloat (Xbox, Solitaire, Teams chat icon), keeps everything else |
 
-A profile JSON has shape `{ "version": 1, "selections": { "<item-id>": "apply"|"skip", ... } }` and only needs to list items that diverge from the catalog defaults. The `minimal-removal.json` profile leverages this asymmetrically: it lists ~64 items as `skip` (to override the default-apply for items you want to KEEP) and omits the ~10 items it wants to remove (Xbox category + chat-icon tweak) so they take the catalog's default `apply` state.
+A profile JSON has shape `{ "version": 1, "selections": { "<item-id>": "apply"|"skip", ... } }` and only needs to list items that diverge from the catalog defaults. The `minimal-removal.json` profile leverages this asymmetrically: it lists ~64 items as `skip` (to override the default-apply for items you want to KEEP) and omits the ~10 items it wants to remove (Xbox category + chat-icon tweak) so they take the catalog's default `apply` state. An ID the catalog does not have is an error, in the wizard and with `-Config`: ignoring a typing mistake would remove an item you meant to keep.
 
 ## System requirements
 
@@ -306,7 +323,7 @@ A profile JSON has shape `{ "version": 1, "selections": { "<item-id>": "apply"|"
 - About 15 GB free, or more, for the scratch directory (by default on the drive with your user profile) and the output ISO. Nothing checks this before the build
 - A Windows 11 ISO (Microsoft media-creation-tool, direct ISO download, or VL/MSDN multi-edition).
 
-`tiny11options.exe` asks for administrator rights when it starts. Scripted `tiny11maker.ps1` runs do not: start them from an elevated terminal.
+`tiny11options.exe` asks for administrator rights when it starts. `tiny11maker.ps1` does too, but not with `-NonInteractive`: start those runs from an elevated terminal.
 
 ## Architecture and language support
 
@@ -314,7 +331,7 @@ A profile JSON has shape `{ "version": 1, "selections": { "<item-id>": "apply"|"
 
 **Both x64 (amd64) and arm64 source ISOs are supported.** Microsoft distributes Windows 11 arm64 ISOs at https://www.microsoft.com/en-us/software-download/windows11arm64 (separate page from the x64 download — the standard Media Creation Tool cannot create arm64 installation media).
 
-Core mode auto-detects the source architecture via `dism /Get-WimInfo` and selects the right WinSxS keep-list (31 entries for amd64, 33 for arm64). Standard (Worker) mode is architecture-neutral — the catalog actions operate on language- and arch-agnostic paths (appx package families, registry paths, filesystem locations), and the answer file is written for the architecture of the image.
+Core mode auto-detects the source architecture via `dism /Get-WimInfo` and selects the right WinSxS keep-list (31 entries for amd64, 33 for arm64). Standard (Worker) mode is architecture-neutral — the catalog actions operate on language- and arch-agnostic paths (appx package families, registry paths, filesystem locations), and the answer file is written for the architecture of the image. An image of any other architecture is refused, in both modes.
 
 ### Host architecture (what RUNS the build)
 
@@ -365,9 +382,9 @@ pwsh -NoProfile -File tests/Run-Tests.ps1
 
 The runner pins Pester 6.1.0 (its `PESTER_PIN` line is the only place the version lives; CI reads it from there) and runs the suite in a fresh process. `-Tag` / `-ExcludeTag` filter as before. Without a filter, a skipped test fails the run; without administrator rights, add `-ExcludeTag Synthetic`.
 
-The test suite spans **Pester** (PowerShell module behavior — catalog parsing + schema validation, the selection / reconcile / lock model, registry-hive helpers, the four typed action handlers, the action dispatcher, ISO mounting + edition enumeration, autounattend templating + drift detection, Worker / Core dispatch, the bridge protocol, WebView2 SDK detection, and the post-boot cleanup generator) and **xUnit** (the .NET launcher — bridge contracts, manifest + embedded-resource extraction/drift, path validation, the architecture gate, and headless `--log` arg parsing). The live counts come from the runs themselves — `pwsh -NoProfile -File tests/Run-Tests.ps1` for Pester, `dotnet test` for xUnit — rather than a hardcoded figure that drifts every release.
+The test suite spans **Pester** (PowerShell module behavior — catalog parsing + schema validation, the selection / reconcile / lock model, registry-hive helpers, the four typed action handlers, the action dispatcher, ISO mounting + edition enumeration, autounattend templating + drift detection, Worker / Core dispatch, the bridge protocol, WebView2 SDK detection, and the post-boot cleanup generator) and **xUnit** (the .NET launcher — bridge contracts, manifest + embedded-resource extraction/drift, path validation, the architecture gate, and headless runs, plus tests that use the wizard's page in a headless browser with a stand-in for the launcher). The live counts come from the runs themselves — `pwsh -NoProfile -File tests/Run-Tests.ps1` for Pester, `dotnet test` for xUnit — rather than a hardcoded figure that drifts every release.
 
-Build path and ISO install are smoke-tested via three documented matrices: the v1.0.1 baseline at `docs/superpowers/smoke/2026-05-12-post-boot-cleanup-smoke.md` (P1-P9 all PASS), the v1.0.3 cycle matrix at `docs/superpowers/smoke/2026-05-14-v1.0.3-catalog-and-logging-smoke.md` (P1-P9 + A11-I3-S2 + A13-S1..S4 all PASS; A11-I3-S1 N/A on 25H2 with documented indirect-verification rationale; Findings 1, 3, 4 captured as informational), and the v1.0.30 final-cut regression matrix at `docs/superpowers/smoke/2026-05-31-v1.0.30-final-cut-smoke.md` (P1-P9 + P9-static + additives, 16/16 PASS, signed off 2026-05-31). End-to-end automated build-pipeline + GUI tests beyond these manual matrices remain a future follow-up.
+Build path and ISO install are smoke-tested via three documented matrices: the v1.0.1 baseline at `docs/superpowers/smoke/2026-05-12-post-boot-cleanup-smoke.md` (P1-P9 all PASS), the v1.0.3 cycle matrix at `docs/superpowers/smoke/2026-05-14-v1.0.3-catalog-and-logging-smoke.md` (P1-P9 + A11-I3-S2 + A13-S1..S4 all PASS; A11-I3-S1 N/A on 25H2 with documented indirect-verification rationale; Findings 1, 3, 4 captured as informational), and the v1.0.30 final-cut regression matrix at `docs/superpowers/smoke/2026-05-31-v1.0.30-final-cut-smoke.md` (P1-P9 + P9-static + additives, 16/16 PASS, signed off 2026-05-31). The automated tests run the build pipelines and the wizard's page with stand-ins for DISM and the launcher; a real build and install is still checked by hand.
 
 ## VM testing recommendations
 
@@ -397,4 +414,4 @@ See [`SECURITY.md`](SECURITY.md) for scope, response expectations, and what to i
 
 Originally based on [`ntdevlabs/tiny11builder`](https://github.com/ntdevlabs/tiny11builder) by NTDEV. The upstream project's removal lists, registry tweaks, and overall approach inform the catalog. Refer to the upstream repository for license and contributor history.
 
-Fork additions (catalog schema, selection/reconcile model, WebView2 + WPF wizard, Pester test suite, runspace-based progress streaming) by the tiny11options maintainers.
+Fork additions (catalog schema, selection/reconcile model, WebView2 + WPF wizard, Pester test suite) by the tiny11options maintainers.

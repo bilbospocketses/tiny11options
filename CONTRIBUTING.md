@@ -46,12 +46,12 @@ The Pester runner re-launches itself in a fresh `pwsh -NoProfile -NonInteractive
 ```
 tiny11options/
 ├── tiny11maker.ps1                  Command-line build (no window)
-├── tiny11Coremaker.ps1              Reference copy of the upstream Core script; refuses to run
-├── tiny11maker-from-config.ps1      Headless / config-driven build
-├── tiny11Coremaker-from-config.ps1  Headless / config-driven Core build
+├── tiny11Coremaker.ps1              Reference only: the script Core mode was made from; refuses to run
+├── tiny11maker-from-config.ps1      What the wizard runs for a Standard build
+├── tiny11Coremaker-from-config.ps1  What the wizard runs for a Core build; also the command line for Core
 ├── tiny11-iso-validate.ps1          ISO sanity check
 ├── tiny11-profile-validate.ps1      Profile JSON schema check
-├── tiny11-cancel-cleanup.ps1        Scratch cleanup on cancellation
+├── tiny11-cancel-cleanup.ps1        Discards the mount and deletes the work folders of a build
 ├── autounattend.template.xml        Bundled autounattend template (embedded in the exe; no runtime fetch as of v1.0.28)
 ├── catalog/                         Removal lists, registry tweaks, capability deprovisioning data
 ├── config/                          Example JSON profiles for -Config and "Load profile"; nothing loads them by itself
@@ -69,14 +69,16 @@ tiny11options/
 - **PowerShell:** verb-noun cmdlet naming; `Set-StrictMode -Version Latest` at module top; `$ErrorActionPreference = 'Stop'`; no aliases in scripts (`Get-ChildItem`, not `gci`)
 - **C# 13 / .NET 10:** nullable reference types enabled; file-scoped namespaces; primary constructors welcome; `dotnet format` clean before commit
 - **No PowerShell string interpolation into native commands** — use parameter binding / argument arrays; `Invoke-RegCommand` (in `src/Tiny11.Hives.psm1`) wraps `reg.exe` safely
-- **Offline registry hives: `reg.exe` only — never the .NET registry provider.** Read/write loaded offline hives via `reg.exe` (`Invoke-RegCommand` / `Get-Tiny11RegValueNames` / `Test-Tiny11HiveLoaded`), never `Get-Item`/`Set-ItemProperty`/`Test-Path` on `HKLM:\z*`. The provider caches an in-process hive handle that survives `reg unload` and locks `Dismount-WindowsImage -Save` ("being used by another process"). Enforced by `tests/Tiny11.OfflineHive.NoProvider.Drift.Tests.ps1`. Build-process `reg.exe`/`dism.exe`/`robocopy.exe` resolve from the absolute `%SystemRoot%\System32` path (`Get-Tiny11RegExePath` / `Get-Tiny11DismExePath`), not `%PATH%`.
+- **Offline registry hives: `reg.exe` only — never the .NET registry provider.** Read/write loaded offline hives via `reg.exe` (`Invoke-RegCommand` / `Get-Tiny11RegValueNames` / `Test-Tiny11HiveLoaded`), never `Get-Item`/`Set-ItemProperty`/`Test-Path` on `HKLM:\z*`. The provider caches an in-process hive handle that survives `reg unload` and locks `Dismount-WindowsImage -Save` ("being used by another process"). Enforced by `tests/Tiny11.OfflineHive.NoProvider.Drift.Tests.ps1`. Start every Windows tool of the build from `%SystemRoot%\System32`, never from `%PATH%`: `Invoke-Tiny11HostTool` does that and returns the exit code, which the caller must check.
 - **Logging:** do not `Write-Host` in PS modules: the launcher reads the build's standard output as JSON lines. Report progress through the `-ProgressCallback` the pipeline passes in; the wrapper scripts turn it into those lines (`Write-Marker`). In Core code, `Write-CoreLog` writes to the build log
+- **Work folders:** a build creates its folders with `Initialize-Tiny11WorkDir` and deletes them with `Remove-Tiny11WorkDir` (`src/Tiny11.Wim.psm1`). They put a marker file beside each folder and never touch one without it: a scratch folder can hold the user's own files
+- **One build at a time:** anything that loads hives or mounts an image holds the lock from `Enter-Tiny11BuildLock`
 - **No AI-generated attribution lines** in commit messages
 
 ## Tests
 
-- **xUnit (`launcher/Tests/tiny11options.Launcher.Tests.csproj`)** — launcher bridge, manifest extraction, path validation, autounattend XML generation
-- **Pester (`tests/`)** — PowerShell module behavior, catalog application, registry tweaks, profile validation
+- **xUnit (`launcher/Tests/tiny11options.Launcher.Tests.csproj`)** — launcher bridge, extraction of the embedded files, path validation, headless runs. `launcher/Tests/Ui` opens the real `ui/` page in a headless browser with a stand-in for the launcher; it uses the Edge that Windows has, or the Chromium executable named in `TINY11_UI_BROWSER`
+- **Pester (`tests/`)** — PowerShell module behavior, both build pipelines with stand-ins for DISM and the other tools, catalog application, registry tweaks, answer file, post-boot scripts, profile validation
 
 Any PR that changes catalog application, registry editing, bridge contracts, or the build pipeline MUST include or update a test.
 
