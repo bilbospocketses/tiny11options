@@ -156,15 +156,6 @@ Describe 'An output ISO that is the source ISO' {
                 }
             }
         }
-        function New-DriveLetter {
-            $used = [System.IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1) }
-            "$('Z', 'Y', 'X', 'W', 'V', 'U', 'T' | Where-Object { $_ -notin $used } | Select-Object -First 1):"
-        }
-        function Invoke-Tool {
-            $name, $rest = $args
-            $said = & "$name.exe" @rest 2>&1
-            if ($LASTEXITCODE) { throw "$name $rest failed, so this row proves nothing: $said" }
-        }
     }
     BeforeEach {
         $script:undo = [System.Collections.Generic.List[scriptblock]]::new(); $script:links = [System.Collections.Generic.List[string]]::new()
@@ -308,9 +299,94 @@ Describe 'An ISO inside a folder that the build deletes' {
         Get-Refusal -Source (Join-Path "$($script:work)-isos" 'mine.iso') -Output (Join-Path $script:scratch 'tiny11.iso') | Should -BeNullOrEmpty
         Get-Refusal -Source 'E:' | Should -BeNullOrEmpty
     }
-    It 'only warns when Windows does not say where a link leads, because the names say that it is not in there' {
+    It 'only warns, and says what can happen, when Windows does not say where the folders are' {
         Mock -ModuleName Tiny11.Iso Get-FileIdentity { throw 'Access is denied' }
-        Get-Refusal 3>&1 | ForEach-Object { "$_" } | Select-Object -First 1 | Should -BeLike "Whether a link leads from *could not be found out: Access is denied"
+        Get-Refusal 3>&1 | ForEach-Object { "$_" } | Select-Object -First 1 | Should -BeLike "Windows does not say whether '*mine.iso' is inside '*tiny11' (Access is denied). The build deletes '*tiny11': if the ISO is in there, it is deleted too."
+    }
+    Context 'by <Kind>, which only Windows has' -ForEach @(@{ Kind = 'a drive made with subst' }, @{ Kind = 'a network path' }, @{ Kind = 'a mapped network drive' }) {
+        BeforeEach { $script:other = New-OtherFolderName -Kind $Kind -Folder $script:scratch }
+        AfterEach { if ($script:other) { & $script:other.Undo }; $script:other = $null }
+        It 'has the same volume and number as by its own name' {
+            $byName, $byOther = foreach ($p in $script:work, ([System.IO.Path]::Combine($script:other.Path, 'tiny11'))) { & (Get-Module Tiny11.Iso) { param($Path) Get-FileIdentity -Path $Path } $p }
+            $byName.Serial, $byName.Index | Should -Not -Contain 0
+            $byOther.Serial, $byOther.Index | Should -Be @($byName.Serial, $byName.Index)
+        }
+        It 'is refused: <Role> <File>' -ForEach @(@{ Role = 'source'; File = 'mine.iso' }, @{ Role = 'output'; File = 'mine.iso' }, @{ Role = 'output'; File = 'new.iso' }, @{ Role = 'output'; File = 'no/such/new.iso' }) {
+            $iso = [System.IO.Path]::Combine($script:other.Path, "tiny11/$File")
+            $ask = @{ $Role = $iso }
+            Get-Refusal @ask | Should -BeLike "The $Role ISO '$([System.IO.Path]::GetFullPath($iso))' is inside '$($script:work)'*"
+        }
+        It 'is not refused beside it, and nothing is said' {
+            Get-Refusal -Source ([System.IO.Path]::Combine($script:other.Path, 'isos/mine.iso')) -Output ([System.IO.Path]::Combine($script:other.Path, 'isos/new.iso')) 3>&1 | Should -BeNullOrEmpty
+        }
+    }
+    It 'is refused when a mapped network drive starts below the work folder: <Role> <File>' -ForEach @(@{ Role = 'source'; File = 'mine.iso' }, @{ Role = 'output'; File = 'mine.iso' }, @{ Role = 'output'; File = 'new.iso' }) {
+        $other = New-OtherFolderName -Kind 'a mapped network drive' -Folder (Join-Path $script:work 'deep')
+        try {
+            $ask = @{ $Role = [System.IO.Path]::Combine($other.Path, $File) }
+            Get-Refusal @ask | Should -BeLike "The $Role ISO '*$File' is inside '$($script:work)'*"
+        } finally { & $other.Undo }
+    }
+    It 'is not refused when a mapped network drive starts in a folder beside it, and nothing is said' {
+        $other = New-OtherFolderName -Kind 'a mapped network drive' -Folder $script:far
+        try { Get-Refusal -Source ([System.IO.Path]::Combine($other.Path, 'mine.iso')) -Output ([System.IO.Path]::Combine($other.Path, 'new.iso')) 3>&1 | Should -BeNullOrEmpty } finally { & $other.Undo }
+    }
+    It 'is refused when the drive is the work folder itself: <Kind>' -ForEach @(@{ Kind = 'a drive made with subst' }, @{ Kind = 'a mapped network drive' }) {
+        $other = New-OtherFolderName -Kind $Kind -Folder $script:work
+        try { Get-Refusal -Source ([System.IO.Path]::Combine($other.Path, 'mine.iso')) | Should -BeLike "The source ISO '*mine.iso' is inside '$($script:work)'*" } finally { & $other.Undo }
+    }
+}
+
+# The walk from an ISO up through its folders, with what Windows says about each of them. The other name is <root>/z.
+Describe 'An ISO under another name for the folder that the build deletes' {
+    BeforeEach {
+        $script:root = [System.IO.Path]::GetFullPath((New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid().ToString()))).FullName)
+        New-Item -ItemType Directory -Path (Join-Path $script:root 'tiny11') | Out-Null
+        # By default <root>/z is a share of this PC that leads to <root>: the same volume and numbers, and a path of its own.
+        $local = @{ Serial = 7; Index = 42; IsLocal = $true; FinalPath = '\\?\C:\s\tiny11' }
+        $share = @{ Serial = 7; Index = 42; IsLocal = $false; FinalPath = '\\?\UNC\pc\s\tiny11' }
+        $script:says = @{
+            'tiny11'   = $local
+            'z'        = @{ Serial = 7; Index = 5; IsLocal = $false; FinalPath = '\\?\UNC\pc\s' }
+            'z/tiny11' = $share
+        }
+        Mock -ModuleName Tiny11.Iso Get-FileIdentity {
+            # <root>/z as 'z', and \\pc\s as 'pc/s'.
+            $about = $script:says[$(if ("$Path".StartsWith($script:root)) { "$Path".Substring($script:root.Length) } else { "$Path" }).Replace('\', '/').Trim('/')]
+            if ($about -is [string]) { throw $about }
+            if ($about) { [pscustomobject]$about }
+        }
+        function Get-Answer {
+            param([string]$Iso)
+            $said = @(try { Assert-Tiny11IsoOutsideWorkDir -Source 'E:' -OutputPath (Join-Path $script:root $Iso) -WorkDir (Join-Path $script:root 'tiny11') 3>&1 | ForEach-Object { "$_" } } catch { $_.Exception.Message })
+            if ($said.Count -gt 1) { throw "More than one answer: $said" }
+            if (-not $said) { 'fine' } elseif ($said[0] -like 'The output ISO * is inside *') { 'refused' } else { $said[0] }
+        }
+    }
+    It 'is <Answer>: <What>' -ForEach @(
+        @{ Answer = 'refused'; What = 'a share of this PC';                                Iso = 'z/tiny11/w.iso';       Says = @{} }
+        @{ Answer = 'refused'; What = 'folders in between that are not there yet';          Iso = 'z/tiny11/a/b/w.iso';   Says = @{} }
+        @{ Answer = 'refused'; What = 'a drive of this PC, folders in between not there';   Iso = 'z/tiny11/a/w.iso';     Says = @{ 'z/tiny11' = @{ Serial = 0; Index = 0; IsLocal = $true; FinalPath = '\\?\C:\s\TINY11' } } }
+        @{ Answer = 'refused'; What = 'the share is the work folder itself';                Iso = 'z/w.iso';              Says = @{ 'z' = @{ Serial = 7; Index = 42; IsLocal = $false; FinalPath = '\\?\UNC\pc\t' } } }
+        @{ Answer = 'refused'; What = 'a folder in between that cannot be asked about';     Iso = 'z/tiny11/a/w.iso';     Says = @{ 'z/tiny11/a' = 'Access is denied' } }
+        @{ Answer = 'refused'; What = 'the work folder has no path that Windows names';     Iso = 'z/tiny11/w.iso';       Says = @{ 'tiny11' = @{ Serial = 7; Index = 42; IsLocal = $false; FinalPath = $null } } }
+        @{ Answer = 'refused'; What = 'a drive that starts below the work folder';          Iso = 'z/a/w.iso';            Says = @{ 'z' = @{ Serial = 7; Index = 61; IsLocal = $false; FinalPath = '//pc/s/tiny11/deep/isos' }; 'pc/s/tiny11/deep' = 'Access is denied'; 'pc/s/tiny11' = @{ Serial = 7; Index = 42; IsLocal = $false; FinalPath = '//pc/s/tiny11' } } }
+        @{ Answer = 'fine';    What = 'a drive that starts beside the work folder';         Iso = 'z/w.iso';              Says = @{ 'z' = @{ Serial = 7; Index = 62; IsLocal = $false; FinalPath = '//pc/s/isos' }; 'pc/s' = @{ Serial = 7; Index = 5; IsLocal = $false; FinalPath = '//pc/s' } } }
+        @{ Answer = 'fine';    What = 'a server whose folders above cannot be asked about'; Iso = 'z/w.iso';              Says = @{ 'z' = @{ Serial = 9; Index = 62; IsLocal = $false; FinalPath = '//nas/a/isos' }; 'nas/a' = 'Access is denied' } }
+        @{ Answer = 'fine';    What = 'a folder beside the work folder';                    Iso = 'z/isos/w.iso';         Says = @{ 'z/isos' = @{ Serial = 7; Index = 43; IsLocal = $false; FinalPath = '\\?\UNC\pc\s\isos' } } }
+        @{ Answer = 'fine';    What = 'the scratch folder is the root of a drive';          Iso = 'z/w.iso';              Says = @{ 'tiny11' = @{ Serial = 7; Index = 42; IsLocal = $true; FinalPath = '\\?\D:\tiny11' }; 'z' = @{ Serial = 7; Index = 5; IsLocal = $true; FinalPath = '\\?\D:\' } } }
+        @{ Answer = 'fine';    What = 'a server that gives a folder the same number';       Iso = 'z/tiny11/w.iso';       Says = @{ 'z' = @{ Serial = 9; Index = 5; IsLocal = $false; FinalPath = '\\?\UNC\nas\s' }; 'z/tiny11' = @{ Serial = 9; Index = 42; IsLocal = $false; FinalPath = '\\?\UNC\nas\s\tiny11' } } }
+    ) {
+        foreach ($k in $Says.Keys) { $script:says[$k] = $Says[$k] }
+        Get-Answer -Iso $Iso | Should -Be $Answer
+    }
+    It 'is let through with a warning that it can be deleted: <What>' -ForEach @(
+        @{ What = 'a folder cannot be asked about, and no other is the work folder'; Reason = 'Access is denied'; Says = @{ 'z/tiny11' = 'Access is denied' } }
+        @{ What = 'the same where a drive of this PC starts, on the volume of the work folder'; Reason = 'Access is denied'; Says = @{ 'z/tiny11' = $null; 'z' = @{ Serial = 7; Index = 62; IsLocal = $false; FinalPath = '//pc/s/isos' }; 'pc/s' = 'Access is denied' } }
+        @{ What = 'a server that tells no numbers'; Reason = 'the drive does not tell its folders apart'; Says = @{ 'z' = @{ Serial = 0; Index = 0; IsLocal = $false; FinalPath = '\\?\UNC\pc\s' }; 'z/tiny11' = @{ Serial = 0; Index = 0; IsLocal = $false; FinalPath = '\\?\UNC\pc\s\tiny11' } } }
+    ) {
+        foreach ($k in $Says.Keys) { $script:says[$k] = $Says[$k] }
+        Get-Answer -Iso 'z/tiny11/w.iso' | Should -BeLike "Windows does not say whether '*w.iso' is inside '*tiny11' ($Reason)*if the ISO is in there, it is deleted too."
     }
 }
 

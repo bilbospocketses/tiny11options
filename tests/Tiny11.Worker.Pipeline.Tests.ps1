@@ -109,16 +109,20 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         $script:sim.log | Should -Not -Contain 'oscdimg'
         $script:tiny, $script:mount, "$($script:tiny).tiny11", "$($script:mount).tiny11" | Should -Not -Exist
     }
-    It 'leaves the user''s ISO alone when another name leads to it in "tiny11" of an earlier build, as the <Role>' -ForEach @(@{ Role = 'source' }, @{ Role = 'output' }) {
+    It 'leaves the user''s ISO alone when <Kind> leads to it in "tiny11" of an earlier build, as the <Role>' -ForEach @(
+        @{ Kind = 'a folder link'; Role = 'source' }, @{ Kind = 'a folder link'; Role = 'output' }, @{ Kind = 'a mapped network drive'; Role = 'source' }, @{ Kind = 'a mapped network drive'; Role = 'output' }
+    ) {
         $dir = Join-Path $script:scratch 'tiny11'
         New-Item -ItemType Directory -Path $dir | Out-Null
         Set-Content -LiteralPath "$dir.tiny11" -Value 'of an earlier build'
         [System.IO.File]::WriteAllText((Join-Path $dir 'mine.iso'), 'the ISO of the user')
-        $alias = Join-Path $TestDrive ([guid]::NewGuid().ToString())
-        New-Item -ItemType $(if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }) -Path $alias -Target $script:scratch | Out-Null
-        $mine = Join-Path $alias 'tiny11/mine.iso'
-        $ask = if ($Role -eq 'source') { @{ Source = $mine } } else { @{ OutputPath = $mine } }
-        Invoke-Sim -With $ask
+        $other = New-OtherFolderName -Kind $Kind -Folder $script:scratch
+        try {
+            $mine = [System.IO.Path]::Combine($other.Path, 'tiny11/mine.iso')
+            $mine | Should -Exist
+            $ask = if ($Role -eq 'source') { @{ Source = $mine } } else { @{ OutputPath = $mine } }
+            Invoke-Sim -With $ask
+        } finally { & $other.Undo }
         $script:sim.error | Should -Match "The $Role ISO '.*mine\.iso' is inside '.*tiny11', a folder the build deletes"
         [System.IO.File]::ReadAllText((Join-Path $dir 'mine.iso')) | Should -Be 'the ISO of the user'
     }

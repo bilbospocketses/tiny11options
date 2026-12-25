@@ -66,6 +66,7 @@ function Write-ApplyProgress {
 function Invoke-Tiny11AppRemoval {
     # Removes the apps of the selected items from the image. Call it before any hive
     # of the image is loaded: a real build that loaded them first removed none of the apps.
+    # One hive is enough, SOFTWARE or SYSTEM: DISM then ends with 32 and lists no app (measured).
     # Invoke-Tiny11ApplyActions does the rest, with the hives.
     [CmdletBinding()]
     param(

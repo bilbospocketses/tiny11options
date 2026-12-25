@@ -173,19 +173,48 @@ function Assert-Tiny11OutputIsNotSource {
     if ($same) { throw "The output ISO '$output' is the source ISO '$iso', which the build would overwrite. Choose another name for the output ISO." }
 }
 
+function Find-FolderAbove {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)] $Folder)
+    # Is $Folder, by its identity, $Path itself or a folder above it? Also gives the identity of the
+    # nearest one that is there, and why Windows did not say enough about one of them.
+    $separator = [System.IO.Path]::DirectorySeparatorChar
+    $nearest = $unknown = $null
+    for ($p = $Path; $p; $p = [System.IO.Path]::GetDirectoryName($p)) {
+        try { $at = Get-FileIdentity -Path $p }
+        catch { $unknown = $_; continue }     # a folder further up can still give the answer
+        if (-not $at) { continue }            # not there yet
+        if (-not $nearest) { $nearest = $at }
+        $found = $at.FinalPath -and $Folder.FinalPath -and "$($at.FinalPath)$separator".StartsWith($Folder.FinalPath.TrimEnd('\', '/') + $separator, [StringComparison]::OrdinalIgnoreCase)
+        # A network drive that leads back to this PC has another path in the end, but the same volume and number.
+        if ($at.Serial -and $at.Index -and $Folder.Serial -and $Folder.Index) {
+            if ($at.Serial -eq $Folder.Serial -and $at.Index -eq $Folder.Index) { $found = $true }
+        } elseif (-not ($at.FinalPath -and $at.IsLocal -and $Folder.FinalPath -and $Folder.IsLocal)) { $unknown = 'the drive does not tell its folders apart' }
+        if ($found) { return @{ Found = $true; Nearest = $nearest; Unknown = $null } }
+    }
+    @{ Found = $false; Nearest = $nearest; Unknown = $unknown }
+}
+
 function Test-InsideFolder {
     param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Folder)
-    # Is $Path in $Folder, by its name or, when both are there, by where Windows really finds it?
-    # The folder of $Path is asked about too: the file itself may not exist yet.
+    # Is $Path in $Folder, by its name or by what Windows says about $Path and every folder above it?
+    # Throws when Windows does not say enough: the caller must not read that as "no".
     $separator = [System.IO.Path]::DirectorySeparatorChar
     if ($Path.StartsWith($Folder.TrimEnd('\', '/') + $separator, [StringComparison]::OrdinalIgnoreCase)) { return $true }
     if (Test-NoFile -Path $Folder) { return $false }
     $real = Get-FileIdentity -Path $Folder
-    if (-not $real -or -not $real.FinalPath) { return $false }
-    foreach ($p in $Path, [System.IO.Path]::GetDirectoryName($Path)) {
-        $at = if ($p) { Get-FileIdentity -Path $p }
-        if ($at -and "$($at.FinalPath)$separator".StartsWith($real.FinalPath.TrimEnd('\', '/') + $separator, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    if (-not $real) { return $false }
+    $walk = Find-FolderAbove -Path $Path -Folder $real
+    $unknown = $walk.Unknown
+    # The names end at the drive letter, and a network drive can start below $Folder. So the folders
+    # above it in its share are asked about too, but only when it is on the volume of $Folder: a real
+    # server has another one, and what it does not say about its folders is no reason for a warning.
+    $near = $walk.Nearest
+    if (-not $walk.Found -and $near -and $near.FinalPath -and -not $near.IsLocal -and $near.Serial -and $near.Serial -eq $real.Serial) {
+        $walk = Find-FolderAbove -Path ($near.FinalPath -replace '^\\\\\?\\UNC\\', '\\') -Folder $real
+        if (-not $unknown) { $unknown = $walk.Unknown }
     }
+    if ($walk.Found) { return $true }
+    if ($unknown) { throw $unknown }
     $false
 }
 
@@ -206,8 +235,8 @@ function Assert-Tiny11IsoOutsideWorkDir {
             if ($iso.TrimEnd('\', '/') -ieq $folder.TrimEnd('\', '/')) { throw "The $which path '$iso' is itself a folder the build deletes. Choose another folder, and add a file name, such as tiny11.iso." }
             try { $inside = Test-InsideFolder -Path $iso -Folder $folder }
             catch {
-                # The names say no, and that is all there was to go by before. So not an error.
-                Write-Warning "Whether a link leads from '$iso' into '$folder', a folder the build deletes, could not be found out: $($_.Exception.GetBaseException().Message)"
+                # The names say no, so this is not an error: a server that does not answer would stop every build.
+                Write-Warning "Windows does not say whether '$iso' is inside '$folder' ($($_.Exception.GetBaseException().Message)). The build deletes '$folder': if the ISO is in there, it is deleted too."
                 continue
             }
             if (-not $inside) { continue }
