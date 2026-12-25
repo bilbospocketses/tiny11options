@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.0.32] - 2026-12-25
 
+Builds remove the apps you select. In our test, a Standard build made with 1.0.31 left them all in the ISO, although the program said it had finished; earlier versions are probably affected as well. Build a new ISO with this version to get rid of them.
+
+Known problem: if a build fails or is canceled while it writes the ISO, an earlier ISO with the same name can be lost. Until the next version fixes this, give each build a new file name.
+
 Builds are safer: tiny11options no longer deletes folders of your own, says so when a build fails, and cleans up after a cancel or a failure. ISOs built with this version also set up the cleanup task on PCs that came with Windows, and builds work on a Windows that is not in English.
 
 **A Windows you have already installed is not changed by updating the app:** its cleanup task was written into the ISO. Build a new ISO to get the fixes under "In the installed Windows".
@@ -48,7 +52,7 @@ Builds are safer: tiny11options no longer deletes folders of your own, says so w
 - **A build with nothing selected no longer fails** with "The property 'Count' cannot be found on this object".
 - **An image index the source does not have is refused before the copy,** with the list of editions.
 - **An ISO from an arm64 source without a BIOS boot file can be written.** It starts by UEFI alone. An image that is neither x64 nor arm64 ends the build with a clear error.
-- **A build from the command line creates the folder of the output ISO when it does not exist.** The wizard creates only the one it suggests, `Documents\tiny11_outputs`, and refuses any other folder that is missing.
+- **A build from the command line creates the folder of the output ISO when it does not exist.** The wizard creates only the one it suggests, `Documents\tiny11_outputs`, and refuses any other folder that is missing. Both refuse an output path that is itself a folder before the build starts.
 - **Files and folders with `[` or `]` in their name work**, for example `Win11[x64].iso`, a profile, or the scratch folder. A scratch folder that ends in a backslash works too, and no longer swallows the options after it.
 - **Paths with accented or other non-English letters arrive intact.** The scripts wrote their messages in the console's code page and the app read them in another, so `C:\Users\José` arrived damaged, and a cleanup could say "complete" after looking in the wrong place. All messages are plain ASCII now, with every other character escaped.
 - **The catalog is checked when it is loaded.** A mistake in it, such as an unknown action or an item id used twice, was noticed in the middle of a build, if at all.
@@ -60,6 +64,7 @@ Builds are safer: tiny11options no longer deletes folders of your own, says so w
 - **Core checks its registry writes.** A refused write, for a Defender or Windows Update service for example, was ignored; now it stops the build.
 - **Core accepts a drive letter as the source.** It failed after the copy with "Cannot bind argument to parameter 'IsoPath'".
 - **Core never guesses the architecture of an image.** When it could not be read, an arm64 image was treated as x64, which breaks it. Before Core deletes the old `WinSxS`, it also checks that the servicing stack of the right architecture was kept, and that every folder it keeps was copied completely.
+- **Core stops when the image already has a `Windows\WinSxS_edit` folder.** The build makes that folder itself, and a link in an existing one could have led it to a folder of your PC. No plain Windows image has this folder.
 - **Core stops at the first failed file operation when it is run from a console,** as it already did in the app. A half-deleted `WinSxS` could be saved as a good image.
 - **"Unmount source ISO/DVD when build finishes" works in Core.** It unmounted the ISO whatever the box said.
 - **A second Core build in the same scratch folder starts clean.** It copied the new source over the old one, so an `install.esd` of the previous build could end up in the new ISO.
