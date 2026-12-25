@@ -118,10 +118,9 @@ Describe 'Folder links: nothing recursive runs before the walk is complete' {
             $script:calls | Should -Not -Contain 'RECURSED WITH A LINK IN THE TREE'
             $script:root | Should -Not -Exist
         }
-        It 'Invoke-FilesystemAction (<Op>): keeps the folder and warns when the walk cannot be completed' -ForEach @(@{ Op = 'remove' }, @{ Op = 'takeown-and-remove' }) {
+        It 'Invoke-FilesystemAction (<Op>): ends with an error that names the folder when the walk cannot be completed' -ForEach @(@{ Op = 'remove' }, @{ Op = 'takeown-and-remove' }) {
             $script:neverListable = @($script:locked)
-            Invoke-FilesystemAction -Action @{ type='filesystem'; op=$Op; path='work'; recurse=$true } -ScratchDir $script:base -WarningVariable w -WarningAction SilentlyContinue
-            "$w" | Should -Match 'cannot be listed'
+            { Invoke-FilesystemAction -Action @{ type='filesystem'; op=$Op; path='work'; recurse=$true } -ScratchDir $script:base } | Should -Throw -ExpectedMessage "*'$($script:locked)' cannot be listed*"
             $script:calls | Where-Object { Test-Recursive $_ } | Should -BeNullOrEmpty
             Join-Path $script:root 'plain' | Should -Exist
         }
@@ -133,6 +132,23 @@ Describe 'Folder links: nothing recursive runs before the walk is complete' {
             Mock -ModuleName Tiny11.Actions.ScheduledTask Remove-Item { $script:linkAtDelete = Test-Path -LiteralPath (Join-Path $LiteralPath 'locked/deep/link') }
             Invoke-ScheduledTaskAction -Action @{ type='scheduled-task'; op='remove'; path='work'; recurse=$true } -ScratchDir $image
             $script:linkAtDelete | Should -BeFalse
+        }
+        It 'Invoke-ScheduledTaskAction: ends with an error that names the link when it stays, and deletes nothing' {
+            Mock -ModuleName Tiny11.Actions.ScheduledTask Invoke-Tiny11RegExe { [pscustomobject]@{ ExitCode = 1; Output = @() } }
+            Mock -ModuleName Tiny11.Actions.ScheduledTask Remove-Item { $script:calls.Add('delete') }
+            Mock -ModuleName Tiny11.Actions.Filesystem Remove-LinkItem { throw 'denied' }
+            $image = Join-Path $script:base 'image'
+            New-Item -ItemType Directory -Force -Path (Join-Path $image 'Windows/System32/Tasks') | Out-Null
+            Move-Item -LiteralPath $script:root -Destination (Join-Path $image 'Windows/System32/Tasks/work')
+            { Invoke-ScheduledTaskAction -Action @{ type='scheduled-task'; op='remove'; path='work'; recurse=$true } -ScratchDir $image } | Should -Throw -ExpectedMessage "*link' cannot be removed*denied*"
+            $script:calls | Should -Not -Contain 'delete'
+        }
+        It 'Remove-CoreImageItem (take ownership: <Own>): ends with an error that names the link when it stays, and deletes nothing' -ForEach @(@{ Own = $true }, @{ Own = $false }) {
+            Mock -ModuleName Tiny11.Actions.Filesystem Remove-LinkItem { throw 'denied' }
+            Mock -ModuleName Tiny11.Core Remove-Item { $script:calls.Add('delete') }
+            Mock -ModuleName Tiny11.Core Start-CoreProcess { $script:calls.Add("$FileName $($Arguments -join ' ')"); [pscustomobject]@{ ExitCode = 0; Output = '' } }
+            { & (Get-Module Tiny11.Core) { param($Path, $Own) Remove-CoreImageItem -Path $Path -Name 'work' -Recurse $true -TakeOwnership $Own } $script:root $Own } | Should -Throw -ExpectedMessage "*link' cannot be removed*denied*"
+            $script:calls | Where-Object { (Test-Recursive $_) -or $_ -eq 'delete' } | Should -BeNullOrEmpty
         }
         It 'Invoke-Tiny11CoreWinSxsWipe' {
             $sxs = Join-Path $script:base 'image/Windows/WinSxS'

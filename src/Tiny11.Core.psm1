@@ -576,8 +576,8 @@ function Invoke-CoreIcacls {
 }
 
 # Removes one file or folder from the mounted image. What cannot be removed is a
-# warning, not an error, as upstream tolerates it. Links go first, and when one
-# could be left, the item stays and nothing recursive runs on it.
+# warning, not an error, as upstream tolerates it. Links go first, and one that cannot
+# be removed is an error: nothing recursive may run while it is there.
 function Remove-CoreImageItem {
     [CmdletBinding()]
     param(
@@ -587,8 +587,7 @@ function Remove-CoreImageItem {
         [Parameter(Mandatory)][bool]$TakeOwnership
     )
     if ($Recurse) {
-        try { Remove-Tiny11FolderLink -Path $Path }
-        catch { Write-CoreWarning "'$Name' stays in the image: $($_.Exception.Message)"; return }
+        Remove-Tiny11FolderLink -Path $Path     # throws when a link could be left, and that ends the build
         if (-not (Test-Path -LiteralPath $Path)) { return }     # it was a link itself
     }
     if ($TakeOwnership) {

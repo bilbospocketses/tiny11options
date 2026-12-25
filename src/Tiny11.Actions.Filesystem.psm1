@@ -93,8 +93,7 @@ function Invoke-FilesystemAction {
     if (-not (Test-Path -LiteralPath $full)) { return }
 
     if ($Action.recurse) {
-        try { Remove-Tiny11FolderLink -Path $full }
-        catch { Write-Warning "'$($Action.path)' stays in the image: $($_.Exception.Message)"; return }
+        Remove-Tiny11FolderLink -Path $full     # throws when a link could be left, and that ends the build
         if (-not (Test-Path -LiteralPath $full)) { return }     # it was a link itself
     }
     if ($Action.op -eq 'takeown-and-remove') {
