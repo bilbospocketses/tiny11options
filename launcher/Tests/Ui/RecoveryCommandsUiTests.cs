@@ -37,8 +37,9 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
         function Say($name, $rest) { [Console]::WriteLine(("call $name $($rest -join ' ')" -replace [string][char]0x2019, '\u2019')) }
         function reg { Say 'reg' $args }
         function dism { Say 'dism' $args }
-        function takeown { Say 'takeown' $args }
-        function icacls { Say 'icacls' $args }
+        function LinkCheck { if (Test-Path -LiteralPath (Join-Path $mount 'Documents and Settings')) { Say 'saw a link' } }
+        function takeown { LinkCheck; Say 'takeown' $args }
+        function icacls { LinkCheck; Say 'icacls' $args }
         function cmd { '[J,N]?' }
 
         """;
@@ -96,6 +97,23 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
         Assert.DoesNotContain("Cleanup complete.", output);
         Assert.Equal(5, Directory.GetFileSystemEntries(_root).Length);
         Assert.True(File.Exists(Path.Combine(_mount, "Windows", "a.dll")));
+    }
+
+    [Fact]
+    public async Task ALinkThatOnlyShowsAfterTakingOwnership_IsRemovedBeforeTheDelete()
+    {
+        // As with a folder that cannot be listed yet: the stand-in for takeown makes the link appear.
+        var target = _outside.Replace("'", "''").Replace("\u2019", "\u2019\u2019");
+        var output = await RunCommandsAsync($$"""
+            function Get-WindowsImage { }
+            function takeown { New-Item -ItemType SymbolicLink -Path $mount -Name 'late' -Value ([WildcardPattern]::Escape('{{target}}')) | Out-Null }
+            function Remove-Item { param($LiteralPath, [switch]$Recurse, [switch]$Force, $ErrorAction)
+                if ($Recurse -and (Test-Path -LiteralPath (Join-Path $LiteralPath 'late'))) { Say 'delete with a link inside' }
+                Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters }
+            """);
+        Assert.DoesNotContain("delete with a link inside", output);
+        Assert.Contains("Cleanup complete.", output);
+        Assert.True(File.Exists(Path.Combine(_outside, "mine.txt")));
     }
 
     [Fact]

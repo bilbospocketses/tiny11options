@@ -600,8 +600,9 @@ function renderIdleCtaCard() {
 //      While they are loaded, files inside the mount folder are open and DISM cannot unmount the image.
 //   2. DISM unmounts while the source folder with the install.wim is still there; without it the mount stays Invalid.
 //   3. Nothing is touched while DISM still lists the mount. A mounted Windows image has links that lead to this PC's own
-//      C:\Users and C:\ProgramData, and takeown and icacls would change the permissions there. /SKIPSL and /L keep them
-//      off links in what is left afterwards, and the links are removed before the recursive delete could follow one.
+//      C:\Users and C:\ProgramData, and takeown and icacls would change the permissions there. In what is left after
+//      the unmount, the links are removed first, and /SKIPSL and /L keep the two tools off any that could not be seen
+//      yet. A second pass removes those before the recursive delete could follow one.
 //   4. The source folder goes only after the mount folder has gone. The build put a marker file beside each folder,
 //      which says that the folder is its own; a marker goes only after its folder, or a later folder of the user's with
 //      that name would count as the build's.
@@ -631,17 +632,22 @@ function buildCleanupCommands(mount, source) {
         'catch { Write-Warning "STOPPED: DISM does not say what is mounted. Nothing was deleted. Restart the PC and paste this again. $_"; return }',
         'if ($mounted) { Write-Warning "STOPPED: DISM still lists an image mounted at $mount. Nothing was deleted. Restart the PC and paste this again."; return }',
         'if (Test-Path -LiteralPath $mount) {',
-        "    $yes = if (((cmd /d /c 'choice <nul 2>nul') -join ' ') -match '\\[(\\w),') { $Matches[1] } else { 'Y' }",
-        '    takeown /F $mount /A /R /SKIPSL /D $yes',
-        "    icacls $mount /grant '*S-1-5-32-544:F' /T /C /L",
-        '    try {',
-        '        $folders = New-Object System.Collections.Stack; $folders.Push($mount)',
-        '        while ($folders.Count) {',
-        '            foreach ($d in @(Get-ChildItem -LiteralPath $folders.Pop() -Directory -Force -ErrorAction SilentlyContinue)) {',
-        '                if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { $d.Delete() } else { $folders.Push($d.FullName) }',
+        '    foreach ($pass in 1, 2) {',
+        '        try {',
+        '            $folders = New-Object System.Collections.Stack; $folders.Push($mount)',
+        '            while ($folders.Count) {',
+        '                foreach ($d in @(Get-ChildItem -LiteralPath $folders.Pop() -Directory -Force -ErrorAction SilentlyContinue)) {',
+        '                    $link = $d.FullName',
+        '                    if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { $d.Delete() } else { $folders.Push($d.FullName) }',
+        '                }',
         '            }',
+        '        } catch { Write-Warning "STOPPED: the link $link cannot be removed. $source was kept. Restart the PC and paste this again. $_"; return }',
+        '        if ($pass -eq 1) {',
+        "            $yes = if (((cmd /d /c 'choice <nul 2>nul') -join ' ') -match '\\[(\\w),') { $Matches[1] } else { 'Y' }",
+        '            takeown /F $mount /A /R /SKIPSL /D $yes',
+        "            icacls $mount /grant '*S-1-5-32-544:F' /T /C /L",
         '        }',
-        '    } catch { Write-Warning "STOPPED: a link in $mount cannot be removed. Nothing else was deleted. Restart the PC and paste this again. $_"; return }',
+        '    }',
         '    Remove-Item -LiteralPath $mount -Recurse -Force -ErrorAction SilentlyContinue',
         '}',
         'if (Test-Path -LiteralPath $mount) { Write-Warning "STOPPED: $mount is still in use. $source was kept, because DISM may need it. Restart the PC and paste this again."; return }',

@@ -40,13 +40,28 @@ public sealed class ChildProcessTests : IDisposable
     }
 
     [Fact]
-    public async Task TheLastLines_ArriveBeforeTheEndIsReported_EvenWhenTheReaderIsSlow()
+    public async Task TheLastLines_ArriveBeforeTheEndIsReported_EvenWhenTheProcessEndsFirst()
     {
-        var psi = Script("foreach ($i in 1..5) { [Console]::WriteLine(\"line $i\") }; exit 4");
+        // The first line is held until the process is gone, and a little longer: the end must not be reported while the
+        // later lines are still on their way.
+        var psi = Script("[Console]::WriteLine($PID); foreach ($i in 1..5) { [Console]::WriteLine(\"line $i\") }; exit 4");
         var lines = new ConcurrentQueue<string>();
-        var child = new ChildStarter().Start(psi, line => { Thread.Sleep(100); lines.Enqueue(line); }, _ => { }, endsWithLauncher: false);
+        var started = new TaskCompletionSource<IChildProcess>();
+        var reportedEarly = false;
+        var child = new ChildStarter().Start(psi, line =>
+        {
+            if (int.TryParse(line, out var pid))
+            {
+                try { using var process = Process.GetProcessById(pid); process.WaitForExit(); }
+                catch (ArgumentException) { /* it has already ended */ }
+                reportedEarly = started.Task.Result.Finished.Wait(TimeSpan.FromMilliseconds(500));
+            }
+            else lines.Enqueue(line);
+        }, _ => { }, endsWithLauncher: false);
+        started.SetResult(child);
 
         Assert.Equal(4, (await child.Finished).ExitCode);
+        Assert.False(reportedEarly);
         Assert.Equal(new[] { "line 1", "line 2", "line 3", "line 4", "line 5" }, lines);
     }
 
