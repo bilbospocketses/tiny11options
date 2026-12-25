@@ -601,8 +601,9 @@ function renderIdleCtaCard() {
 //   2. DISM unmounts while the source folder with the install.wim is still there; without it the mount stays Invalid.
 //   3. Nothing is touched while DISM still lists the mount. A mounted Windows image has links that lead to this PC's own
 //      C:\Users and C:\ProgramData, and takeown and icacls would change the permissions there. In what is left after
-//      the unmount, the links are removed first, and /SKIPSL and /L keep the two tools off any that could not be seen
-//      yet. A second pass removes those before the recursive delete could follow one.
+//      the unmount, every link goes before anything recursive runs, in the order of Remove-Tiny11FolderLink
+//      (src/Tiny11.Actions.Filesystem.psm1): walk without entering a link, take over a folder that cannot be listed, that
+//      one only, and stop if it still cannot be. /SKIPSL and /L are the second line of defense.
 //   4. The source folder goes only after the mount folder has gone. The build put a marker file beside each folder,
 //      which says that the folder is its own; a marker goes only after its folder, or a later folder of the user's with
 //      that name would count as the build's.
@@ -631,23 +632,27 @@ function buildCleanupCommands(mount, source) {
         'try { $mounted = @(Get-WindowsImage -Mounted -ErrorAction Stop | Where-Object { $_.Path.TrimEnd("\\") -eq $mount }) }',
         'catch { Write-Warning "STOPPED: DISM does not say what is mounted. Nothing was deleted. Restart the PC and paste this again. $_"; return }',
         'if ($mounted) { Write-Warning "STOPPED: DISM still lists an image mounted at $mount. Nothing was deleted. Restart the PC and paste this again."; return }',
+        "$own = { takeown /F $folder /A; icacls $folder /grant '*S-1-5-32-544:F' }",
+        '$root = Get-Item -LiteralPath $mount -Force -ErrorAction SilentlyContinue',
+        'if ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) { $root.Delete() }',
         'if (Test-Path -LiteralPath $mount) {',
-        '    foreach ($pass in 1, 2) {',
-        '        try {',
-        '            $folders = New-Object System.Collections.Stack; $folders.Push($mount)',
-        '            while ($folders.Count) {',
-        '                foreach ($d in @(Get-ChildItem -LiteralPath $folders.Pop() -Directory -Force -ErrorAction SilentlyContinue)) {',
-        '                    $link = $d.FullName',
-        '                    if ($d.Attributes -band [IO.FileAttributes]::ReparsePoint) { $d.Delete() } else { $folders.Push($d.FullName) }',
-        '                }',
+        '    try {',
+        '        $folders = New-Object System.Collections.Stack; $folders.Push($mount)',
+        '        while ($folders.Count) {',
+        '            $folder = $folders.Pop()',
+        '            try { $items = @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop) }',
+        '            catch { . $own; $items = @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop) }',
+        '            foreach ($i in $items) {',
+        '                $isFolder = $i -is [IO.DirectoryInfo]',
+        '                if (($i.Attributes -band [IO.FileAttributes]::ReparsePoint) -and ($isFolder -or $i.LinkType -eq "SymbolicLink")) {',
+        '                    try { $i.Delete() } catch { . $own; $i.Attributes = $i.Attributes -band -bnot [IO.FileAttributes]::ReadOnly; $i.Delete() }',
+        '                } elseif ($isFolder) { $folders.Push($i.FullName) }',
         '            }',
-        '        } catch { Write-Warning "STOPPED: the link $link cannot be removed. $source was kept. Restart the PC and paste this again. $_"; return }',
-        '        if ($pass -eq 1) {',
-        "            $yes = if (((cmd /d /c 'choice <nul 2>nul') -join ' ') -match '\\[(\\w),') { $Matches[1] } else { 'Y' }",
-        '            takeown /F $mount /A /R /SKIPSL /D $yes',
-        "            icacls $mount /grant '*S-1-5-32-544:F' /T /C /L",
         '        }',
-        '    }',
+        '    } catch { Write-Warning "STOPPED: $folder may hold a link to a folder of this PC, and it could not be checked or removed. Nothing else was deleted. Restart the PC and paste this again. $_"; return }',
+        "    $yes = if (((cmd /d /c 'choice <nul 2>nul') -join ' ') -match '\\[(\\w),') { $Matches[1] } else { 'Y' }",
+        '    takeown /F $mount /A /R /SKIPSL /D $yes',
+        "    icacls $mount /grant '*S-1-5-32-544:F' /T /C /L",
         '    Remove-Item -LiteralPath $mount -Recurse -Force -ErrorAction SilentlyContinue',
         '}',
         'if (Test-Path -LiteralPath $mount) { Write-Warning "STOPPED: $mount is still in use. $source was kept, because DISM may need it. Restart the PC and paste this again."; return }',
