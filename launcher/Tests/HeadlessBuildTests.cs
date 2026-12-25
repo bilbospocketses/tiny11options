@@ -144,6 +144,7 @@ public class HeadlessBuildTests : IDisposable
         {
             cancel.Cancel();
             Assert.Equal(HeadlessBuild.CanceledExitCode, await run);
+            // timing: allow -- the program was already ended and has no work left: only its exit signal is waited for.
             Assert.True(last.WaitForExit(TimeSpan.FromMinutes(2)), "it still runs, and the cleanup would start under it");
         }
         finally { last.Kill(); }
@@ -206,6 +207,7 @@ public class HeadlessBuildTests : IDisposable
         var window = TimeSpan.FromMinutes(2);
         int? seen = null;
         var unknown = 0;
+        // timing: allow -- a no-progress window: it starts again each time the counter has moved.
         while (!script.WaitForExit(window))
         {
             if (ReadCounter(counter) is { } now)
