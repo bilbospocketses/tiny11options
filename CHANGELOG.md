@@ -43,6 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A scratch folder that holds your own `tiny11`, `scratchdir`, `source` or `mount` folder is refused.** The build uses those names for folders it empties and deletes. An output ISO inside one of them, or equal to the source ISO, is refused too.
 - **Scratch folders that end in a backslash are accepted**, and an unreachable network path no longer freezes the window while it is checked.
 - **On an ARM PC, the message that the app cannot run there also appears in a terminal.** It was written before the app had a console to write to. The command it suggests now includes `-NonInteractive`.
+- **Closing the window during a build asks first.** The build used to go on without a window, as administrator, and the next build then collided with it. "Yes" cancels the build, cleans up its folders and closes; if that fails, the window stays open with the reason. If the app itself is killed or crashes, Windows ends the build with it.
+- **F5, a dropped file or the right-click menu can no longer take the page away during a build**, which lost the Cancel button. Copy and paste still work, by keyboard and by right-click.
+- **A failed start names its cause.** Every failure was reported as a missing WebView2 Runtime. A window size saved on a larger monitor is reduced to fit, and a settings file that cannot be written no longer keeps the window from closing.
+- **A script that was damaged or removed, by a virus scanner for example, comes back at the next start.** The app looked only at a note saying that it had extracted its files, so one bad file broke every start from then on.
+- **The app's scripts are kept where other programs cannot change them:** `%ProgramData%\tiny11options`, writable by administrators only, instead of the user's own `%LOCALAPPDATA%`. They run as administrator. Files of older versions in the new place are deleted after an update.
 
 ### Added
 

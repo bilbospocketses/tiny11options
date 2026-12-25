@@ -1,10 +1,9 @@
 using System;
-using System.Collections.Generic;
 using System.IO;
-using System.Linq;
-using System.Reflection;
 using System.Windows;
 using Microsoft.Web.WebView2.Core;
+using Tiny11Options.Launcher.Extraction;
+using Tiny11Options.Launcher.Gui;
 using Tiny11Options.Launcher.Gui.Bridge;
 using Tiny11Options.Launcher.Gui.Handlers;
 using Tiny11Options.Launcher.Gui.Settings;
@@ -26,6 +25,7 @@ public partial class MainWindow : Window
     private readonly UserSettings _settings;
     private Bridge? _bridge;
     private UpdateNotifier? _updateNotifier;
+    private CloseGuard? _closeGuard;
 
     public MainWindow()
     {
@@ -35,14 +35,22 @@ public partial class MainWindow : Window
         // settings.json files but no longer consumed.
         _settings = UserSettings.Load();
         InitializeComponent();
+        // A size from a larger monitor would put the title-bar buttons off the screen.
+        _settings.FitTo((int)SystemParameters.WorkArea.Width, (int)SystemParameters.WorkArea.Height);
         Width = _settings.WindowWidth;
         Height = _settings.WindowHeight;
 
-        Closing += (_, _) =>
+        Closing += (_, e) =>
         {
+            if (_closeGuard is { } guard && !guard.MayClose())
+            {
+                e.Cancel = true;
+                return;
+            }
             _settings.WindowWidth = (int)Width;
             _settings.WindowHeight = (int)Height;
-            _settings.Save();
+            try { _settings.Save(); }
+            catch { /* a settings file that cannot be written must not keep the window open */ }
         };
 
         // Apply an initial title-bar theme based on the system setting BEFORE JS boots.
@@ -58,11 +66,8 @@ public partial class MainWindow : Window
     {
         try
         {
-            _uiCacheDir = ResolveUiCacheDir();
-            ExtractUiResourcesIfNeeded(_uiCacheDir);
-
-            _resourcesDir = ResolveResourcesDir();
-            ExtractRuntimeResourcesIfNeeded(_resourcesDir);
+            (_uiCacheDir, _resourcesDir) = await System.Threading.Tasks.Task.Run(
+                () => (ProtectedResources.ExtractPage(), ProtectedResources.ExtractScripts()));
 
             var userDataDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -73,11 +78,12 @@ public partial class MainWindow : Window
             await WebView.EnsureCoreWebView2Async(env);
 
             WebView.CoreWebView2.SetVirtualHostNameToFolderMapping(
-                "app.local",
+                AppPage.Host,
                 _uiCacheDir,
                 CoreWebView2HostResourceAccessKind.Allow);
 
             WebView.CoreWebView2.Settings.IsWebMessageEnabled = true;
+            LockToAppPage();
 
             (_bridge, _updateNotifier) = BuildBridge();
             _bridge.MessageToJs += SendJsonToJs;
@@ -96,6 +102,7 @@ public partial class MainWindow : Window
                 // failure visible instead of disappearing into the WebView2 event pump.
                 try
                 {
+                    if (!AppPage.IsAppUrl(e.Source)) return;
                     string json;
                     try { json = e.WebMessageAsJson; }
                     catch { return; }
@@ -150,7 +157,7 @@ public partial class MainWindow : Window
                 $"window.__defaultOutputFolder = {defaultOutputFolderJs};");
 
             // The version keeps WebView2's cache from serving the previous version's page (see ui/index.html).
-            WebView.Source = new Uri($"http://app.local/index.html?v={Tiny11Options.Launcher.Gui.AppVersion.UrlQueryValue()}");
+            WebView.Source = new Uri($"http://{AppPage.Host}/index.html?v={AppVersion.UrlQueryValue()}");
             // No post-navigation update-check fire here — JS sends `request-update-check`
             // on its DOMContentLoaded, UpdateHandlers receives that and triggers
             // _updateNotifier.CheckAsync. JS-initiated handshake guarantees the JS-side
@@ -158,7 +165,16 @@ public partial class MainWindow : Window
             // is posted. Avoids the WebView2 race where PostWebMessageAsString lands
             // before addEventListener is wired.
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not WebView2RuntimeNotFoundException)
+        {
+            MessageBox.Show(
+                $"tiny11options could not start.\n\n{ex.Message}",
+                "tiny11options",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            Close();
+        }
+        catch (WebView2RuntimeNotFoundException ex)
         {
             MessageBox.Show(
                 $"WebView2 Runtime is required but could not be initialized.\n\n{ex.Message}\n\n" +
@@ -168,6 +184,24 @@ public partial class MainWindow : Window
                 MessageBoxImage.Error);
             Close();
         }
+    }
+
+    /// The page can start elevated scripts, and its state is the only way to follow and cancel a build. So nothing else may
+    /// be loaded in its place, by a dropped file or a link, and it may not be reloaded.
+    private void LockToAppPage()
+    {
+        var core = WebView.CoreWebView2;
+        core.Settings.AreBrowserAcceleratorKeysEnabled = false;  // F5, Ctrl+R; copy, paste and undo keep working
+        core.Settings.AreDevToolsEnabled = false;
+        WebView.AllowExternalDrop = false;
+        core.NavigationStarting += (_, e) => e.Cancel = !AppPage.IsAppUrl(e.Uri);
+        core.NewWindowRequested += (_, e) => e.Handled = true;
+        core.ContextMenuRequested += (_, e) =>
+        {
+            for (var i = e.MenuItems.Count - 1; i >= 0; i--)
+                if (!AppPage.KeepsMenuItem(e.MenuItems[i].Name)) e.MenuItems.RemoveAt(i);
+            if (e.MenuItems.Count == 0) e.Handled = true;
+        };
     }
 
     private void SendJsonToJs(string json)
@@ -186,6 +220,14 @@ public partial class MainWindow : Window
         });
     }
 
+    private bool AskToCancelBuild() => MessageBox.Show(
+        this,
+        "A build is running. Cancel it and close?",
+        "tiny11options",
+        MessageBoxButton.YesNo,
+        MessageBoxImage.Warning,
+        MessageBoxResult.No) == MessageBoxResult.Yes;
+
     private (Bridge bridge, UpdateNotifier notifier) BuildBridge()
     {
         // Construct empty Bridge first so handlers that need a Bridge reference
@@ -196,7 +238,7 @@ public partial class MainWindow : Window
             new VelopackUpdateSource(GithubRepoForUpdates));
 
         var pwshRunner = new PwshRunner();
-        var gate = new Tiny11Options.Launcher.Gui.ActivityGate();
+        var gate = new ActivityGate();
 
         bridge.Register(new BrowseHandlers(new WpfFilePicker(), _settings));
         bridge.Register(new ProfileHandlers(_settings, pwshRunner, _resourcesDir!));
@@ -216,138 +258,13 @@ public partial class MainWindow : Window
         bridge.Register(new PathValidationHandlers());
         // ThemeHandlers + apply-theme/get-theme types intentionally not
         // registered — JS owns theme via localStorage. Audit 2026-05-08.
-        bridge.Register(new BuildHandlers(bridge, _resourcesDir!, gate));
-        bridge.Register(new CleanupHandlers(bridge, _resourcesDir!, gate));
+        var build = new BuildHandlers(bridge, _resourcesDir!, gate);
+        var cleanup = new CleanupHandlers(bridge, _resourcesDir!, gate);
+        bridge.Register(build);
+        bridge.Register(cleanup);
+        _closeGuard = new CloseGuard(build, cleanup, bridge, AskToCancelBuild, () => Dispatcher.Invoke(Close));
         bridge.Register(new UpdateHandlers(notifier, bridge, gate));
 
         return (bridge, notifier);
-    }
-
-    private static string ResolveUiCacheDir()
-    {
-        var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "dev";
-        var dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "tiny11options", "ui-cache", version);
-        Directory.CreateDirectory(dir);
-        return dir;
-    }
-
-    private static string ResolveResourcesDir()
-    {
-        var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "dev";
-        var dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "tiny11options", "resources-cache", version);
-        Directory.CreateDirectory(dir);
-        return dir;
-    }
-
-    internal static void ExtractUiResourcesIfNeeded(string targetDir)
-        => ExtractIfManifestChanged(targetDir, n => n.StartsWith("ui/", StringComparison.OrdinalIgnoreCase),
-            n => n.Substring("ui/".Length));
-
-    /// Extract PS scripts + modules + catalog + autounattend template to the runtime
-    /// resources cache so the GUI handlers (IsoHandlers, BuildHandlers) can spawn pwsh
-    /// against on-disk paths. Excludes ui/* — that has its own cache dir.
-    private static void ExtractRuntimeResourcesIfNeeded(string targetDir)
-        => ExtractIfManifestChanged(targetDir,
-            n => !n.StartsWith("ui/", StringComparison.OrdinalIgnoreCase)
-                 && !n.Equals("test-fixture.txt", StringComparison.OrdinalIgnoreCase),
-            n => n);
-
-    /// Hash-based extraction: marker file contains a SHA256 over the sorted resource-name
-    /// list AND each resource's bytes. If the hash matches, skip extraction. If it differs
-    /// — new resource added, resource removed, first run, OR existing resource's content
-    /// changed — wipe the dir contents and re-extract everything. Content-aware hashing
-    /// makes "edit ui/app.js then relaunch" Just Work without a manual cache wipe or a
-    /// version bump. The whole `ui/` + `resources/` tree is well under 1 MB; SHA256-ing it
-    /// on every launch is single-digit milliseconds, comfortably under perception threshold.
-    private static void ExtractIfManifestChanged(string targetDir, Func<string, bool> include, Func<string, string> mapDestRelPath)
-    {
-        var asm = typeof(MainWindow).Assembly;
-        var marker = Path.Combine(targetDir, ".extracted");
-        var names = asm.GetManifestResourceNames().Where(include).OrderBy(n => n, StringComparer.Ordinal).ToArray();
-        var currentHash = ComputeManifestHash(names, n => asm.GetManifestResourceStream(n));
-
-        if (File.Exists(marker))
-        {
-            try
-            {
-                var existing = File.ReadAllText(marker).Trim();
-                if (existing == currentHash) return;
-            }
-            catch { /* fall through to re-extract */ }
-        }
-
-        // Stale or missing marker. Wipe everything in targetDir except the marker file
-        // (the marker gets rewritten at the end). Best-effort — locked files are skipped
-        // and overwritten in the loop below.
-        if (Directory.Exists(targetDir))
-        {
-            foreach (var path in Directory.EnumerateFileSystemEntries(targetDir))
-            {
-                try
-                {
-                    if (string.Equals(path, marker, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
-                    else File.Delete(path);
-                }
-                catch { /* best effort */ }
-            }
-        }
-        else
-        {
-            Directory.CreateDirectory(targetDir);
-        }
-
-        foreach (var name in names)
-        {
-            var relPath = mapDestRelPath(name);
-            var dest = Path.Combine(targetDir, relPath);
-            var destDir = Path.GetDirectoryName(dest);
-            if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
-
-            using var stream = asm.GetManifestResourceStream(name)!;
-            if (name == "ui/index.html")
-            {
-                using var reader = new StreamReader(stream);
-                File.WriteAllText(dest, Tiny11Options.Launcher.Gui.AppVersion.StampUrls(reader.ReadToEnd()));
-                continue;
-            }
-            using var fs = File.Create(dest);
-            stream.CopyTo(fs);
-        }
-
-        File.WriteAllText(marker, currentHash);
-    }
-
-    /// SHA256 over the sorted resource-name list AND each resource's byte stream,
-    /// interleaved with NUL separators so a name boundary can't collide with content
-    /// bytes (e.g. a file containing the next file's name). Streamed via IncrementalHash
-    /// so embedded resources never have to fully materialize in memory.
-    /// `openResource` is injected so unit tests can supply MemoryStream-based fakes
-    /// without building a real assembly.
-    internal static string ComputeManifestHash(string[] sortedNames, Func<string, Stream?> openResource)
-    {
-        using var sha = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
-        var sep = new byte[] { 0 };
-        foreach (var name in sortedNames)
-        {
-            sha.AppendData(System.Text.Encoding.UTF8.GetBytes(name));
-            sha.AppendData(sep);
-            using var stream = openResource(name);
-            if (stream is not null)
-            {
-                var buf = new byte[8192];
-                int read;
-                while ((read = stream.Read(buf, 0, buf.Length)) > 0)
-                {
-                    sha.AppendData(buf, 0, read);
-                }
-            }
-            sha.AppendData(sep);
-        }
-        return Convert.ToHexString(sha.GetHashAndReset());
     }
 }
