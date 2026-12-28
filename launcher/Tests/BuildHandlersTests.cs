@@ -44,7 +44,7 @@ public class BuildHandlersTests
     {
         // Race guard for the d637289 review finding: if the wrapper script writes a
         // build-error to stdout milliseconds before our Kill arrives, the cancel
-        // handler has already sent its own "Build cancelled by user." build-error
+        // handler has already sent its own "Build canceled by user." build-error
         // (returned synchronously from HandleAsync). The stdout-sourced build-error
         // should be suppressed so JS never receives two back-to-back.
         var bridge = new Bridge(Array.Empty<IBridgeHandler>());
@@ -225,7 +225,7 @@ public class BuildHandlersTests
     {
         // Regression: without _terminalMarkerSeen=true on cancel, the stderr-
         // fallback Task fires "Build process exited with code -1 and no output"
-        // after Process.Kill, overwriting the friendly "Build cancelled by user."
+        // after Process.Kill, overwriting the friendly "Build canceled by user."
         // message in JS (each build-error clears and re-renders).
         //
         // No _activeBuild is set, so HandleAsync skips the Kill call and the
@@ -265,7 +265,7 @@ public class BuildHandlersTests
     public async Task StartBuild_ResetsTerminalMarkerAndCancelRequested_FromPriorRun()
     {
         // Regression guard: pre-fix, _terminalMarkerSeen and _cancelRequested persisted
-        // across runs. A user who cancelled run #1 and then started run #2 would have
+        // across runs. A user who canceled run #1 and then started run #2 would have
         // both flags stuck at true, so run #2's stderr-fallback would silently skip on
         // a legitimate post-reset crash. Verified via reflection after start-build is
         // called with a payload that fails early validation (so no real subprocess

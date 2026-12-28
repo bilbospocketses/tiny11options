@@ -176,12 +176,13 @@ public class SourceStepUiTests : UiTest
     [Fact]
     public Task TheFastBuildHint_SaysWhatHappensToTheOtherEditions() => RunAsync(async ui =>
     {
-        const string others = "every other edition in the ISO keeps all its apps";
-        await Expect(ui.Page.GetByText(others)).ToBeVisibleAsync();
-        await Expect(ui.Page.GetByText("functionally identical")).ToHaveCountAsync(0);
+        var hint = ui.Page.Locator("label:has(#fast-build) + .hint");
+        await Expect(hint).ToHaveTextAsync("Builds about 25–40 minutes faster. The finished ISO is about 2 GB larger, usually 7–8 GB. " +
+            "The Windows you install works the same. Good for testing in a virtual machine. " +
+            "Fast build changes only the edition you choose: every other edition in the ISO keeps all its apps.");
         // A Core ISO holds one edition in both ways.
         await ui.Page.Locator("#core-mode").CheckAsync();
-        await Expect(ui.Page.GetByText("narrows install.wim to your selected edition")).ToBeVisibleAsync();
-        await Expect(ui.Page.GetByText(others)).ToHaveCountAsync(0);
+        await Expect(hint).ToHaveTextAsync("Builds about 15–30 minutes faster. The finished ISO is a little larger and still holds only the edition you chose. " +
+            "Good for testing in a virtual machine.");
     });
 }

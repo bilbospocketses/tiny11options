@@ -750,7 +750,7 @@ function cancelBuildAndCleanup() {
     state.cancelError = '';
     state.cleaning = true;
     state.pendingCleanupAfterCancel = true;
-    state.cleanupStatus = { kind: 'progress', message: 'Cancelling build…' };
+    state.cleanupStatus = { kind: 'progress', message: 'Canceling build…' };
     renderStep();
     ps({ type: 'cancel-build', payload: {} });
 }
@@ -794,7 +794,7 @@ function renderCleanupRecipe() {
     );
 }
 
-// Cleanup section for the build-error / build-cancelled screen. Has a button
+// Cleanup section for the build-error / build-canceled screen. Has a button
 // that triggers startCleanupFlow (which navigates to Step 3 + dispatches the
 // PS script). Status is rendered in Step 3, not here — the user follows the
 // spinner there.
@@ -867,11 +867,11 @@ function renderProgressCard() {
         : (state.edition !== null ? `index ${state.edition}` : '—');
     const buildMode = state.coreMode
         ? (state.fastBuild
-            ? 'Core + Fast build (WinSxS wipe, /Compress:fast on selected edition, no recovery .esd — ~15–30 min faster, modestly larger ISO)'
-            : 'Core (WinSxS wipe + /Compress:max + /Compress:recovery — smallest ISO, slowest build)')
+            ? 'Core, fast build: about 15–30 minutes faster, a little larger ISO'
+            : 'Core: smallest ISO, slowest build')
         : state.fastBuild
-            ? 'Fast build (no recovery compression — output ISO typically 7–8 GB)'
-            : 'Standard (with recovery compression — output ISO roughly 2 GB smaller)';
+            ? 'Fast build: ISO usually 7–8 GB'
+            : 'Standard: ISO about 2 GB smaller';
     const resolved = reconcile();
     const appliedItems = state.catalog.items.filter(i => resolved[i.id].effective === 'apply');
 
@@ -1006,9 +1006,9 @@ function renderErrorCard() {
     const e = state.buildError;
     const cleanupBlock = renderCleanupBlock();
     const children = [
-        el('h2', null, e.wasCancelled ? 'Build cancelled' : 'Build failed'),
+        el('h2', null, e.wasCanceled ? 'Build canceled' : 'Build failed'),
     ];
-    if (!e.wasCancelled && e.message) {
+    if (!e.wasCanceled && e.message) {
         children.push(el('p', null, e.message));
     }
     if (e.logPath) {
@@ -1269,20 +1269,12 @@ function renderSourceStep() {
 
     const errorBanner = el('div', { id: 'src-error', class: 'error-slot', role: 'alert' }, state.sourceError || null);
 
-    // Fast-build hint (mode-aware copy preserved verbatim from v1.0.8).
     const fastBuildHint = state.coreMode
-        ? 'In Core mode, swaps DISM /Export-Image /Compress:max for the much faster ' +
-          '/Compress:fast (XPRESS) in Phase 20, and skips the /Compress:recovery esd ' +
-          'export in Phase 22 entirely. Phase 20 still narrows install.wim to your ' +
-          'selected edition (no edition prompt at install time). Saves roughly 15–30 ' +
-          'minutes per Core build; output ISO is modestly larger. Recommended for VM ' +
-          'testing and iterative Core builds.'
-        : 'Skips DISM /Cleanup-Image and /Export-Image /Compress:recovery. ' +
-          'Saves 25–40 minutes per build. With fast build the output ISO is typically ' +
-          '7–8 GB; leaving fast build off enables recovery compression and shrinks the ' +
-          'ISO by roughly 2 GB. The edition you choose installs the same either way, but fast ' +
-          'build changes only that one: every other edition in the ISO keeps all its apps. ' +
-          'Recommended for VM testing or iterative builds where ISO size doesn\'t matter.';
+        ? 'Builds about 15–30 minutes faster. The finished ISO is a little larger and still holds ' +
+          'only the edition you chose. Good for testing in a virtual machine.'
+        : 'Builds about 25–40 minutes faster. The finished ISO is about 2 GB larger, usually 7–8 GB. ' +
+          'The Windows you install works the same. Good for testing in a virtual machine. ' +
+          'Fast build changes only the edition you choose: every other edition in the ISO keeps all its apps.';
 
     // Core drawer (renders only when coreMode is on; expands inside right column).
     const coreDrawer = state.coreMode
@@ -1516,7 +1508,7 @@ onPs(msg => {
         state.outputExists = p.exists === true;
         renderStep();
     } else if (msg.type === 'browse-result') {
-        if (!p.path) return; // user cancelled the dialog
+        if (!p.path) return; // user canceled the dialog
         if (p.context === 'source') setSource(p.path);
         else if (p.context === 'scratch') {
             state.scratchDir = p.path;
@@ -1615,7 +1607,7 @@ onPs(msg => {
         // stay visible and Card 4 transforms into the error view in place.
         state.buildError = {
             message: p.message || '',
-            wasCancelled: ((p.message || '') + '').toLowerCase().includes('cancelled by user'),
+            wasCanceled: ((p.message || '') + '').toLowerCase().includes('canceled by user'),
             logPath: p.logPath || null,
         };
         state.step = 'build';

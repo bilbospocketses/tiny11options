@@ -18,7 +18,7 @@ namespace Tiny11Options.Launcher.Tests;
 /// becomes of the source ISO, of the cleanup and of the window.
 public sealed class BuildEndTests : IDisposable
 {
-    private const string Canceled = "Build cancelled by user.";  // spelling: allow
+    private const string Canceled = "Build canceled by user.";
 
     private readonly string _scratch = Directory.CreateTempSubdirectory("tiny11-build-end-").FullName;
     private readonly string _iso;

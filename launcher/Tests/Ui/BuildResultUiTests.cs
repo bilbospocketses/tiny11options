@@ -30,8 +30,8 @@ public class BuildResultUiTests : UiTest
         await ui.StartBuildAsync();
         await ui.SendAsync("build-progress", new { phase = "copy", step = "Copying files", percent = 5 });
         await ui.Button("Cancel build").ClickAsync();
-        await ui.SendAsync("build-error", new { message = "Build cancelled by user." });  // spelling: allow
-        await Expect(ui.Heading("Build cancelled")).ToBeVisibleAsync();  // spelling: allow
+        await ui.SendAsync("build-error", new { message = "Build canceled by user." });
+        await Expect(ui.Heading("Build canceled")).ToBeVisibleAsync();
 
         await ui.Button("Back to build").ClickAsync();
         await ui.OutputIsFineAsync();
@@ -185,7 +185,7 @@ public class BuildResultUiTests : UiTest
     {
         await ui.StartBuildAsync();
         await ui.MountedAsync();
-        await ui.SendAsync("build-error", new { message = "Build cancelled by user." });  // spelling: allow
+        await ui.SendAsync("build-error", new { message = "Build canceled by user." });
         await ui.SendAsync("cleanup-progress", new { step = "Removing", percent = 60 });
         await Expect(ui.Button("⚠ Run cleanup automatically")).ToBeDisabledAsync();
     });
@@ -235,7 +235,7 @@ public class BuildResultUiTests : UiTest
         await ui.StartBuildAsync();
         await CopyingAsync(ui);
         await ui.Button("Cancel build & clean up").ClickAsync();
-        await ui.SendAsync("build-error", new { message = "Build cancelled by user.", leftover = new { mountDir, sourceDir } });  // spelling: allow
+        await ui.SendAsync("build-error", new { message = "Build canceled by user.", leftover = new { mountDir, sourceDir } });
 
         var cleanup = await ui.SentOnceAsync("start-cleanup");
         Assert.Equal((mountDir, sourceDir), (cleanup["mountDir"]!.ToString(), cleanup["sourceDir"]!.ToString()));
@@ -253,8 +253,9 @@ public class BuildResultUiTests : UiTest
     {
         await ui.StartBuildAsync();
         await ui.Button("Cancel build & clean up").ClickAsync();
-        await ui.SendAsync("build-error", new { message = "Build cancelled by user." });  // spelling: allow
-        await Expect(ui.Heading("Build cancelled")).ToBeVisibleAsync();  // spelling: allow
+        await ui.SendAsync("build-error", new { message = "Build canceled by user." });
+        await Expect(ui.Heading("Build canceled")).ToBeVisibleAsync();
+        await Expect(ui.Page.GetByText("Build canceled by user.")).ToHaveCountAsync(0);  // the heading says it
         await Expect(ui.Page.Locator(".wizard-spinner")).ToHaveCountAsync(0);
         Assert.Empty(await ui.SentAsync("start-cleanup"));
         await ui.Button("Back to build").ClickAsync();
@@ -268,7 +269,7 @@ public class BuildResultUiTests : UiTest
         await ui.StartBuildAsync();
         await CopyingAsync(ui);
         await ui.Button("Cancel build").ClickAsync();
-        await ui.SendAsync("build-error", new { message = "Build cancelled by user.", leftover = UiPage.Leftover });  // spelling: allow
+        await ui.SendAsync("build-error", new { message = "Build canceled by user.", leftover = UiPage.Leftover });
         await Expect(ui.Page.GetByText("The build left its work folders in the scratch directory")).ToBeVisibleAsync();
         await Expect(ui.Page.GetByText("install.wim is currently mounted")).ToHaveCountAsync(0);
         await ui.Button("⚠ Run cleanup automatically").ClickAsync();

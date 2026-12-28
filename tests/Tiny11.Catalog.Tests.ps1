@@ -143,6 +143,11 @@ Describe "Real catalog file" {
         $cat = Get-Tiny11Catalog -Path $catPath
         $cat.Items.Count | Should -BeGreaterThan 0
     }
+    It "names the local account choice in plain words" {
+        $item = (Get-Tiny11Catalog -Path "$PSScriptRoot/../catalog/catalog.json").Items | Where-Object id -eq 'tweak-bypass-nro'
+        $item.displayName | Should -BeExactly 'Allow a local account during Windows setup'
+        $item.description | Should -BeExactly 'Setup can go on without an internet connection, so you can make a local account.'
+    }
 }
 
 Describe "Catalog completeness" {

@@ -213,7 +213,7 @@ public sealed class BuildHandlersChildTests : IAsyncLifetime
         Assert.True(wasRunningAtStop);
         Assert.False(_build.IsBuilding);
         Assert.Equal("build-error", reply!.Type);
-        Assert.Contains("cancelled by user", reply.Payload!["message"]!.ToString());  // spelling: allow
+        Assert.Contains("canceled by user", reply.Payload!["message"]!.ToString());
         Assert.Empty(_sent);
         Assert.Equal("build-started", (await StartBuildAsync())!.Type);
     }

@@ -1,6 +1,6 @@
 # tiny11-cancel-cleanup.ps1 -- Invoked by launcher/Gui/Handlers/CleanupHandlers.cs
 # when the user clicks "Cancel build & clean up" or the cleanup button on the
-# Build cancelled / Build failed screen. Runs the recovery commands documented
+# Build canceled / Build failed screen. Runs the recovery commands documented
 # in renderCleanupBlock (ui/app.js) against the mount/source directories where
 # install.wim was being modified at cancel/failure time.
 #
@@ -99,7 +99,7 @@ try {
 
     # Step 1 -- Unload any pipeline-loaded registry hives. The build pipeline
     # `reg load`-s these into HKLM\z* via Mount-Tiny11AllHives (src/Tiny11.Hives.psm1).
-    # If the build was cancelled before Dismount-Tiny11AllHives ran, the host
+    # If the build was canceled before Dismount-Tiny11AllHives ran, the host
     # System process holds NTUSER.DAT / SOFTWARE / SYSTEM / DEFAULT / COMPONENTS
     # open inside MountDir and Remove-Item silently fails on those files.
     Write-Marker 'cleanup-progress' @{ step = 'Unloading host registry hives (zCOMPONENTS / zDEFAULT / zNTUSER / zSOFTWARE / zSYSTEM)'; percent = 5 }

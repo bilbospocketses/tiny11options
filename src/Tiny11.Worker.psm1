@@ -27,7 +27,7 @@ function Invoke-Tiny11BuildPipeline {
         [Parameter()][bool]$InstallPostBootCleanup = $true
     )
 
-    function CheckCancel { if ($CancellationToken -and $CancellationToken.IsCancellationRequested) { throw "Build cancelled by user" } }
+    function CheckCancel { if ($CancellationToken -and $CancellationToken.IsCancellationRequested) { throw "Build canceled by user" } }
 
     # A module does not see its caller's preference: without this, a failed Remove-Item or
     # Rename-Item only prints an error and the build goes on.

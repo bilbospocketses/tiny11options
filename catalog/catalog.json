@@ -171,7 +171,7 @@
       { "type": "registry", "op": "set", "hive": "SYSTEM",  "key": "Setup\\MoSetup", "name": "AllowUpgradesWithUnsupportedTPMOrCPU", "valueType": "REG_DWORD", "value": "1" }
     ] },
 
-    { "id": "tweak-bypass-nro", "category": "oobe", "displayName": "Enable local accounts during OOBE (BypassNRO)", "description": "Sets HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\OOBE!BypassNRO=1 so the Network Requirement Override is bypassed and local accounts work in OOBE.", "default": "apply", "runtimeDepsOn": [], "actions": [
+    { "id": "tweak-bypass-nro", "category": "oobe", "displayName": "Allow a local account during Windows setup", "description": "Setup can go on without an internet connection, so you can make a local account.", "default": "apply", "runtimeDepsOn": [], "actions": [
       { "type": "registry", "op": "set", "hive": "SOFTWARE", "key": "Microsoft\\Windows\\CurrentVersion\\OOBE", "name": "BypassNRO", "valueType": "REG_DWORD", "value": "1" }
     ] },
     { "id": "tweak-disable-reserved-storage", "category": "oobe", "displayName": "Disable reserved storage", "description": "Sets HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\ReserveManager!ShippedWithReserves=0.", "default": "apply", "runtimeDepsOn": [], "actions": [

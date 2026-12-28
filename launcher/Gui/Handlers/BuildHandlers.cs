@@ -138,7 +138,7 @@ public class BuildHandlers : IBridgeHandler
             return Error(conflict);
         PathValidationHandlers.CreateDefaultOutputFolder(outputIso);
 
-        // Reset per-run flags BEFORE spawning the build process so a prior cancelled
+        // Reset per-run flags BEFORE spawning the build process so a prior canceled
         // run's flag state doesn't bleed into this one. Without the reset,
         // _terminalMarkerSeen=true (set by a prior cancel) would persist and
         // FinishBuildAsync would silently skip on a legitimate post-reset crash.
@@ -307,7 +307,7 @@ public class BuildHandlers : IBridgeHandler
         return new Bridge.BridgeMessage { Type = "build-error", Payload = Canceled() };
     }
 
-    private JsonObject Canceled() => WithLeftover(new JsonObject { ["message"] = "Build cancelled by user." });  // spelling: allow
+    private JsonObject Canceled() => WithLeftover(new JsonObject { ["message"] = "Build canceled by user." });
 
     private async Task FinishBuildAsync(IChildProcess build, string? configPath)
     {
@@ -387,7 +387,7 @@ public class BuildHandlers : IBridgeHandler
                 // wrapper script writes a build-error to stdout milliseconds before
                 // our Kill arrives (e.g. the pipeline's own catch fired on a
                 // different abort path), the cancel handler has already sent its
-                // own "Build cancelled by user." build-error. Suppress this
+                // own "Build canceled by user." build-error. Suppress this
                 // stdout-sourced one so JS doesn't receive two back-to-back
                 // build-errors. Reviewer marked 🟡 not 🔴 because the later cancel
                 // message wins in JS rendering, so the behavior was correct but
@@ -470,7 +470,7 @@ public class BuildHandlers : IBridgeHandler
     // A13: write a build-end footer and dispose the writer. Called from
     // FinishBuildAsync (single owner of the lifecycle).
     // Passing exitCode null indicates "ended without a known exit code"
-    // (e.g. cancelled before Process.Start succeeded).
+    // (e.g. canceled before Process.Start succeeded).
     private void CloseActiveLog(int? exitCode)
     {
         lock (_logLock)
@@ -481,7 +481,7 @@ public class BuildHandlers : IBridgeHandler
             try
             {
                 string status = _cancelRequested
-                    ? "cancelled by user"
+                    ? "canceled by user"
                     : exitCode is null
                         ? "ended (no exit code captured)"
                         : exitCode == 0
