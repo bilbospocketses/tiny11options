@@ -12,7 +12,7 @@ internal static class DataFolder
     /// The browser data of the page, which holds the theme.
     public static string Browser => InLocalAppData("tiny11options-data", "webview2-userdata");
 
-    // Up to version 1.0.31.
+    // Up to version 1.0.32.
     public static string OldSettings => InLocalAppData("tiny11options", "settings.json");
     public static string OldBrowser => InLocalAppData("tiny11options", "webview2-userdata");
 

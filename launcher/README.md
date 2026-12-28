@@ -32,7 +32,7 @@ Output: `dist/raw/tiny11options.exe` (~135 MB self-contained -- includes .NET ru
 
 Headless runs use the same `resources` folder, and leave it in place at the end; they extract no page.
 
-Settings (`settings.json`) and the browser data of the page (`webview2-userdata`), which hold the theme, are in `%LOCALAPPDATA%\tiny11options-data`. They are not in `%LOCALAPPDATA%\tiny11options`, because the app is installed there: an uninstall deletes that folder, and a newer `Setup.exe` replaces it as a whole. Version 1.0.31 and older kept them there; the first start after an update copies the settings and moves the browser data. Those versions also kept `resources-cache` and `ui-cache` there. Nothing uses these two caches any more, and the app does not delete them: you may delete them yourself.
+Settings (`settings.json`) and the browser data of the page (`webview2-userdata`), which hold the theme, are in `%LOCALAPPDATA%\tiny11options-data`. They are not in `%LOCALAPPDATA%\tiny11options`, because the app is installed there: an uninstall deletes that folder, and a newer `Setup.exe` replaces it as a whole. Version 1.0.32 and older kept them there; the first start after an update copies the settings and moves the browser data. Version 1.0.31 and older also kept `resources-cache` and `ui-cache` there. Nothing uses these two caches any more, and the app does not delete them: you may delete them yourself.
 
 The suggested scratch folders are in `%LOCALAPPDATA%\tiny11options-scratch`. Uninstalling leaves that folder, `%LOCALAPPDATA%\tiny11options-data` and `%ProgramData%\tiny11options` behind. You can delete them when neither the app nor a build is running.
 

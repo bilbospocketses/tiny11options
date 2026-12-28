@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An existing scratch directory is checked for write access itself,** and not the folder above it. A drive or network share that does not exist, such as `Z:\`, is refused.
 - **Build ISO stays disabled while the output path is being checked or has an error.** It could be pressed beside the red message, and the build could then fail at its end.
 - **Running a newer `Setup.exe` over the installed app no longer resets its settings.** The window size, the theme and the place of your last profile were in the folder that Setup replaces. They are now in `%LOCALAPPDATA%\tiny11options-data`, which an uninstall leaves behind. An update from within the app takes them over. A newer `Setup.exe` run over version 1.0.32 or older still resets them that one time, because Setup deletes the old folder.
+- **The suggested output path no longer keeps the error of the path it replaces.** After you changed the scratch directory or Core mode, Next and Build ISO could stay disabled although the new path was fine.
 - **The Source field takes a drive letter without the colon.** `E` was looked up as a file and not found; only `E:` worked.
 
 ## [1.0.32] - 2026-12-28
