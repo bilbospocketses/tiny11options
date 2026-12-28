@@ -96,14 +96,14 @@ $definitions = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\Task
 function Read-Fake { param($File) @(Microsoft.PowerShell.Management\Get-Content -LiteralPath "$env:SystemRoot/$File" -ErrorAction SilentlyContinue) }
 function New-FakeError { param($Text, $Category) [System.Management.Automation.ErrorRecord]::new([System.Exception]::new($Text), 'fake', $Category, $null) }
 function Test-Path {
-    param($LiteralPath, $ErrorAction = 'Continue')
+    param($LiteralPath)
     if ($LiteralPath.StartsWith($tree)) {
         $folder = $LiteralPath.Substring($tree.Length)
         return [bool]@(@(Read-Fake folders.txt) + @(Read-Fake tasks.txt) + @(Read-Fake names.txt) | Where-Object { $_ -eq $folder -or $_.StartsWith("$folder\") }).Count
     }
     if ($LiteralPath.StartsWith($definitions)) {
-        # As the real one: a key it may not read is an error that does not stop, and then "no".
-        if ($env:T11_TASKS -eq 'definition-error') { Write-Error 'Requested registry access is not allowed.' -ErrorAction $ErrorAction; return $false }
+        # As the real one: yes for a key it may not read (the last Describe shows it on Windows).
+        if ($env:T11_TASKS -eq 'definition-refused') { return $true }
         return $LiteralPath.Substring($definitions.Length) -eq '{0a1b}'
     }
     if ($LiteralPath -like 'HKLM:*') { return $true }
@@ -268,13 +268,21 @@ function Get-Process { }
             $r.ExitCodes | Should -Be @(0, 0)
         }
 
+        It 'still unregisters a task whose definition it may not read' {
+            $r = Invoke-Enforce -Tasks $script:scan -TaskFiles $script:scan -Scheduler 'definition-refused'
+            $r.Calls | Should -Be @('get \Microsoft\Windows\UpdateOrchestrator\*', "unregister \$script:scan")
+            $r.Tasks | Should -BeNullOrEmpty
+            $r.TaskFiles | Should -BeNullOrEmpty
+            $r.Log[-1] | Should -Match ', 0 failed'
+            $r.ExitCodes | Should -Be 0
+        }
+
         It 'counts a task as failed that <Name>, and leaves its file' -ForEach @(
             @{ Name = 'the Task Scheduler refuses to unregister'; Scheduler = 'refuse'; Text = 'unregister FAILED: Access is denied' }
             @{ Name = 'is still registered after it was unregistered'; Scheduler = 'no-effect'; Text = 'is still registered' }
             @{ Name = 'is registered but not listed'; Scheduler = 'unlisted'; Text = 'is still registered.*No MSFT_ScheduledTask objects found' }
             @{ Name = 'cannot be queried'; Scheduler = 'query-error'; Text = 'FAILED: The RPC server is unavailable' }
             @{ Name = 'cannot be read from the registry'; Scheduler = 'registry-error'; Text = 'FAILED: Requested registry access is not allowed' }
-            @{ Name = 'has a definition that cannot be read'; Scheduler = 'definition-error'; Text = 'FAILED: .*Requested registry access is not allowed' }
         ) {
             $r = Invoke-Enforce -Tasks $script:scan -TaskFiles $script:scan -Scheduler $Scheduler
             @($r.Log -match $Text).Count | Should -Be 1
@@ -317,15 +325,19 @@ function Get-Process { }
 
 # These two need Windows; on any other system they fail, naming the missing program.
 Describe 'The task section of tiny11-wu-enforce.ps1, with Windows PowerShell 5.1 and the real Task Scheduler' {
-    It 'relies on Test-Path to stop at a registry key it may not read, and not to call it absent' {
-        # Only SYSTEM may read this key. Without -ErrorAction Stop, Test-Path says "no" for it.
+    It 'relies on Test-Path to say yes for a registry key it may not read' {
+        # Only SYSTEM may read this key. That is shown first: "yes" for a readable key says nothing.
         $powershell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
         $powershell | Should -Exist
         $file = Join-Path $TestDrive 'unreadable.ps1'
         Set-Content -LiteralPath $file -Encoding utf8BOM -Value @'
-try { "answer: $(Test-Path -LiteralPath 'HKLM:\SAM\SAM\Domains' -ErrorAction Stop)" } catch { 'stopped' }
+$key = 'HKLM:\SAM\SAM\Domains'
+try { $null = Get-ChildItem -LiteralPath $key -ErrorAction Stop; 'reading: allowed' }
+catch [System.Security.SecurityException], [System.UnauthorizedAccessException] { 'reading: refused' }
+catch { "reading: $($_.Exception.GetType().FullName): $($_.Exception.Message)" }
+"Test-Path: $(Test-Path -LiteralPath $key)"
 '@
-        & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $file | Should -Be 'stopped'
+        & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $file | Should -Be @('reading: refused', 'Test-Path: True')
     }
 
     It 'unregisters a task in a folder below, and finds nothing to do in the next run' {
