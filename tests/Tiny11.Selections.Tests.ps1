@@ -21,6 +21,10 @@ Describe "New-Tiny11Selections" {
         $sel['b'].State | Should -Be 'skip'
         $sel['c'].State | Should -Be 'apply'
     }
+    It "refuses an item the catalog does not have, and names every one" {
+        { New-Tiny11Selections -Catalog $script:catalog -Overrides @{ 'remove-edg' = 'skip'; a = 'skip'; x = 'apply' } } |
+            Should -Throw -ExpectedMessage 'Profile names items that are not in the catalog: remove-edg, x'
+    }
     It "applies overrides over defaults" {
         $sel = New-Tiny11Selections -Catalog $script:catalog -Overrides @{ a = 'skip' }
         $sel['a'].State | Should -Be 'skip'

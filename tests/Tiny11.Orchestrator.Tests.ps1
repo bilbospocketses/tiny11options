@@ -116,7 +116,8 @@ Describe 'tiny11maker.ps1 started as administrator' {
         Set-Content -LiteralPath (Join-Path $app 'src/Tiny11.Iso.psm1') -Value ($iso + '
             function Get-DiskImage { [CmdletBinding()] param($ImagePath) }
             function Mount-DiskImage { [CmdletBinding()] param($ImagePath, [switch]$PassThru) Write-Host "mount=$ImagePath"; exit 7 }')
-        Set-Content -LiteralPath (Join-Path $app 'src/Tiny11.Catalog.psm1') -Value 'function Get-Tiny11Catalog { param($Path) }; function Get-CimInstance { [pscustomobject]@{ ParentProcessId = 0 } }'
+        Set-Content -LiteralPath (Join-Path $app 'src/Tiny11.Catalog.psm1') -Value 'function Get-Tiny11Catalog { param($Path) }'
+        Set-Content -LiteralPath (Join-Path $app 'src/Tiny11.Hives.psm1') -Value 'function Assert-Tiny11NotPwshFromPwsh { param($Script) }'
         $work = Join-Path $TestDrive "where the user is $Code"
         New-Item -ItemType Directory -Path $work | Out-Null
         $shell = if ($IsWindows) { Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' } else { (Get-Process -Id $PID).Path }
@@ -131,6 +132,25 @@ Describe 'tiny11maker.ps1 started as administrator' {
             # path: 5.1 writes out a short name such as RUNNER~1 in it.
             ($said -replace '\r?\n\s*\|\s?' -replace '\s') | Should -Match "TheoutputISO'[^']*wheretheuseris1[\\/]Win11\.iso'isthesourceISO'[^']*wheretheuseris1[\\/]Win11\.iso'"
         }
+    }
+}
+
+Describe 'tiny11maker.ps1 in a pwsh that pwsh started' {
+    It 'says so and ends with 1 before it asks for administrator rights' {
+        $app = Join-Path $TestDrive 'pwsh from pwsh'
+        New-Item -ItemType Directory -Path (Join-Path $app 'src') | Out-Null
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../tiny11maker.ps1') -Destination $app
+        foreach ($m in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot '../src') -Filter '*.psm1') { Set-Content -LiteralPath (Join-Path $app "src/$($m.Name)") -Value '' }
+        # The real module, but for the question who started this process.
+        $hives = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot '../src/Tiny11.Hives.psm1')
+        Set-Content -LiteralPath (Join-Path $app 'src/Tiny11.Hives.psm1') -Value ($hives + "`nfunction Test-PwshFromPwsh { `$true }")
+        $said = & (Get-Process -Id $PID).Path -NoProfile -NonInteractive -File (Join-Path $app 'tiny11maker.ps1') -Source 'Win11.iso' -Edition 'Windows 11 Pro' 2>&1 | Out-String
+        $LASTEXITCODE | Should -Be 1 -Because $said
+        # The console wraps the message, and PowerShell 7 puts "| " before each line of it.
+        $flat = $said -replace '\r?\n\s*\|\s?' -replace '\s'
+        $flat | Should -Match 'pwsh-from-pwshinvocationisnotsupported'
+        $flat | Should -Match 'cmd/cpwsh.*-Filetiny11maker\.ps1'
+        $said | Should -Not -Match 'Restarting'
     }
 }
 

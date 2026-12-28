@@ -7,9 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **`tiny11Coremaker-from-config.ps1` and `tiny11maker-from-config.ps1` say what is wrong before they start,** when you run one by hand: without administrator rights, in a PowerShell 7 that PowerShell 7 started, or with both `-ImageIndex` and `-Edition`, where the edition was ignored. An unknown item ID in the config file is refused, as in a profile.
+
 ### Fixed
 
 - **A source with more than one Windows image is refused.** With both an `install.wim` and an `install.esd`, as only a self-made source has them, the build changed one and called the ISO finished, but the other could go into it with all its apps. The app now says so when you choose the source, and no build copies anything from it. For an image that is split into `install.swm` parts, which was never supported, the message now says that.
+- **The Source field takes a drive letter without the colon.** `E` was looked up as a file and not found; only `E:` worked.
 
 ## [1.0.32] - 2026-12-28
 

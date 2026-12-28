@@ -40,10 +40,19 @@ Describe 'Every start of PowerShell in the installed Windows' {
         # They run hidden, most of them as SYSTEM. Remove-Item without -Recurse, for one, asks before it deletes a folder
         # that is not empty, also with -Force, and Windows Setup would wait for SetupComplete.cmd for good.
         $root = Split-Path -Parent $PSScriptRoot
+        # Left out: the check of the PC that builds, in Tiny11.Hives.psm1, whose code and messages name PowerShell but
+        # start none. Only the bodies of these functions, and each has to be there: any other start in that file counts.
+        $functions = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'src/Tiny11.Hives.psm1'), [ref]$null, [ref]$null).FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
+        $leftOut = @(foreach ($name in 'Test-PwshFromPwsh', 'Assert-Tiny11NotPwshFromPwsh', 'Assert-Tiny11BuildSession') {
+            $found = @($functions | Where-Object { $_.Name -eq $name })
+            $found.Count | Should -Be 1 -Because "the function $name is left out here; when it is gone or renamed, change this list too"
+            $found[0].Body.Extent.StartLineNumber..$found[0].Body.Extent.EndLineNumber
+        })
         $starts = @(foreach ($file in @(Get-ChildItem -Path (Join-Path $root 'src/*.psm1')) + (Get-Item (Join-Path $root 'autounattend.template.xml'))) {
             $number = 0
             foreach ($line in Get-Content -LiteralPath $file.FullName) {
                 $number++
+                if ($file.Name -eq 'Tiny11.Hives.psm1' -and $number -in $leftOut) { continue }
                 if ($line -match '^\s*(#|::)' -or $line -match '<Command>') { continue }
                 if ($line -match '\b(powershell|pwsh)\b|<Arguments>|-WindowStyle') { [pscustomobject]@{ At = "$($file.Name):$number"; Text = $line.Trim() } }
             }

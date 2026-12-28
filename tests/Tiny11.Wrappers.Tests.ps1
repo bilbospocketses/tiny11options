@@ -36,6 +36,7 @@ Describe 'Wrapper <Name> -- behavior' -ForEach @(
     BeforeEach {
         # Read without a scope prefix: inside the called script, $script: is that script's scope.
         $sim = @{ scratch = Join-Path $TestDrive ([guid]::NewGuid().ToString()); calls = [System.Collections.Generic.List[string]]::new(); fail = $false }
+        Mock Assert-Tiny11BuildSession { }     # the tests run in pwsh, and not always as administrator
         Mock Enter-Tiny11BuildLock { $sim.calls.Add('lock'); 'the lock' }
         Mock Exit-Tiny11BuildLock { $sim.calls.Add('unlock') }
         Mock Mount-Tiny11Source { [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $true; IsoPath = 'C:\w.iso' } }
@@ -107,6 +108,35 @@ Describe 'Wrapper <Name> -- behavior' -ForEach @(
         $script:exitCode | Should -Be 0
         $sim.paths | Should -BeExactly @("mount $full", "dismount $full")
     }
+    It 'stops before it does anything: <Reason>' -ForEach @(
+        @{ Reason = 'pwsh started by pwsh';    Pwsh = $true;  Admin = $true;  Says = "pwsh-from-pwsh invocation is not supported*-File $Name *" }
+        @{ Reason = 'no administrator rights'; Pwsh = $false; Admin = $false; Says = "$Name needs administrator rights*" }
+    ) {
+        $sim.assert = Get-Command Assert-Tiny11BuildSession -Module Tiny11.Hives -CommandType Function
+        Mock Assert-Tiny11BuildSession { & $sim.assert @PesterBoundParameters }
+        Mock -ModuleName Tiny11.Hives Test-PwshFromPwsh { $Pwsh }
+        Mock -ModuleName Tiny11.Hives Test-Administrator { $Admin }
+        Mock Mount-Tiny11Source { $sim.calls.Add('mount'); throw 'mounted' }
+        Invoke-Wrapper
+        $script:exitCode | Should -Be 1
+        $script:markers.Count | Should -Be 1
+        $script:markers[0].type | Should -Be 'build-error'
+        $script:markers[0].payload.message | Should -BeLike $Says
+        $sim.calls | Should -BeNullOrEmpty
+        $sim.scratch | Should -Not -Exist
+    }
+    It 'refuses -ImageIndex together with -Edition instead of ignoring one' {
+        Mock Mount-Tiny11Source { $sim.calls.Add('mount'); throw 'mounted' }
+        Invoke-Wrapper -With @{ Edition = 'Windows 11 Home' }     # and -ImageIndex 6
+        $script:exitCode | Should -Be 1
+        $script:markers[-1].payload.message | Should -Match '-ImageIndex and -Edition are mutually exclusive'
+        $sim.calls | Should -BeNullOrEmpty
+    }
+    It 'takes an edition alone' {
+        Invoke-Wrapper -With @{ Edition = 'Windows 11 Pro'; ImageIndex = 0 }
+        $script:exitCode | Should -Be 0
+        $sim.calls | Should -Contain 'pipeline'
+    }
     It 'refuses an output ISO that is the source ISO before it mounts anything' {
         # The mount for the list of editions comes before the pipeline and its own check.
         Mock Mount-Tiny11Source { $sim.calls.Add('mount'); throw 'mounted' }
@@ -153,6 +183,7 @@ Describe 'tiny11Coremaker-from-config.ps1 before it opens its log' {
     BeforeEach {
         $sim = @{ scratch = Join-Path $TestDrive ([guid]::NewGuid().ToString()); calls = [System.Collections.Generic.List[string]]::new() }
         New-Item -ItemType Directory -Path $sim.scratch | Out-Null
+        Mock Assert-Tiny11BuildSession { }
         Mock Mount-Tiny11Source { $sim.calls.Add('mount') }
         Mock Invoke-Tiny11CoreBuildPipeline { $sim.calls.Add('pipeline') }
         Mock Exit-Tiny11BuildLock { $sim.calls.Add('unlock') }

@@ -6,6 +6,11 @@ function New-Tiny11Selections {
         [Parameter(Mandatory)] $Catalog,
         [hashtable]$Overrides = @{}
     )
+    # An ID the catalog does not have is a typing error or an item that was renamed. Ignoring it would remove an item
+    # that the profile says to keep.
+    $known = @($Catalog.Items | ForEach-Object { $_.id })
+    $unknown = @($Overrides.Keys | Where-Object { $_ -notin $known } | Sort-Object)
+    if ($unknown.Count -gt 0) { throw "Profile names items that are not in the catalog: $($unknown -join ', ')" }
     $result = @{}
     foreach ($item in $Catalog.Items) {
         $state = if ($Overrides.ContainsKey($item.id)) { $Overrides[$item.id] } else { $item.default }
@@ -77,11 +82,6 @@ function Import-Tiny11Selections {
     if ($obj.PSObject.Properties.Name -contains 'selections') {
         foreach ($p in $obj.selections.PSObject.Properties) { $overrides[$p.Name] = $p.Value }
     }
-    # An ID the catalog does not have is a typing error or an item that was renamed. Ignoring it would remove an item
-    # that the profile says to keep.
-    $known = @($Catalog.Items | ForEach-Object { $_.id })
-    $unknown = @($overrides.Keys | Where-Object { $_ -notin $known } | Sort-Object)
-    if ($unknown.Count -gt 0) { throw "Profile names items that are not in the catalog: $($unknown -join ', ')" }
     New-Tiny11Selections -Catalog $Catalog -Overrides $overrides
 }
 

@@ -45,7 +45,7 @@ Double-click the Start menu shortcut after running the Velopack `Setup.exe` from
 
 ### Scripted (CLI / headless)
 
-Pass `-NonInteractive` and the build args (the same things you'd otherwise click through in the wizard) to either one. All forms below produce identical builds.
+Pass `-NonInteractive` and the build args (the same things you'd otherwise click through in the wizard) to either one. All forms below produce identical builds. One default differs from the wizard: there, "Fast build" is checked; a scripted build does it only with `-FastBuild`.
 
 **Run them from an elevated terminal** ("Run as administrator"). The build needs administrator rights, and `tiny11maker.ps1 -NonInteractive` stops with an error when it does not have them.
 
@@ -98,7 +98,7 @@ Bare `pwsh -File tiny11maker.ps1` pasted directly into a `pwsh.exe` terminal (Po
 - # bare pwsh -File ... pasted into a pwsh terminal (PowerShell 7+):
 - pwsh -NoProfile -File tiny11maker.ps1 -Source "C:\path\to\Win11.iso" -NonInteractive
 -
-- # Write-Error: pwsh-from-pwsh invocation is not supported. This combination produces
+- # Write-Error: pwsh-from-pwsh invocation is not supported. This combination has produced
 - # ISOs that fail Setup product-key validation on Windows 11 25H2 (mechanism unknown;
 - # build output is content-identical to working invocations).
 - # Workarounds:

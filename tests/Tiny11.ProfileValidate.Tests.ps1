@@ -136,6 +136,15 @@ Describe "Replies to the launcher are pure ASCII" {
 
 # The launcher's other validation script. Only its own file check is under test, so the file need not be a real ISO.
 Describe "tiny11-iso-validate.ps1" {
+    It "takes <Form> for a drive and not for a file" -ForEach @(@{ Form = 'a bare letter'; End = '' }, @{ Form = 'a letter with a colon'; End = ':' }, @{ Form = 'a root'; End = ':\' }) {
+        $used = @([System.IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1) })
+        $letter = 'QRTUVWXY'.ToCharArray() | Where-Object { "$_" -notin $used } | Select-Object -First 1
+        $letter | Should -Not -BeNullOrEmpty -Because 'this test needs a drive letter that is not in use'
+        $stdout = & powershell.exe -ExecutionPolicy Bypass -NoProfile -File (Join-Path $PSScriptRoot '..\tiny11-iso-validate.ps1') -IsoPath "$letter$End" 2>&1
+        $obj = $stdout | Where-Object { $_ -and $_.ToString().Trim() } | Select-Object -Last 1 | ConvertFrom-Json
+        $obj.ok | Should -BeFalse
+        $obj.message | Should -BeLike "Drive ${letter}: does not contain*"
+    }
     It "finds an ISO whose file name holds brackets" {
         $path = Join-Path $env:TEMP "Win11[x64]-$([guid]::NewGuid().ToString('N')).iso"
         [System.IO.File]::WriteAllText($path, 'not an ISO')
