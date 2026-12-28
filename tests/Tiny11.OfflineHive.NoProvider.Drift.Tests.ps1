@@ -26,7 +26,9 @@ Describe 'Offline-hive servicing uses reg.exe only (no .NET registry provider)' 
 
     It 'no src module references an offline-hive provider drive (HK*:\z)' {
         $pattern = 'HK(LM|U|CU):\\z'
-        $offenders = foreach ($file in (Get-ChildItem -LiteralPath $script:srcDir -Filter '*.psm1')) {
+        $modules = @(Get-ChildItem -LiteralPath $script:srcDir -Filter '*.psm1')
+        $modules.Count | Should -BeGreaterThan 0 -Because 'without a module this scan checks nothing'
+        $offenders = foreach ($file in $modules) {
             foreach ($mi in (Select-String -LiteralPath $file.FullName -Pattern $pattern -AllMatches)) {
                 foreach ($m in $mi.Matches) {
                     # Skip matches that appear after a '#' on the line (explanatory comments).

@@ -191,7 +191,8 @@ Write-Host ''
 if (-not $NoTriggerCleanup) {
     $task = Get-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction SilentlyContinue
     if (-not $task) {
-        Write-Host "NOTE: task '$TaskPath$TaskName' not found -- asserting current state without a cleanup trigger." -ForegroundColor Yellow
+        $failures.Add("trigger : task '$TaskPath$TaskName' not found, so no cleanup ran (use -NoTriggerCleanup to check the current state only)")
+        Write-Host "FAIL: task '$TaskPath$TaskName' not found -- checking current state anyway." -ForegroundColor Red
     } else {
         Write-Host "Triggering '$TaskName' and waiting for completion (re-stager steady state) ..."
         # LastRunTime is whole seconds: back the mark off 1s so this run's own start time counts.

@@ -60,7 +60,9 @@ public class BridgePayloadContractTests
 
         var allowed = new HashSet<string> { "type", "payload" };
         var bareAccess = new Regex(@"\bmsg\.([a-zA-Z_][a-zA-Z0-9_]*)\b");
-        var offenders = bareAccess.Matches(content)
+        var reads = bareAccess.Matches(content);
+        Assert.True(reads.Count > 0, "No `msg.<field>` read found in ui/app.js, so this test checks nothing.");
+        var offenders = reads
             .Cast<Match>()
             .Select(m => m.Groups[1].Value)
             .Where(name => !allowed.Contains(name))
@@ -86,6 +88,7 @@ public class BridgePayloadContractTests
         var appJs = File.ReadAllText(appJsPath);
 
         var emittedTypes = ScanCSharpEmittedTypes();
+        Assert.True(emittedTypes.Count > 0, "No emitted message type found under launcher/, so this test checks nothing.");
         var handledTypes = new Regex(@"msg\.type\s*===\s*'([a-z-]+)'")
             .Matches(appJs)
             .Cast<Match>()

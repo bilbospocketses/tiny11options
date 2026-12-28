@@ -33,12 +33,15 @@ Describe "Catalog-ID reference integrity (production code)" {
     }
 
     It "every hardcoded catalog-ID literal in production code exists in catalog.json" {
+        @($script:prodFiles).Count | Should -BeGreaterThan 0 -Because 'without a file this scan checks nothing'
+        $found = 0
         $orphans = [System.Collections.Generic.List[string]]::new()
         foreach ($f in $script:prodFiles) {
             $n = 0
             foreach ($line in [System.IO.File]::ReadAllLines($f.FullName)) {
                 $n++
                 foreach ($m in [regex]::Matches($line, $script:idRegex)) {
+                    $found++
                     $id = $m.Groups['id'].Value
                     if (-not $script:ids.Contains($id)) {
                         $orphans.Add(('{0}:{1}  {2}' -f $f.Name, $n, $id))
@@ -46,6 +49,7 @@ Describe "Catalog-ID reference integrity (production code)" {
                 }
             }
         }
+        $found | Should -BeGreaterThan 0 -Because 'without a catalog ID in the code this scan checks nothing'
         # On failure Pester prints the offending file:line  id list.
         ($orphans -join "`n") | Should -BeNullOrEmpty
     }

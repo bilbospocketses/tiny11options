@@ -19,10 +19,12 @@ Describe 'Script encoding invariant (Layer-2 backstop)' {
         $excludeRegex = '\\(bin|obj|node_modules|\.git)\\'
 
         $script:offenders = @()
+        $script:scanned = 0
         foreach ($ext in $extensions) {
             Get-ChildItem -LiteralPath $repoRoot -Filter $ext -Recurse -File `
                 | Where-Object { $_.FullName -notmatch $excludeRegex } `
                 | ForEach-Object {
+                    $script:scanned++
                     $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
                     $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
                     $firstNonAsciiOffset = -1
@@ -49,6 +51,7 @@ Describe 'Script encoding invariant (Layer-2 backstop)' {
     }
 
     It 'every .ps1/.psm1/.psd1/.cmd/.bat file is pure-ASCII or UTF-8 BOM-prefixed' {
+        $script:scanned | Should -BeGreaterThan 0 -Because 'without a script file this scan checks nothing'
         if ($script:offenders.Count -gt 0) {
             $report = ($script:offenders | ForEach-Object {
                 "  - $($_.Path)  (first non-ASCII byte $($_.FirstByte) at line $($_.Line), col $($_.Col))"

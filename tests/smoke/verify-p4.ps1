@@ -1,3 +1,5 @@
+# This script decides nothing by itself: it writes what it finds to a text file, for a person to compare with
+# each "Expected" line. It always ends with exit code 0, so exit code 0 is no pass.
 $out = 'C:\Temp\p4-verify.txt'
 Remove-Item -LiteralPath $out -ErrorAction SilentlyContinue
 
@@ -85,3 +87,4 @@ Cmd 'cleanup-log entries for the 4 catalog entries (first SetupComplete-time run
 Write-Host ''
 Write-Host "Done. Output written to $out"
 Write-Host "Run: type $out  (or open in Notepad to copy/paste)"
+Write-Host 'Compare each result with its "Expected" line. This script decides nothing by itself: exit code 0 is no pass.'

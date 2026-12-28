@@ -58,6 +58,7 @@ Describe "release.yml conditional-signing guard" {
         # Going through env keeps the surface consistent + avoids template-eval
         # surprises when secrets are absent.
         $signSteps = @($script:steps | Where-Object { $_ -match 'Trusted Signing' })
+        $signSteps.Count | Should -BeGreaterThan 0 -Because 'without a step this test checks nothing'
         foreach ($step in $signSteps) {
             $step | Should -Not -Match '\$\{\{ secrets\.AZURE_'
             $step | Should -Not -Match '\$\{\{ secrets\.TRUSTED_SIGNING_'

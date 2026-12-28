@@ -236,7 +236,8 @@ Describe 'Get-Tiny11CoreRegistryTweaks' {
     }
 
     It 'add ops have Type and Value fields; delete ops do not require Value' {
-        $adds = $script:tweaks | Where-Object Op -eq 'add'
+        $adds = @($script:tweaks | Where-Object Op -eq 'add')
+        $adds.Count | Should -BeGreaterThan 0 -Because 'without an add op this test checks nothing'
         foreach ($a in $adds) {
             $a.PSObject.Properties.Name | Should -Contain 'Type'
             $a.PSObject.Properties.Name | Should -Contain 'Value'
