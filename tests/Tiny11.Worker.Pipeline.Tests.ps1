@@ -515,7 +515,7 @@ Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
     It 'stops, and saves nothing, when <What>' -ForEach @(
         @{ What = 'DISM does not list the apps'; Set = @{ failList = $true }; Says = 'Get-ProvisionedAppxPackages failed \(exit 32\)' }
         @{ What = 'DISM lists no app at all'; Set = @{ apps = @() }; Says = 'DISM lists no app at all in this image' }
-        @{ What = 'an app is still there although DISM reported its removal'; Set = @{ stuck = 'Microsoft.WindowsMaps_5.1_x64__8w' }; Says = 'still in the image.*: Microsoft\.WindowsMaps_5\.1_x64__8w\. Keep the app in Step 2, or try the build again\.' }
+        @{ What = 'an app is still there although DISM reported its removal'; Set = @{ stuck = 'Microsoft.WindowsMaps_5.1_x64__8w' }; Says = 'still in the image.*: Microsoft\.WindowsMaps_5\.1_x64__8w\. Keep the app \(Step 2, or your profile\), or try the build again\.' }
         @{ What = 'DISM lists nothing after the removal, although an app was to stay'; Set = @{ secondList = { } }; Says = 'not whole.*\(1\): Microsoft\.WindowsStore_22\.1_x64__8w' }
         @{ What = 'DISM''s list after the removal is cut in the middle'; Says = 'not whole.*\(2\): Microsoft\.WindowsStore_22\.1_x64__8w, Microsoft\.YourPhone_1_x64__8w'
             Set = @{ apps = 'Microsoft.BingNews_4.5_x64__8w', 'Microsoft.GamingApp_2_x64__8w', 'Microsoft.WindowsMaps_5.1_x64__8w', 'Microsoft.WindowsStore_22.1_x64__8w', 'Microsoft.YourPhone_1_x64__8w'; secondList = { $script:sim.apps[0] } } }
@@ -541,7 +541,7 @@ Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
         Mock -ModuleName Tiny11.Actions.ProvisionedAppx Start-Sleep { }
         foreach ($c in $Codes) { $script:sim.refuse.Enqueue($c) }
         Invoke-AppBuild
-        $script:sim.error | Should -BeLike "'Item maps' could not be removed from the image. Keep the app in Step 2, or try the build again. DISM said: *Microsoft.WindowsMaps_5.1_x64__8w (exit $($Codes[-1])): Access is denied."
+        $script:sim.error | Should -BeLike "'Item maps' could not be removed from the image. Keep the app (Step 2, or your profile), or try the build again. DISM said: *Microsoft.WindowsMaps_5.1_x64__8w (exit $($Codes[-1])): Access is denied."
         $script:sim.tries | Should -Be $Tries
         $script:sim.saved | Should -BeFalse
         $script:sim.log | Should -Not -Contain 'iso'
