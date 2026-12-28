@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.0.32] - 2026-12-25
+## [1.0.32] - 2026-12-28
 
 Builds remove the apps you select. In our test, a Standard build made with 1.0.31 left them all in the ISO and still said it had finished; earlier versions probably do the same. Build such ISOs again with this version.
 
