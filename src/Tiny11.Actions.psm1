@@ -67,6 +67,32 @@ function Write-ApplyProgress {
     & $ProgressCallback @{ phase='apply'; step="$Number of $Total : $(Get-ItemName -Item $Item)"; percent=$Percent; itemId=$Item.id }
 }
 
+function Write-AbsentApp {
+    # A selected app that is not in the image leaves nothing to remove. That is normal, the catalog
+    # names apps of many versions of Windows, so all of them go into one line of the log. Not normal
+    # is an app that Microsoft has renamed: it stays, and without a word nobody would know.
+    param($Items, $Catalog, [string[]]$Packages, [scriptblock]$ProgressCallback, [int]$Percent)
+    $absent = @(foreach ($item in $Items) {
+        foreach ($action in $item.actions) {
+            if ($action.type -ne 'provisioned-appx' -or @(Find-ProvisionedAppxPackage -Action $action -Packages $Packages).Count) { continue }
+            [pscustomobject]@{ Name = Get-ItemName -Item $item; Package = $action.packagePrefix }
+        }
+    })
+    if (-not $absent.Count) { return }
+    & $ProgressCallback @{ phase='apps-absent'; step="Selected, but not in this edition of Windows ($($absent.Count)): $($absent.Package -join ', ')"; percent=$Percent }
+
+    # Renamed so far: the publisher's part, as from Microsoft.Windows.CrossDevice to
+    # MicrosoftWindows.CrossDevice. An app the catalog names itself is no new name.
+    $known = @(foreach ($item in $Catalog.Items) { foreach ($action in $item.actions) { if ($action.type -eq 'provisioned-appx') { $action.packagePrefix } } })
+    $unknown = @($Packages | ForEach-Object { ($_ -split '_')[0] } | Where-Object { $_ -notin $known } | Select-Object -Unique)
+    foreach ($a in $absent) {
+        foreach ($there in $unknown) {
+            if (($there -split '\.')[-1] -ne ($a.Package -split '\.')[-1]) { continue }
+            Write-Warning "'$($a.Name)' ($($a.Package)) is not in this image, but $there is. It may be the same app under a new name, and it is not removed."
+        }
+    }
+}
+
 function Invoke-Tiny11AppRemoval {
     # Removes the apps of the selected items from the image. Call it before any hive
     # of the image is loaded: a real build that loaded them first removed none of the apps.
@@ -94,6 +120,7 @@ function Invoke-Tiny11AppRemoval {
     if (-not $before.Count) {
         throw "DISM lists no app at all in this image, so none of the $($items.Count) selected app removals could be done. If this edition of Windows really comes without apps, only a Standard build with none of those items selected can build it."
     }
+    Write-AbsentApp -Items $items -Catalog $Catalog -Packages $before -ProgressCallback $ProgressCallback -Percent $PercentFrom
     $i = 0
     foreach ($item in $items) {
         $i++

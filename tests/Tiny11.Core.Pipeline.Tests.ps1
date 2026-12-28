@@ -384,6 +384,15 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
             @($script:sim.log | Where-Object { $_ -like '*/Commit*' }) | Should -BeNullOrEmpty
             $script:sim.mounted | Should -BeNullOrEmpty
         }
+        It 'puts an app that is not in the image into the build log, and warns when it seems to be there under a new name' {
+            $script:sim.apps += 'MicrosoftWindows.CrossDevice_1.0_x64'
+            $script:withApps.Catalog.Items += [pscustomobject]@{ id = 'cross'; actions = @([pscustomobject]@{ type = 'provisioned-appx'; packagePrefix = 'Microsoft.Windows.CrossDevice' }) }
+            $script:withApps.ResolvedSelections.cross = @{ EffectiveState = 'apply' }
+            Invoke-Sim -With $script:withApps
+            $script:sim.error | Should -BeNullOrEmpty
+            Get-Content -LiteralPath $script:logFile -Raw | Should -Match 'Selected, but not in this edition of Windows \(1\): Microsoft\.Windows\.CrossDevice'
+            @($script:warnings | ForEach-Object { "$_" } | Select-Object -Unique) | Should -Contain "'cross' (Microsoft.Windows.CrossDevice) is not in this image, but MicrosoftWindows.CrossDevice is. It may be the same app under a new name, and it is not removed."
+        }
         It 'stops, saves nothing, and says what to do in Core, when DISM refuses to remove one' {
             $script:sim.refuse = 'Microsoft.Paint_11.2_x64'
             Invoke-Sim -With $script:withApps

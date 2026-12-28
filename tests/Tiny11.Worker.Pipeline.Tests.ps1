@@ -439,15 +439,18 @@ Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
             New-CatalogItem 'kept'  @{ type = 'provisioned-appx'; packagePrefix = 'Microsoft.WindowsStore' }
         )
         function Invoke-AppBuild {
-            param([string[]]$Select = @('news', 'tweak', 'gone', 'maps'), $Token)
+            param([string[]]$Select = @('news', 'tweak', 'gone', 'maps'), $Token, $Items = $script:items)
             $resolved = @{}
-            foreach ($i in $script:items) { $resolved[$i.id] = [pscustomobject]@{ ItemId = $i.id; EffectiveState = $(if ($i.id -in $Select) { 'apply' } else { 'skip' }) } }
+            foreach ($i in $Items) { $resolved[$i.id] = [pscustomobject]@{ ItemId = $i.id; EffectiveState = $(if ($i.id -in $Select) { 'apply' } else { 'skip' }) } }
             $script:sim.error = $null
             try {
                 Invoke-Tiny11BuildPipeline -Source 'C:\w.iso' -ImageIndex 6 -ScratchDir $script:scratch -OutputPath (Join-Path $script:scratch 'out/o.iso') -UnmountSource $false -FastBuild $true `
-                    -Catalog ([pscustomobject]@{ Path = (Join-Path $TestDrive 'app/catalog/catalog.json'); Items = $script:items }) -ResolvedSelections $resolved -CancellationToken $Token `
-                    -ProgressCallback { param($m) $script:sim.markers.Add($m) } -WarningAction SilentlyContinue | Out-Null
+                    -Catalog ([pscustomobject]@{ Path = (Join-Path $TestDrive 'app/catalog/catalog.json'); Items = $Items }) -ResolvedSelections $resolved -CancellationToken $Token `
+                    -ProgressCallback { param($m) $script:sim.markers.Add($m) } -WarningAction SilentlyContinue -WarningVariable said | Out-Null
             } catch { $script:sim.error = $_.Exception.Message }
+            # What it says about apps. A PC can have warnings of its own, such as no place for the short links.
+            $script:sim.absent = @($script:sim.markers | Where-Object { $_.phase -eq 'apps-absent' } | ForEach-Object { $_.step })
+            $script:sim.renamed = @($said | ForEach-Object { "$_" } | Where-Object { $_ -match 'under a new name' } | Select-Object -Unique)
         }
     }
     AfterAll { Remove-PSDrive -Name Q -Scope Global -Force }
@@ -556,6 +559,62 @@ Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
         $script:sim.error | Should -BeNullOrEmpty
         $script:sim.lists | Should -Be 2
         $script:sim.saved | Should -BeTrue
+    }
+    It 'puts the selected apps that today''s Windows does not have into the log, and warns about none of them' {
+        # The apps of an untouched image from the Windows 11 ISO of build 26300, x64, and the real catalog with everything selected.
+        $names = @(
+            'Clipchamp.Clipchamp', 'Microsoft.ApplicationCompatibilityEnhancements', 'Microsoft.AV1VideoExtension', 'Microsoft.AVCEncoderVideoExtension',
+            'Microsoft.BingNews', 'Microsoft.BingSearch', 'Microsoft.BingWeather', 'Microsoft.DesktopAppInstaller', 'Microsoft.GamingApp',
+            'Microsoft.GetHelp', 'Microsoft.HEIFImageExtension', 'Microsoft.HEVCVideoExtension', 'Microsoft.MicrosoftOfficeHub',
+            'Microsoft.MicrosoftSolitaireCollection', 'Microsoft.MicrosoftStickyNotes', 'Microsoft.MPEG2VideoExtension', 'Microsoft.OutlookForWindows',
+            'Microsoft.Paint', 'Microsoft.PowerAutomateDesktop', 'Microsoft.RawImageExtension', 'Microsoft.ScreenSketch', 'Microsoft.SecHealthUI',
+            'Microsoft.StorePurchaseApp', 'Microsoft.Todos', 'Microsoft.VP9VideoExtensions', 'Microsoft.WebMediaExtensions',
+            'Microsoft.WebpImageExtension', 'Microsoft.Windows.DevHome', 'Microsoft.Windows.Photos', 'Microsoft.WindowsAlarms',
+            'Microsoft.WindowsCalculator', 'Microsoft.WindowsCamera', 'Microsoft.WindowsFeedbackHub', 'Microsoft.WindowsNotepad',
+            'Microsoft.WindowsSoundRecorder', 'Microsoft.WindowsStore', 'Microsoft.WindowsTerminal', 'Microsoft.Xbox.TCUI',
+            'Microsoft.XboxGamingOverlay', 'Microsoft.XboxIdentityProvider', 'Microsoft.XboxSpeechToTextOverlay', 'Microsoft.YourPhone',
+            'Microsoft.ZuneMusic', 'MicrosoftCorporationII.QuickAssist', 'MicrosoftWindows.Client.WebExperience', 'MicrosoftWindows.CrossDevice',
+            'MSTeams'
+        )
+        $names.Count | Should -Be 47
+        $script:sim.apps = @($names | ForEach-Object { "${_}_1.0_x64__8w" })
+        $items = @((Get-Content -LiteralPath (Join-Path $PSScriptRoot '../catalog/catalog.json') -Raw | ConvertFrom-Json).items | Where-Object { $_.actions.type -contains 'provisioned-appx' })
+        $wanted = @($items.actions.packagePrefix)
+        Invoke-AppBuild -Items $items -Select $items.id
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.renamed | Should -BeNullOrEmpty
+        $absent = @($wanted | Where-Object { $_ -notin $names })
+        $absent.Count | Should -BeGreaterThan 0
+        $script:sim.absent | Should -Be "Selected, but not in this edition of Windows ($($absent.Count)): $($absent -join ', ')"
+        @($script:sim.apps -replace '_.*') | Should -Be @($names | Where-Object { $_ -notin $wanted })
+    }
+    It 'warns, and names both, when a selected app seems to be there under a new name' {
+        # It happened: 1.0.31 asked for the first name, and Windows has the second.
+        $script:sim.apps += 'MicrosoftWindows.CrossDevice_1.0_x64__cw'
+        $items = @(New-CatalogItem 'news' @{ type = 'provisioned-appx'; packagePrefix = 'Microsoft.BingNews' }; New-CatalogItem 'cross' @{ type = 'provisioned-appx'; packagePrefix = 'Microsoft.Windows.CrossDevice' })
+        Invoke-AppBuild -Items $items -Select 'news', 'cross'
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.absent | Should -Be 'Selected, but not in this edition of Windows (1): Microsoft.Windows.CrossDevice'
+        $script:sim.renamed | Should -Be "'Item cross' (Microsoft.Windows.CrossDevice) is not in this image, but MicrosoftWindows.CrossDevice is. It may be the same app under a new name, and it is not removed."
+        $script:sim.apps | Should -Contain 'MicrosoftWindows.CrossDevice_1.0_x64__cw'
+    }
+    It 'does not warn when the catalog knows that name too, <How>' -ForEach @(@{ How = 'and it is selected'; Select = 'old', 'new'; Stays = $false }, @{ How = 'and it was to stay'; Select = 'old', 'news'; Stays = $true }) {
+        $script:sim.apps += 'MicrosoftWindows.CrossDevice_1.0_x64__cw'
+        $items = @(
+            New-CatalogItem 'old' @{ type = 'provisioned-appx'; packagePrefix = 'Microsoft.Windows.CrossDevice' }
+            New-CatalogItem 'new' @{ type = 'provisioned-appx'; packagePrefix = 'MicrosoftWindows.CrossDevice' }
+            New-CatalogItem 'news' @{ type = 'provisioned-appx'; packagePrefix = 'Microsoft.BingNews' }
+        )
+        Invoke-AppBuild -Items $items -Select $Select
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.renamed | Should -BeNullOrEmpty
+        ($script:sim.apps -contains 'MicrosoftWindows.CrossDevice_1.0_x64__cw') | Should -Be $Stays
+    }
+    It 'says nothing about absent apps when every selected one is there' {
+        Invoke-AppBuild -Select 'news', 'maps'
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.absent | Should -BeNullOrEmpty
+        $script:sim.renamed | Should -BeNullOrEmpty
     }
     It 'does not ask DISM about apps when none is selected' {
         $script:sim.failList = $true

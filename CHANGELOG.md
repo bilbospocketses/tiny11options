@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A Core ISO made from an ISO of version 1.0.31 or older sets up its cleanup on PCs that came with Windows.** The older ISO has an answer file without the command that starts the setup script on such a PC, and Windows Setup uses that file instead of the one in the Core image. When it was made from the first edition, usually Home, Core took it over. The build now leaves it out and says so. An answer file that somebody changed stays as it is.
 - **Core keeps an `autounattend.xml` whose image number is for another image file,** such as a data image or an image on a server. 1.0.32 left out every answer file with a number other than 1.
 - **When an app cannot be removed, the message names it and says what you can do.** It gave only the words of DISM. When another program has a file of the image open for a moment, the build now tries that app once more before it stops.
+- **A selected app that is not in the image is no longer passed over in silence.** The log names all of them in one line, which is normal: the catalog has apps of many versions of Windows. When one seems to be there under a new name, as happened with "Cross Device", the build warns and names both.
 - **The wizard and the README say what "Fast build" does with the other editions.** A Standard build with it changes only the edition you choose: every other edition in the ISO keeps all its apps. The wizard said that both ways give the same result.
 
 ## [1.0.32] - 2026-12-28
