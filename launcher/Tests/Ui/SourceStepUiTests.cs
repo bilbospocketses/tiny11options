@@ -86,4 +86,90 @@ public class SourceStepUiTests : UiTest
         await ui.EnterAsync(ui.Scratch, "");
         await Expect(ui.Output).ToHaveValueAsync(UiPage.OutputFolder + @"\tiny11core.iso");
     });
+
+    private const string OutputProblem = "Directory not writable";
+
+    private static Task OutputIsBadAsync(UiPage ui, string path)
+        => ui.SendAsync("validated-output", new { path, valid = false, message = OutputProblem });
+
+    // To Step 3, where the suggested path gets its first check, and back with a bad answer.
+    private static async Task BackWithABadOutputAsync(UiPage ui)
+    {
+        await ui.LoadIsoAsync();
+        await ui.Crumb("build").ClickAsync();
+        await OutputIsBadAsync(ui, UiPage.AutoOutput);
+        await Expect(ui.BuildIso).ToBeDisabledAsync();
+        await ui.Crumb("source").ClickAsync();
+        await Expect(ui.Page.GetByText(OutputProblem)).ToBeVisibleAsync();
+        await Expect(ui.Next).ToBeDisabledAsync();
+    }
+
+    [Theory]
+    [InlineData(false, @"E:\tiny11.iso")]
+    [InlineData(true, UiPage.OutputFolder + @"\tiny11core.iso")]
+    public Task ANewSuggestedIso_DropsTheErrorOfTheOldOne_AndIsCheckedOnStep3(bool byCoreMode, string expected) => RunAsync(async ui =>
+    {
+        await BackWithABadOutputAsync(ui);
+        if (byCoreMode) await ui.Page.Locator("#core-mode").CheckAsync();
+        else
+        {
+            await ui.EnterAsync(ui.Scratch, @"E:\build");
+            await ui.SendAsync("validated-scratch", new { path = @"E:\build", valid = true, message = "" });
+        }
+        await Expect(ui.Output).ToHaveValueAsync(expected);
+        await Expect(ui.Page.GetByText(OutputProblem)).ToHaveCountAsync(0);
+        await Expect(ui.Next).ToBeEnabledAsync();
+
+        await ui.Crumb("build").ClickAsync();
+        Assert.Equal(expected, (await ui.SentAsync("validate-output"))[^1]["path"]!.ToString());
+        await Expect(ui.BuildIso).ToBeDisabledAsync();
+        await ui.OutputIsFineAsync();
+        await Expect(ui.BuildIso).ToBeEnabledAsync();
+    });
+
+    [Fact]
+    public Task ALateAnswerForTheOldSuggestedIso_NeitherBlocksNorCountsForTheNewOne() => RunAsync(async ui =>
+    {
+        await ui.LoadIsoAsync();
+        await ui.Crumb("build").ClickAsync();
+        await ui.Crumb("source").ClickAsync();
+        await Expect(ui.Next).ToBeDisabledAsync();  // the check still runs
+
+        await ui.Page.Locator("#core-mode").CheckAsync();
+        await Expect(ui.Next).ToBeEnabledAsync();
+        await OutputIsBadAsync(ui, UiPage.AutoOutput);
+        await Expect(ui.Page.GetByText(OutputProblem)).ToHaveCountAsync(0);
+        await Expect(ui.Next).ToBeEnabledAsync();
+
+        await ui.Crumb("build").ClickAsync();
+        await ui.SendAsync("validated-output", new { path = UiPage.AutoOutput, valid = true, message = "", exists = false });
+        await Expect(ui.BuildIso).ToBeDisabledAsync();
+        await ui.OutputIsFineAsync();
+        await Expect(ui.BuildIso).ToBeEnabledAsync();
+    });
+
+    [Fact]
+    public Task TheSameSuggestedIsoAgain_KeepsItsError() => RunAsync(async ui =>
+    {
+        await BackWithABadOutputAsync(ui);
+        await ui.EnterAsync(ui.Scratch, "");  // restores the default folder, and with it the same ISO
+        await Expect(ui.Scratch).ToHaveValueAsync(UiPage.AutoScratch);
+        await Expect(ui.Output).ToHaveValueAsync(UiPage.AutoOutput);
+        await Expect(ui.Page.GetByText(OutputProblem)).ToBeVisibleAsync();
+        await Expect(ui.Next).ToBeDisabledAsync();
+    });
+
+    [Fact]
+    public Task AnIsoTheUserTyped_KeepsItsPathAndItsError() => RunAsync(async ui =>
+    {
+        await ui.LoadIsoAsync();
+        await ui.EnterAsync(ui.Output, @"D:\mine.iso");
+        await OutputIsBadAsync(ui, @"D:\mine.iso");
+        await ui.Page.Locator("#core-mode").CheckAsync();
+        await ui.EnterAsync(ui.Scratch, @"E:\build");
+        await ui.SendAsync("validated-scratch", new { path = @"E:\build", valid = true, message = "" });
+        await Expect(ui.Output).ToHaveValueAsync(@"D:\mine.iso");
+        await Expect(ui.Page.GetByText(OutputProblem)).ToBeVisibleAsync();
+        await Expect(ui.Next).ToBeDisabledAsync();
+    });
 }

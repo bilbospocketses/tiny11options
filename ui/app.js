@@ -106,7 +106,7 @@ const state = {
     outputPath: null,
     // v1.0.9: tracks whether outputPath is still the auto-derived value
     // (see buildAutoOutputPath) vs a user-customized one.
-    // autofillOutputPath + syncOutputFilenameToMode only write to outputPath
+    // autofillOutputPath only writes to outputPath
     // when this is true. User input or Browse-result flips it false.
     outputPathIsAuto: true,
     unmountSource: true,
@@ -273,7 +273,7 @@ function updateValidationSpinnerText() {
 
 // v1.0.9: pure helper that computes the auto-derived Output ISO path from
 // scratchDir + coreMode. Returns null when scratchDir is empty (caller
-// should handle / skip). Used by autofillOutputPath + syncOutputFilenameToMode.
+// should handle / skip). Used by autofillOutputPath.
 //
 // The default scratch folder is a hidden place under %LOCALAPPDATA%, so its ISO goes to the user's own
 // "<Documents>\tiny11_outputs". With a scratch folder the user picked, "<X>\my-scratch", it goes beside that folder:
@@ -297,22 +297,18 @@ function buildAutoOutputPath() {
     return parent + sep + filename;
 }
 
-// When the user picks or types a scratch directory, the output ISO path follows (see
+// When the user picks or types a scratch directory, or toggles Core mode, the output ISO path follows (see
 // buildAutoOutputPath) — but only when outputPathIsAuto is true so we never clobber a
-// custom value.
-// v1.0.9: renamed from prefillOutputIfEmpty (post-Task-2 the guard is
-// state.outputPathIsAuto, not state.outputPath emptiness — name now matches).
+// custom value. What is known about the old path goes with it, or its error would block the new one; Step 3 checks
+// that one.
 function autofillOutputPath() {
     if (!state.outputPathIsAuto) return;
     const next = buildAutoOutputPath();
-    if (next !== null) state.outputPath = next;
-}
-
-// When coreMode toggles, swap the default ISO filename if the user hasn't customized it.
-function syncOutputFilenameToMode() {
-    if (!state.outputPathIsAuto) return;
-    const next = buildAutoOutputPath();
-    if (next !== null) state.outputPath = next;
+    if (next === null || next === state.outputPath) return;
+    state.outputPath = next;
+    state.outputError = '';
+    state.outputExists = false;
+    state.validatingOutput = false;  // the answer still to come is for the old path
 }
 
 // A click needs its mousedown and mouseup on the same element. Leaving an edited field saves it between the two, and a
@@ -1464,7 +1460,7 @@ function renderSourceStep() {
                 checked: state.coreMode,
                 onchange: e => {
                     state.coreMode = e.target.checked;
-                    syncOutputFilenameToMode();
+                    autofillOutputPath();
                     renderStep();
                 }
             }),
