@@ -29,8 +29,9 @@ Describe 'New-Tiny11PostBootTaskXml' {
         $setupCmdSrc | Should -Match 'schtasks /create /xml [^\r\n]*?/tn "tiny11options\\Post-Boot Cleanup"'
     }
 
-    It 'has exactly 3 triggers: BootTrigger, CalendarTrigger, EventTrigger' {
-        @($script:doc.SelectNodes('//t:Triggers/*', $script:ns)).Count | Should -Be 3
+    It 'has exactly 4 triggers: BootTrigger, LogonTrigger, CalendarTrigger, EventTrigger' {
+        @($script:doc.SelectNodes('//t:Triggers/*', $script:ns)).Count | Should -Be 4
+        $script:doc.SelectSingleNode('//t:LogonTrigger', $script:ns)    | Should -Not -BeNullOrEmpty
         $script:doc.SelectSingleNode('//t:BootTrigger', $script:ns)     | Should -Not -BeNullOrEmpty
         $script:doc.SelectSingleNode('//t:CalendarTrigger', $script:ns) | Should -Not -BeNullOrEmpty
         $script:doc.SelectSingleNode('//t:EventTrigger', $script:ns)    | Should -Not -BeNullOrEmpty
@@ -38,6 +39,14 @@ Describe 'New-Tiny11PostBootTaskXml' {
 
     It 'BootTrigger delay is PT10M' {
         $script:doc.SelectSingleNode('//t:BootTrigger/t:Delay', $script:ns).InnerText | Should -Be 'PT10M'
+    }
+
+    It 'LogonTrigger fires for every user, 1 minute after sign-in (PB-9)' {
+        # A signed-out user's hive is not loaded, so only a run while they are signed in can correct it.
+        $logon = $script:doc.SelectSingleNode('//t:LogonTrigger', $script:ns)
+        $logon.SelectSingleNode('t:Enabled', $script:ns).InnerText | Should -Be 'true'
+        $logon.SelectSingleNode('t:Delay', $script:ns).InnerText   | Should -Be 'PT1M'
+        $logon.SelectSingleNode('t:UserId', $script:ns)            | Should -BeNullOrEmpty
     }
 
     It 'CalendarTrigger runs daily at 03:00' {
@@ -49,6 +58,18 @@ Describe 'New-Tiny11PostBootTaskXml' {
         $sub = $script:doc.SelectSingleNode('//t:EventTrigger/t:Subscription', $script:ns).InnerText
         $sub | Should -Match 'Microsoft-Windows-WindowsUpdateClient/Operational'
         $sub | Should -Match 'EventID=19'
+    }
+
+    It 'EventTrigger listens on the System log and on the Operational log (PB-2)' {
+        # Sources disagree on where event 19 is written. The System log is shared by every
+        # component, so that half also names the provider.
+        $query = [xml]$script:doc.SelectSingleNode('//t:EventTrigger/t:Subscription', $script:ns).InnerText
+        $selects = @($query.SelectNodes('/QueryList/Query/Select'))
+        $selects.Count | Should -Be 2
+        ($selects | Where-Object { $_.Path -eq 'System' }).InnerText |
+            Should -Be "*[System[Provider[@Name='Microsoft-Windows-WindowsUpdateClient'] and (EventID=19)]]"
+        ($selects | Where-Object { $_.Path -eq 'Microsoft-Windows-WindowsUpdateClient/Operational' }).InnerText |
+            Should -Be '*[System[(EventID=19)]]'
     }
 
     It 'principal is SYSTEM with HighestAvailable' {

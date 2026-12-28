@@ -1,18 +1,20 @@
 # tiny11 Core build wrapper -- invoked by launcher/Gui/Handlers/BuildHandlers.cs
 # as a powershell.exe subprocess when the user picks Core mode in the Step 1
 # wizard. Differs from tiny11maker-from-config.ps1: no -ConfigPath / no
-# selections payload (Core has no catalog), and adds -EnableNet35 (the
-# Step 1 .NET 3.5 sub-checkbox).
+# selections payload (the UI offers no choices in Core mode, so every catalog
+# item gets its default), and adds -EnableNet35 (the Step 1 .NET 3.5
+# sub-checkbox).
 #
 # Hands off to Invoke-Tiny11CoreBuildPipeline (src/Tiny11.Core.psm1) which
 # orchestrates the 24-phase Core build. Progress markers + completion +
 # error are emitted as JSON lines on STDOUT for line-by-line parsing in
 # BuildHandlers (same forwarder used by tiny11maker-from-config.ps1).
 #
-# Persistent log: this wrapper writes a comprehensive on-disk log to
-# $ScratchDir\tiny11-core-build.log covering every phase, every external
-# command (DISM/takeown/icacls/reg/oscdimg) with full output + exit code,
-# and any caught exception. Survives the WinSxS-cancel cleanup commands
+# Persistent log: this wrapper writes an on-disk log to
+# $ScratchDir\tiny11-core-build.log covering every phase, every DISM, takeown
+# and icacls call with full output + exit code, every warning, and any caught
+# exception (a reg.exe or oscdimg.exe that fails ends the build, so it is in
+# there with its output). Survives the WinSxS-cancel cleanup commands
 # (those only nuke `mount/` and `source/` subdirs of the scratch root).
 
 [CmdletBinding()]
@@ -36,12 +38,19 @@ $ErrorActionPreference = 'Stop'
 # BuildHandlers forwarder routes Core markers identically to standard markers.
 function Write-Marker($Type, [hashtable]$Payload) {
     $obj = @{ type = $Type; payload = $Payload }
-    [Console]::WriteLine(($obj | ConvertTo-Json -Compress -Depth 10))
+    if (Get-Command -Name ConvertTo-Tiny11MarkerJson -ErrorAction SilentlyContinue) { $line = ConvertTo-Tiny11MarkerJson $obj }
+    else {
+        # Only for the error that src\Tiny11.Hives.psm1 could not be loaded: the same, inline.
+        $line = [regex]::Replace(($obj | ConvertTo-Json -Compress -Depth 10), '[^\x20-\x7E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value })
+    }
+    [Console]::WriteLine($line)
 }
 
 # Declared outside the try block so the catch can reference it even if the
 # failure fires before the log path is initialized.
 $logPath = $null
+$lock = $null
+$lastPercent = 0
 
 try {
     # Locate bundled modules -- same dir as this wrapper (extracted by EmbeddedResources at runtime).
@@ -52,6 +61,13 @@ try {
     Import-Module (Join-Path $ModulesDir 'Tiny11.Core.psm1')       -Force
     Import-Module (Join-Path $ModulesDir 'Tiny11.Catalog.psm1')    -Force
     Import-Module (Join-Path $ModulesDir 'Tiny11.Selections.psm1') -Force
+    Import-Module (Join-Path $ModulesDir 'Tiny11.Wim.psm1')        -Force -DisableNameChecking
+
+    Assert-Tiny11OutputIsNotSource -Source $Source -OutputPath $OutputIso
+
+    # Before the log is opened: a second build in the same scratch folder would empty the log
+    # of the first.
+    $lock = Enter-Tiny11BuildLock
 
     # Load default catalog + selections for the post-boot cleanup task. Core builds
     # don't expose Step 2 selections in the UI; the catalog defaults are sane targets
@@ -62,11 +78,14 @@ try {
     $resolved    = Resolve-Tiny11Selections -Catalog $catalog -Selections $selections
 
     # Scratch dir resolution. Honour caller's -ScratchDir if provided
-    # (matches BuildHandlers payload pass-through); fall back to process-
-    # scoped temp dir so concurrent invocations don't collide.
+    # (matches BuildHandlers payload pass-through); fall back to a process-
+    # scoped temp dir.
     if (-not $ScratchDir) {
         $ScratchDir = Join-Path $env:TEMP "tiny11options-corebuild-$PID"
     }
+    # A scratch folder whose `source` or `mount` is someone else's is refused before
+    # anything is written into it, the log included. (The pipeline checks again.)
+    Assert-Tiny11WorkDir -Path (Join-Path $ScratchDir 'source'), (Join-Path $ScratchDir 'mount')
     New-Item -ItemType Directory -Path $ScratchDir -Force | Out-Null
 
     # Initialize the persistent log NOW, before any operation that could fail.
@@ -91,7 +110,10 @@ try {
             $ImageIndex = Resolve-Tiny11ImageIndex -Editions $editions -Edition $Edition
             Write-CoreLog "PREFLIGHT: resolved Edition='$Edition' to ImageIndex=$ImageIndex"
         }
+        if ($ImageIndex -gt 0) { Assert-Tiny11ImageIndex -Editions $editions -ImageIndex $ImageIndex }
     } finally {
+        # Back to how it was: an ISO the user had mounted stays mounted here. What happens to
+        # it after the build is the pipeline's -UnmountSource.
         if ($preflightMount.MountedByUs) {
             Dismount-Tiny11Source -IsoPath $preflightMount.IsoPath -MountedByUs:$preflightMount.MountedByUs -ForceUnmount:$true
             Write-CoreLog 'PREFLIGHT: Dismount-Tiny11Source done'
@@ -126,7 +148,13 @@ try {
             # self-gates off. Pass $p through directly -- Write-Marker already
             # declares [hashtable]$Payload so any keys present flow through to
             # ConvertTo-Json verbatim.
+            if ($p.ContainsKey('percent')) { $script:lastPercent = $p.percent }
             Write-Marker 'build-progress' $p
+        } 3>&1 | ForEach-Object {
+            # The launcher reads only markers, so a plain "WARNING: ..." line reached nobody.
+            if ($_ -is [System.Management.Automation.WarningRecord]) {
+                Write-Marker 'build-progress' @{ phase = 'warning'; step = "Warning: $($_.Message)"; percent = $script:lastPercent }
+            }
         }
 
     Write-CoreLog '==== Tiny11 Core build SUCCESS ===='
@@ -147,4 +175,7 @@ catch {
         logPath    = $logPath
     }
     exit 1
+}
+finally {
+    if ($lock) { Exit-Tiny11BuildLock -Lock $lock }
 }

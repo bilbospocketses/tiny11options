@@ -245,25 +245,20 @@ public class BuildHandlersTests
     [Fact]
     public async Task CancelBuild_PersistedActiveSource_AvailableForIsoDismount()
     {
-        // After cancel, the source-ISO catch-all dismount (DismountSourceIsoIfApplicable)
-        // reads _activeSource. Verify start-build populates it BEFORE the cancel handler
-        // would need it. We can't run a real build here (no actual pwsh / ISO), so this
-        // probes the field via reflection after a start-build call that exits early due
-        // to the absent ISO file -- enough to confirm the field write happened before
-        // the spawn would have.
-        var bridge = new Bridge(Array.Empty<IBridgeHandler>());
-        var bh = new BuildHandlers(bridge, Path.GetTempPath());
-
-        // Pre-populate _activeSource to a sentinel value and confirm a no-op cancel
-        // (no active build) does not blow up. Then confirm a fresh start-build with
-        // valid-shape payload at least gets to the field-assignment line.
+        // The dismount after a cancel needs the source, which start-build has to keep: the cancel message has no path.
+        var starter = new FakeStarter();
+        var bh = new BuildHandlers(new Bridge(Array.Empty<IBridgeHandler>()), Path.GetTempPath(), starter: starter);
         var sourceField = bh.GetType().GetField("_activeSource", BindingFlags.Instance | BindingFlags.NonPublic)!;
-        sourceField.SetValue(bh, @"D:\some-prior-source.iso");
 
+        await bh.HandleAsync("start-build", new JsonObject
+        {
+            ["source"] = @"D:\win.iso", ["outputIso"] = @"C:\out\tiny11.iso", ["scratchDir"] = "", ["edition"] = 1, ["coreMode"] = true,
+        });
+        string? sourceWhileStopping = null;
+        starter.Child.OnStop = () => sourceWhileStopping = (string)sourceField.GetValue(bh)!;
         await bh.HandleAsync("cancel-build", new JsonObject());
 
-        // Cancel doesn't clear _activeSource (the dismount helper reads it post-Kill).
-        Assert.Equal(@"D:\some-prior-source.iso", (string)sourceField.GetValue(bh)!);
+        Assert.Equal(@"D:\win.iso", sourceWhileStopping);
     }
 
     [Fact]
@@ -307,25 +302,22 @@ public class BuildHandlersTests
     [Fact]
     public async Task CancelBuild_SetsCancelRequested_BeforeKillToCloseRaceWindow()
     {
-        // C5g iteration-4 regression (2026-05-12): _terminalMarkerSeen was being set
-        // AFTER _activeBuild.Kill(entireProcessTree: true). Kill walks the process
-        // tree signalling each child and can block briefly; the stderr-fallback Task
-        // awaiting WaitForExitAsync can wake the instant the root dies, run its
-        // check, and see _terminalMarkerSeen still false. Result: spurious "Build
-        // process exited with code -1 and no output" overwrites the friendly
-        // "Build cancelled by user." in JS, and renderBuildErrorScreen renders
-        // "Build failed" instead of "Build cancelled". Two-flag fix: _cancelRequested
-        // is set BEFORE Kill so the fallback's belt-and-suspenders check can convert
-        // any racing fallback fire into the cancel path.
-        var bridge = new Bridge(Array.Empty<IBridgeHandler>());
-        var bh = new BuildHandlers(bridge, Path.GetTempPath());
+        // C5g iteration-4 regression (2026-05-12): the flags were set AFTER the kill. The moment the process dies, the
+        // exit handling can wake up, see no flag, and report "Build process exited with code -1 and no output" over the
+        // friendly cancel message. So the flags must be up when the stop is asked for.
+        var starter = new FakeStarter();
+        var bh = new BuildHandlers(new Bridge(Array.Empty<IBridgeHandler>()), Path.GetTempPath(), starter: starter);
+        await bh.HandleAsync("start-build", new JsonObject
+        {
+            ["source"] = @"D:\win.iso", ["outputIso"] = @"C:\out\tiny11.iso", ["scratchDir"] = "", ["edition"] = 1, ["coreMode"] = true,
+        });
+        bool Flag(string name) => (bool)bh.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(bh)!;
 
+        var flagsAtStop = (Terminal: false, Cancel: false);
+        starter.Child.OnStop = () => flagsAtStop = (Flag("_terminalMarkerSeen"), Flag("_cancelRequested"));
         await bh.HandleAsync("cancel-build", new JsonObject());
 
-        var flag = (bool)bh.GetType()
-            .GetField("_cancelRequested", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .GetValue(bh)!;
-        Assert.True(flag, "_cancelRequested must be true after cancel-build so the stderr-fallback can skip on race-loss.");
+        Assert.Equal((true, true), flagsAtStop);
     }
 
     [Theory]
@@ -446,5 +438,13 @@ public class BuildHandlersTests
             fastBuild: false, installPostBootCleanup: false);
 
         Assert.Contains("-NoPostBootCleanup", result);
+    }
+
+    [Fact]
+    public async Task ARefusedStartBuild_NamesTheRequest()
+    {
+        var bh = new BuildHandlers(new Bridge(Array.Empty<IBridgeHandler>()), Path.GetTempPath());
+        var reply = await bh.HandleAsync("start-build", new JsonObject());
+        Assert.Equal("start-build", reply!.Payload!["requestType"]!.ToString());
     }
 }

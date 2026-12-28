@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Text.RegularExpressions;
 using Tiny11Options.Launcher.Gui;
 using Xunit;
 
@@ -7,25 +8,39 @@ namespace Tiny11Options.Launcher.Tests;
 
 public class AutoScratchPathTests
 {
+    private static string Known(Environment.SpecialFolder folder) => Environment.GetFolderPath(folder);
+
     [Fact]
-    public void Generate_ReturnsAbsolutePathUnderUserDocumentsTiny11Outputs()
+    public void Generate_ReturnsAbsolutePathUnderLocalAppData()
     {
+        // Not Documents: OneDrive often syncs it, and would upload a mounted Windows image.
         var path = AutoScratchPath.Generate();
         Assert.True(Path.IsPathFullyQualified(path), $"Expected fully qualified path; got '{path}'");
-        var expectedParent = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            AutoScratchPath.DefaultParentFolderName);
-        Assert.StartsWith(expectedParent, path, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(Path.Combine(Known(Environment.SpecialFolder.LocalApplicationData), "tiny11options-scratch"), Path.GetDirectoryName(path));
+        Assert.Equal(AutoScratchPath.DefaultScratchParent(), Path.GetDirectoryName(path));
     }
 
     [Fact]
-    public void Generate_ParentDirectoryIsExactlyTiny11Outputs()
+    public void TheScratchFolder_IsNotInTheInstallFolder()
     {
-        var path = AutoScratchPath.Generate();
-        var parent = Path.GetDirectoryName(path);
-        Assert.NotNull(parent);
-        Assert.Equal(AutoScratchPath.DefaultParentFolderName, Path.GetFileName(parent));
+        // An uninstall, and Setup.exe when the app is already there, delete the whole install folder, and a failed build
+        // can still have a Windows image mounted in its scratch folder. Nothing has to be moved over from an older
+        // place: up to 1.0.31 the scratch folders were in Documents, and no release had them in the install folder.
+        var release = File.ReadAllText(Path.Combine(Ui.UiBrowser.RepoRoot, ".github", "workflows", "release.yml"));
+        var packId = Regex.Match(release, "'--packId', '([^']+)'").Groups[1].Value;
+        Assert.NotEqual("", packId);
+
+        // Velopack installs into %LOCALAPPDATA%\<packId>.
+        var install = Path.Combine(Known(Environment.SpecialFolder.LocalApplicationData), packId) + Path.DirectorySeparatorChar;
+        var scratch = AutoScratchPath.Generate();
+        Assert.False(scratch.StartsWith(install, StringComparison.OrdinalIgnoreCase), $"{scratch} is in {install}");
     }
+
+    [Theory]
+    [InlineData(false, "tiny11.iso")]
+    [InlineData(true, "tiny11core.iso")]
+    public void DefaultOutputIso_IsInTiny11OutputsUnderDocuments(bool coreMode, string name)
+        => Assert.Equal(Path.Combine(Known(Environment.SpecialFolder.MyDocuments), "tiny11_outputs", name), AutoScratchPath.DefaultOutputIso(coreMode));
 
     [Fact]
     public void Generate_LeafFolderUsesTiny11HexSuffixPattern()

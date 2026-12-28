@@ -1,3 +1,8 @@
+Write-Output 'tiny11Coremaker.ps1 does not work and builds nothing. It is kept only as a reference to the script that Core mode was made from.'
+Write-Output 'For a Core build, start tiny11options.exe and check "Build tiny11 Core (smaller, non-serviceable)" in Step 1: https://github.com/bilbospocketses/tiny11options/releases'
+Write-Output 'From the command line, use tiny11Coremaker-from-config.ps1 -Source <iso> -OutputIso <iso> -Edition <name> in an elevated Windows PowerShell.'
+exit 1
+
 if ((Get-ExecutionPolicy) -eq 'Restricted') {
     Write-Host "Your current PowerShell Execution Policy is set to Restricted, which prevents scripts from running. Do you want to change it to RemoteSigned? (yes/no)"
     $response = Read-Host

@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 using System.Threading.Tasks;
+using Tiny11Options.Launcher.Subprocess;
 
 namespace Tiny11Options.Launcher.Gui.Subprocess;
 
@@ -11,20 +12,13 @@ public class PwshRunner
 {
     public virtual async Task<PwshResult> RunAsync(string ps1Path, string[] args, string workingDir)
     {
-        var argLine = new StringBuilder("-ExecutionPolicy Bypass -NoProfile -File ");
-        argLine.Append('"').Append(ps1Path).Append('"');
-        foreach (var a in args)
-        {
-            argLine.Append(' ');
-            if (a.Contains(' ') || a.Contains('"'))
-                argLine.Append('"').Append(a.Replace("\"", "\\\"")).Append('"');
-            else
-                argLine.Append(a);
-        }
+        var argLine = new StringBuilder("-ExecutionPolicy Bypass -NoProfile -NonInteractive -File ");
+        argLine.Append(ArgQuoting.QuoteIfNeeded(ps1Path));
+        foreach (var a in args) argLine.Append(' ').Append(ArgQuoting.QuoteIfNeeded(a));
 
         var psi = new ProcessStartInfo
         {
-            FileName = "powershell.exe",
+            FileName = SystemTools.PowerShell,
             Arguments = argLine.ToString(),
             UseShellExecute = false,
             RedirectStandardOutput = true,
@@ -33,7 +27,7 @@ public class PwshRunner
             WorkingDirectory = workingDir,
         };
 
-        using var proc = Process.Start(psi)!;
+        using var proc = WindowsPowerShell.Start(psi)!;
         var stdoutTask = proc.StandardOutput.ReadToEndAsync();
         var stderrTask = proc.StandardError.ReadToEndAsync();
         await proc.WaitForExitAsync();

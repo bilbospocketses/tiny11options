@@ -3,7 +3,8 @@
 # Purpose:
 #   Confirm the post-boot cleanup's per-user privacy settings land in EVERY user
 #   hive on a Worker default (cleanup ON) install, across two arms:
-#     - FAN-OUT     : every live, logged-in user hive (HKU\S-1-5-21-*) is corrected.
+#     - FAN-OUT     : every live, logged-in user hive (HKU\S-1-5-21-*, and HKU\S-1-12-1-*
+#                     for Entra ID accounts) is corrected.
 #     - INHERITANCE : a brand-new user (provisioned from the Default hive) carries
 #                     the settings, and the Default hive itself (the source) has them.
 #
@@ -64,8 +65,8 @@ $reg = Join-Path $env:SystemRoot 'System32\reg.exe'
 #   InheritStable = $false -> a value Windows' own services re-initialize to 1 during any logon
 #                             session (ContentDeliveryManager, text-input/TIPC). The fan-out
 #                             corrects these in LOADED hives + Default, but a user who logged in
-#                             then signed OUT keeps that session drift until their NEXT login
-#                             re-loads the hive (and the HKLM policy gates the behavior anyway).
+#                             then signed OUT keeps that session drift until the task's logon
+#                             trigger runs it again, 1 minute after their NEXT sign-in.
 #                             So these are asserted on the live + Default arms, NOT on a
 #                             signed-out user's offline hive (see -StableOnly).
 $canary = @(
@@ -99,7 +100,7 @@ function Test-HiveCanary {
     Write-Host "  [$Label]  ($Root)"
     $set = if ($StableOnly) { $canary | Where-Object { $_.InheritStable } } else { $canary }
     if ($StableOnly) {
-        Write-Host "    (session-managed values not asserted on a signed-out hive -- Windows re-inits them per session; fan-out corrects on next login)" -ForegroundColor DarkGray
+        Write-Host "    (session-managed values not asserted on a signed-out hive -- Windows re-inits them per session; the logon trigger corrects them after the next sign-in)" -ForegroundColor DarkGray
     }
     foreach ($c in $set) {
         $val    = Get-RegDword -Key "$Root\$($c.Path)" -Name $c.Name
@@ -193,14 +194,14 @@ if (-not $SkipTrigger) {
     Write-Host "[trigger] skipped (-SkipTrigger)"
 }
 
-# Arm 1 -- FAN-OUT: every live real-user hive (HKU\S-1-5-21-*, _Classes excluded).
+# Arm 1 -- FAN-OUT: every live real-user hive (HKU\S-1-5-21-* and S-1-12-1-*, _Classes excluded).
 Write-Host ""
-Write-Host "[1] Fan-out arm -- live user hives (HKU\S-1-5-21-*, _Classes excluded):"
+Write-Host "[1] Fan-out arm -- live user hives (HKU\S-1-5-21-* and S-1-12-1-*, _Classes excluded):"
 $liveSids = @(& $reg query 'HKU' 2>$null | ForEach-Object {
-    if ($_ -match 'HKEY_USERS\\(S-1-5-21-[\d-]+)$') { $Matches[1] }
+    if ($_ -match 'HKEY_USERS\\(S-1-(?:5-21|12-1)-[\d-]+)$') { $Matches[1] }
 })
 if ($liveSids.Count -eq 0) {
-    Write-Host "  WARN: no live S-1-5-21 user hive loaded (expected the logged-in user)." -ForegroundColor Yellow
+    Write-Host "  WARN: no live user hive loaded (expected the logged-in user)." -ForegroundColor Yellow
     $failures.Add("fan-out arm : no live user hive found")
 }
 foreach ($s in $liveSids) { Test-HiveCanary -Label "live $s" -Root "HKU\$s" }

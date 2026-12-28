@@ -29,11 +29,11 @@ Describe 'PostBoot helpers block' {
         $script:helpers | Should -Match 'Unregister-ScheduledTask -TaskPath \$t\.TaskPath -TaskName \$t\.TaskName -Confirm:\$false'
     }
     It 'Set-RegistryValueForAllUsers iterates HKU SIDs + the loaded default-user hive mount (NOT .DEFAULT)' {
-        # Regression guard for B4: .DEFAULT is the LOCAL_SERVICE/NETWORK_SERVICE
-        # hive, NOT the new-user-profile template. The helpers must target
-        # tiny11_default (loaded from C:\Users\Default\NTUSER.DAT by the header).
+        # Regression guard for B4: .DEFAULT is the LocalSystem account's own hive
+        # (S-1-5-18), NOT the new-user-profile template. The helpers must target
+        # tiny11_default (C:\Users\Default\NTUSER.DAT, loaded by Mount-DefaultUserHive).
         $script:helpers | Should -Match 'HKU:'
-        $script:helpers | Should -Match '\^S-1-5-21-'
+        $script:helpers | Should -Match '\^S-1-\(5-21\|12-1\)-'
         $script:helpers | Should -Match 'tiny11_default'
         $script:helpers | Should -Not -Match "\$sids \+= '\.DEFAULT'"
     }
@@ -52,8 +52,9 @@ Describe 'PostBoot helpers block' {
         # (user's HKEY_CLASSES_ROOT portion). Writing policy keys like
         # InputPersonalization / ContentDeliveryManager to _Classes pollutes that
         # hive with COM-namespace-irrelevant orphan keys. End-anchored regex
-        # '^S-1-5-21-\d+-\d+-\d+-\d+$' rejects the _Classes suffix.
-        $script:helpers | Should -Match '\^S-1-5-21-\\d\+-\\d\+-\\d\+-\\d\+\$'
+        # '^S-1-(5-21|12-1)-\d+-\d+-\d+-\d+$' rejects the _Classes suffix, and takes
+        # Entra ID accounts (S-1-12-1-...) as well as local and domain ones.
+        $script:helpers | Should -Match '\^S-1-\(5-21\|12-1\)-\\d\+-\\d\+-\\d\+-\\d\+\$'
     }
     It 'Set-RegistryValue uses "already" vs "CORRECTED" idempotent-log pattern' {
         $script:helpers | Should -Match 'already'

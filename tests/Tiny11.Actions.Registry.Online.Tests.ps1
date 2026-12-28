@@ -71,6 +71,50 @@ Describe 'Get-Tiny11RegistryOnlineCommand' {
         $cmds[0].Args.Value.GetType().Name | Should -Be 'Int64'
     }
 
+    It 'reads a <ValueType> value the way reg.exe reads the same text offline: <Value>' -ForEach @(
+        @{ ValueType = 'REG_DWORD';     Value = '4294967295';           Expected = [int]-1 }
+        @{ ValueType = 'REG_DWORD';     Value = '0xffffffff';           Expected = [int]-1 }
+        @{ ValueType = 'REG_DWORD';     Value = '0x10';                 Expected = [int]16 }
+        @{ ValueType = 'REG_DWORD';     Value = '2147483647';           Expected = [int]2147483647 }
+        @{ ValueType = 'REG_QWORD';     Value = '18446744073709551615'; Expected = [long]-1 }
+        @{ ValueType = 'REG_QWORD';     Value = '0x100000000';          Expected = [long]4294967296 }
+        @{ ValueType = 'REG_BINARY';    Value = '0102ff';               Expected = [byte[]](1, 2, 255) }
+        @{ ValueType = 'REG_BINARY';    Value = '01 02 ff';             Expected = [byte[]](1, 2, 255) }
+        @{ ValueType = 'REG_BINARY';    Value = '';                     Expected = [byte[]]@() }
+        @{ ValueType = 'REG_MULTI_SZ';  Value = 'a\0b';                 Expected = [string[]]('a', 'b') }
+        @{ ValueType = 'REG_MULTI_SZ';  Value = 'a|b';                  Expected = [string[]]('a|b') }
+        @{ ValueType = 'REG_EXPAND_SZ'; Value = '%SystemRoot%\x';       Expected = '%SystemRoot%\x' }
+    ) {
+        $action = [pscustomobject]@{ type='registry'; hive='SOFTWARE'; key='X'; op='set'; name='Y'; valueType=$ValueType; value=$Value }
+        $actual = @(Get-Tiny11RegistryOnlineCommand -Action $action)[0].Args.Value
+        $actual.GetType().FullName | Should -Be $Expected.GetType().FullName
+        ($actual -join ',')        | Should -Be ($Expected -join ',')
+    }
+
+    It 'rejects a <ValueType> value that reg.exe would reject too: <Value>' -ForEach @(
+        @{ ValueType = 'REG_DWORD';  Value = '4294967296' }
+        @{ ValueType = 'REG_DWORD';  Value = 'abc' }
+        @{ ValueType = 'REG_BINARY'; Value = '012' }
+        @{ ValueType = 'REG_BINARY'; Value = 'zz' }
+    ) {
+        $action = [pscustomobject]@{ type='registry'; hive='SOFTWARE'; key='X'; op='set'; name='Y'; valueType=$ValueType; value=$Value }
+        { Get-Tiny11RegistryOnlineCommand -Action $action } | Should -Throw "*'$Value' is not a valid $ValueType value*"
+    }
+
+    It 'writes the RUNNING control set, not ControlSet001 (<Op>)' -ForEach @(@{ Op = 'set' }, @{ Op = 'remove' }) {
+        # ControlSet001 is right in an offline hive. On an installed PC the current set can have
+        # another number, and a write to 001 would then change nothing and still log success.
+        $action = [pscustomobject]@{ type='registry'; hive='SYSTEM'; key='ControlSet001\Services\dmwappushservice'; op=$Op; name='Start'; valueType='REG_DWORD'; value='4' }
+        $cmds = @(Get-Tiny11RegistryOnlineCommand -Action $action)
+        $cmds[0].Args.KeyPath | Should -Be 'HKLM:\SYSTEM\CurrentControlSet\Services\dmwappushservice'
+        $cmds[0].Description  | Should -Match 'CurrentControlSet'
+    }
+
+    It 'leaves a ControlSet001 key of another hive alone' {
+        $action = [pscustomobject]@{ type='registry'; hive='SOFTWARE'; key='ControlSet001\X'; op='remove' }
+        @(Get-Tiny11RegistryOnlineCommand -Action $action)[0].Args.KeyPath | Should -Be 'HKLM:\Software\ControlSet001\X'
+    }
+
     It 'COMPONENTS hive throws' {
         $action = [pscustomobject]@{ type='registry'; hive='COMPONENTS'; key='X'; op='set'; name='Y'; valueType='REG_DWORD'; value='0' }
         { Get-Tiny11RegistryOnlineCommand -Action $action } | Should -Throw '*COMPONENTS hive cleanup not supported online*'

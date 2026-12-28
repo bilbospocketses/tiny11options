@@ -61,7 +61,7 @@ function Export-Tiny11Selections {
     }
     $payload = [ordered]@{ version = 1; selections = $diverged }
     $json = $payload | ConvertTo-Json -Depth 5
-    Set-Content -Path $Path -Value $json -Encoding UTF8
+    Set-Content -LiteralPath $Path -Value $json -Encoding UTF8
 }
 
 function Import-Tiny11Selections {
@@ -70,13 +70,18 @@ function Import-Tiny11Selections {
         [Parameter(Mandatory)][string]$Path,
         [Parameter(Mandatory)] $Catalog
     )
-    if (-not (Test-Path $Path)) { throw "Profile file not found: $Path" }
-    $obj = Get-Content $Path -Raw | ConvertFrom-Json
+    if (-not (Test-Path -LiteralPath $Path)) { throw "Profile file not found: $Path" }
+    $obj = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
     if ($obj.version -ne 1) { throw "Profile version unsupported: $($obj.version)" }
     $overrides = @{}
     if ($obj.PSObject.Properties.Name -contains 'selections') {
         foreach ($p in $obj.selections.PSObject.Properties) { $overrides[$p.Name] = $p.Value }
     }
+    # An ID the catalog does not have is a typing error or an item that was renamed. Ignoring it would remove an item
+    # that the profile says to keep.
+    $known = @($Catalog.Items | ForEach-Object { $_.id })
+    $unknown = @($overrides.Keys | Where-Object { $_ -notin $known } | Sort-Object)
+    if ($unknown.Count -gt 0) { throw "Profile names items that are not in the catalog: $($unknown -join ', ')" }
     New-Tiny11Selections -Catalog $Catalog -Overrides $overrides
 }
 

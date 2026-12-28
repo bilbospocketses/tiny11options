@@ -120,4 +120,26 @@ public class ProfileHandlersTests
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
+
+    [Theory]
+    [InlineData("save-profile")]
+    [InlineData("load-profile")]
+    public async Task AFailure_NamesTheRequest(string type)
+    {
+        // The parent of the profile path is a file, so it can be neither written nor read.
+        var (_, handler, settings, _) = Build();
+        var file = Path.GetTempFileName();
+        try
+        {
+            var reply = await handler.HandleAsync(type, new JsonObject
+            {
+                ["path"] = Path.Combine(file, "p.json"),
+                ["selections"] = new JsonObject(),
+            });
+            Assert.Equal("handler-error", reply!.Type);
+            Assert.Equal(type, reply.Payload!["requestType"]!.ToString());
+            Assert.Equal("", settings.LastProfilePath);
+        }
+        finally { File.Delete(file); }
+    }
 }

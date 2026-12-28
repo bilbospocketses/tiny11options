@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Xml.Linq;
-using Tiny11Options.Launcher.Headless;
+using Tiny11Options.Launcher.Extraction;
 using Xunit;
 
 namespace Tiny11Options.Launcher.Tests;
@@ -26,40 +26,6 @@ public class EmbeddedResourcesTests
         return dir.FullName;
     }
 
-    [Fact]
-    public void ExtractTo_WritesNamedResourceToTargetDir()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"tiny11-test-{Guid.NewGuid():N}");
-        try
-        {
-            EmbeddedResources.ExtractTo(tempDir, new[] { "test-fixture.txt" });
-
-            var written = Path.Combine(tempDir, "test-fixture.txt");
-            Assert.True(File.Exists(written), $"Expected {written} to exist");
-            Assert.Equal("hello from embedded resource", File.ReadAllText(written).Trim());
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
-    [Fact]
-    public void ExtractTo_ThrowsOnUnknownResourceName()
-    {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"tiny11-test-{Guid.NewGuid():N}");
-        try
-        {
-            var ex = Assert.Throws<FileNotFoundException>(
-                () => EmbeddedResources.ExtractTo(tempDir, new[] { "does-not-exist.txt" }));
-            Assert.Contains("does-not-exist.txt", ex.Message);
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
-        }
-    }
-
     [Theory]
     [InlineData("tiny11maker.ps1")]
     [InlineData("autounattend.template.xml")]
@@ -68,52 +34,18 @@ public class EmbeddedResourcesTests
     [InlineData("ui/index.html")]
     public void RealResource_IsEmbedded(string logicalName)
     {
-        var asm = typeof(EmbeddedResources).Assembly;
+        var asm = typeof(ResourceFiles).Assembly;
         using var stream = asm.GetManifestResourceStream(logicalName);
         Assert.NotNull(stream);
         Assert.True(stream!.Length > 0, $"{logicalName} stream is empty");
     }
 
-    // B9 (regression guard for b35d73a): the csproj `<EmbeddedResource>` list and
-    // `HeadlessRunner.StaticResources` are TWO separate places listing what gets
-    // shipped into the headless extraction dir. b35d73a happened because
-    // `Tiny11.PostBoot.psm1` got added to the csproj and to the import chain in
-    // `Tiny11.Worker.psm1`, but the third place -- `StaticResources` -- was
-    // missed. Headless extracted everything EXCEPT PostBoot.psm1 and the build
-    // shipped with no cleanup task installed. Neither side had a test asserting
-    // they stay in sync.
-    //
-    // These two tests assert:
-    //   1. Every entry in `StaticResources` exists as an `<EmbeddedResource>` in
-    //      the csproj (otherwise extraction would throw "resource not found").
-    //   2. Every csproj single-file `<EmbeddedResource>` is either in
-    //      `StaticResources` OR explicitly allowlisted as a GUI-only / handler-
-    //      only resource. Anything new added to the csproj forces a human to
-    //      decide which list it belongs in.
-    private static readonly HashSet<string> GuiOnlyResourceAllowlist = new(StringComparer.Ordinal)
-    {
-        // GUI-only wrapper scripts (the launcher's BuildHandlers invoke these
-        // directly from the embedded stream, not the headless temp dir):
-        "tiny11maker-from-config.ps1",
-        "tiny11Coremaker-from-config.ps1",
-        "tiny11-iso-validate.ps1",
-        "tiny11-profile-validate.ps1",
-        "tiny11-cancel-cleanup.ps1",
-        // Core mode is GUI-only at v1.0.1 (no headless -Core path):
-        "src/Tiny11.Core.psm1",
-        // Test fixture (only consumed by ExtractTo_WritesNamedResourceToTargetDir):
-        "test-fixture.txt",
-    };
-
-    private static IReadOnlyList<string> ReadStaticResources()
-    {
-        var headlessRunner = typeof(EmbeddedResources).Assembly
-            .GetType("Tiny11Options.Launcher.Headless.HeadlessRunner", throwOnError: true)!;
-        var field = headlessRunner.GetField("StaticResources", BindingFlags.Static | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("HeadlessRunner.StaticResources field not found.");
-        var arr = (string[])field.GetValue(null)!;
-        return arr;
-    }
+    // B9 (regression guard for b35d73a): `Tiny11.PostBoot.psm1` was added to the csproj and
+    // to the import chain, but not to the headless runner's own list of files to extract, so
+    // headless builds shipped with no cleanup task installed. That list is gone: headless and
+    // windowed runs extract the same files, `ResourceFiles.Scripts()`. These two tests assert
+    // that this is every single-file `<EmbeddedResource>` of the csproj, and nothing else.
+    private const string TestFixture = "test-fixture.txt";
 
     private static IReadOnlyList<string> ReadCsprojSingleFileLogicalNames()
     {
@@ -139,43 +71,25 @@ public class EmbeddedResourcesTests
             // in the LogicalName). Both fan out at build time into concrete
             // resources whose names we don't need to enumerate in this list --
             // RealResource_IsEmbedded covers a sample (ui/index.html) and the
-            // ExtractTo path catches missing files at runtime.
+            // extraction catches missing files at runtime.
             .Where(n => !string.IsNullOrEmpty(n) && !n.Contains("*") && !n.Contains("%("))
             .ToList();
         return names;
     }
 
     [Fact]
-    public void StaticResources_AllExistAsEmbeddedResources()
+    public void EveryCsprojSingleFileResource_IsExtracted()
     {
-        // Every name HeadlessRunner tries to extract must be embedded; otherwise
-        // EmbeddedResources.ExtractTo throws FileNotFoundException at runtime.
-        var staticResources = ReadStaticResources();
-        var csprojNames = new HashSet<string>(ReadCsprojSingleFileLogicalNames(), StringComparer.Ordinal);
-        var missing = staticResources.Where(s => !csprojNames.Contains(s)).ToList();
-        Assert.True(missing.Count == 0,
-            "HeadlessRunner.StaticResources contains entries with no matching <EmbeddedResource> in the csproj. " +
-            "Add each missing name to launcher/tiny11options.Launcher.csproj or remove from StaticResources: " +
-            string.Join(", ", missing));
+        var extracted = ResourceFiles.Scripts().Keys.ToHashSet(StringComparer.Ordinal);
+        var names = ReadCsprojSingleFileLogicalNames();
+        Assert.Contains("src/Tiny11.PostBoot.psm1", names);
+        Assert.DoesNotContain(names, n => n != TestFixture && !extracted.Contains(n));
     }
 
     [Fact]
-    public void EveryCsprojSingleFileResource_IsEitherStaticOrGuiOnlyAllowlisted()
+    public void EveryExtractedFile_IsNamedInTheCsprojOrInTheCatalogFolder()
     {
-        // Drift catcher for the b35d73a class: an entry added to the csproj
-        // but not to StaticResources, where it should have been. If the new
-        // entry is legitimately GUI-only, add it to GuiOnlyResourceAllowlist.
-        // Otherwise add it to HeadlessRunner.StaticResources.
-        var staticSet = new HashSet<string>(ReadStaticResources(), StringComparer.Ordinal);
-        var csprojNames = ReadCsprojSingleFileLogicalNames();
-        var orphans = csprojNames
-            .Where(n => !staticSet.Contains(n) && !GuiOnlyResourceAllowlist.Contains(n))
-            .ToList();
-        Assert.True(orphans.Count == 0,
-            "Csproj <EmbeddedResource> entries are not reflected in HeadlessRunner.StaticResources " +
-            "and are not on the GuiOnlyResourceAllowlist. For each, decide:\n" +
-            "  (a) it IS needed by the headless wrapper -> add to HeadlessRunner.StaticResources\n" +
-            "  (b) it is GUI-only / handler-only -> add to GuiOnlyResourceAllowlist in this test\n" +
-            "Orphans: " + string.Join(", ", orphans));
+        var names = ReadCsprojSingleFileLogicalNames().ToHashSet(StringComparer.Ordinal);
+        Assert.DoesNotContain(ResourceFiles.Scripts().Keys, n => !n.StartsWith("catalog/") && !names.Contains(n));
     }
 }

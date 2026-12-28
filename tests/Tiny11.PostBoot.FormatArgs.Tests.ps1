@@ -15,6 +15,21 @@ Describe 'Format-PSNamedParams' {
     It "string with single quote escapes via doubling" {
         & $script:Fmt -Arguments([ordered]@{ Name = "it's" }) | Should -Be "-Name 'it''s'"
     }
+    It 'renders text that comes back unchanged when PowerShell reads it: <Text>' -ForEach @(
+        @{ Text = "it's" }
+        @{ Text = "it$([char]0x2019)s" }      # PowerShell also ends a single-quoted string at a curly apostrophe
+        @{ Text = "$([char]0x2018)x$([char]0x201A)y$([char]0x201B)" }
+        @{ Text = 'a "q" $(1) `n' }
+    ) {
+        $rendered = & $script:Fmt -Arguments([ordered]@{ Value = $Text })
+        Invoke-Expression ($rendered -replace '^-Value ', '') | Should -BeExactly $Text
+        $list = & $script:Fmt -Arguments([ordered]@{ Value = @($Text, 'b') })
+        (Invoke-Expression ($list -replace '^-Value ', ''))[0] | Should -BeExactly $Text
+    }
+    It 'empty byte array renders as an empty [byte[]] literal' {
+        $rendered = & $script:Fmt -Arguments([ordered]@{ Value = ([byte[]]@()) })
+        $rendered | Should -Be '-Value ([byte[]]@())'
+    }
     It 'int value unquoted' {
         & $script:Fmt -Arguments([ordered]@{ Value = 0 }) | Should -Be '-Value 0'
     }

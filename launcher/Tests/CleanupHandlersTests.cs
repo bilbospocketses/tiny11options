@@ -185,4 +185,15 @@ public class CleanupHandlersTests
         Assert.Equal("cleanup-error", result!.Type);
         Assert.Contains("mountDir", result.Payload?["message"]?.ToString() ?? "");
     }
+
+    [Fact]
+    public void IsoToProtect_IsTheIsoOnlyWhileItIsThere()
+    {
+        // The script refuses while the ISO's path is inside a target, and says to move the ISO and retry.
+        var iso = Path.GetTempFileName();
+        Assert.Equal(iso, CleanupHandlers.IsoToProtect(iso));
+        File.Delete(iso);
+        Assert.Equal("", CleanupHandlers.IsoToProtect(iso));
+        Assert.Equal("", CleanupHandlers.IsoToProtect(""));
+    }
 }

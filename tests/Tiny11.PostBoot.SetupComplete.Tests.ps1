@@ -20,7 +20,36 @@ Describe 'New-Tiny11PostBootSetupCompleteScript' {
     It 'self-deletes via del /F /Q "%~f0"' {
         $script:cmd | Should -Match 'del /F /Q "%~f0"'
     }
+    It 'starts with the shared opening that lets only one copy run at a time' {
+        $script:cmd | Should -Match '^@echo off'
+        $script:cmd.Replace("`r`n", "`n").StartsWith((New-Tiny11SetupCompleteOpening).Replace("`r`n", "`n")) | Should -BeTrue
+        New-Tiny11SetupCompleteOpening | Should -Match '9>"%~dp0tiny11-setup\.lock" call "%~f0" locked'
+    }
+    It 'runs the image''s own SetupComplete.cmd before anything of ours' {
+        $own = $script:cmd.IndexOf('cmd.exe /d /c ""%~dp0SetupComplete.orig.cmd""')
+        $own | Should -BeGreaterThan -1
+        $own | Should -BeLessThan $script:cmd.IndexOf('schtasks /create')
+    }
     It 'is pure ASCII' {
         ($script:cmd.ToCharArray() | Where-Object { [int]$_ -gt 127 }).Count | Should -Be 0
+    }
+}
+
+Describe 'Every start of PowerShell in the installed Windows' {
+    It 'has -NonInteractive before -File: nobody can answer a question there' {
+        # They run hidden, most of them as SYSTEM. Remove-Item without -Recurse, for one, asks before it deletes a folder
+        # that is not empty, also with -Force, and Windows Setup would wait for SetupComplete.cmd for good.
+        $root = Split-Path -Parent $PSScriptRoot
+        $starts = @(foreach ($file in @(Get-ChildItem -Path (Join-Path $root 'src/*.psm1')) + (Get-Item (Join-Path $root 'autounattend.template.xml'))) {
+            $number = 0
+            foreach ($line in Get-Content -LiteralPath $file.FullName) {
+                $number++
+                if ($line -match '^\s*(#|::)' -or $line -match '<Command>') { continue }
+                if ($line -match '\b(powershell|pwsh)\b|<Arguments>|-WindowStyle') { [pscustomobject]@{ At = "$($file.Name):$number"; Text = $line.Trim() } }
+            }
+        })
+        $starts.Count | Should -BeGreaterOrEqual 5     # two scheduled tasks, three lines in the two SetupComplete.cmd
+        $bad = @($starts | Where-Object { $_.Text -notmatch ' -NonInteractive .*-File ' } | ForEach-Object { "$($_.At): $($_.Text)" })
+        $bad -join "`n" | Should -BeNullOrEmpty
     }
 }

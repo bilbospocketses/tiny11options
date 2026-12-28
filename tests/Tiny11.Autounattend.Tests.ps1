@@ -52,6 +52,12 @@ Describe "Get-Tiny11AutounattendBindings" {
         $b['IMAGE_INDEX']                 | Should -Be '6'
     }
 
+    It "binds ARCH to amd64 unless the caller names arm64 (S-17)" {
+        (Get-Tiny11AutounattendBindings -ResolvedSelections @{} -ImageIndex 1)['ARCH']                      | Should -Be 'amd64'
+        (Get-Tiny11AutounattendBindings -ResolvedSelections @{} -ImageIndex 1 -Architecture arm64)['ARCH'] | Should -Be 'arm64'
+        { Get-Tiny11AutounattendBindings -ResolvedSelections @{} -ImageIndex 1 -Architecture x86 } | Should -Throw '*Architecture*'
+    }
+
     It "defaults COMPACT_INSTALL to true (Compact OS on by default)" {
         $selections = New-Tiny11Selections    -Catalog $script:catalog
         $resolved   = Resolve-Tiny11Selections -Catalog $script:catalog -Selections $selections
@@ -66,6 +72,28 @@ Describe "Get-Tiny11AutounattendBindings" {
         # drift test, NOT a runtime throw.
         $b = Get-Tiny11AutounattendBindings -ResolvedSelections @{} -ImageIndex 6
         $b['COMPACT_INSTALL'] | Should -Be 'true'   # missing => apply => Compact on
+    }
+}
+
+Describe 'The rendered answer file' {
+    It 'has every component inside a settings pass and in the architecture of the image (<Architecture>)' -ForEach @(@{ Architecture = 'amd64' }, @{ Architecture = 'arm64' }) {
+        # Setup reads nothing outside a pass, and skips a component of another architecture.
+        $bindings = Get-Tiny11AutounattendBindings -ResolvedSelections @{} -ImageIndex 6 -Architecture $Architecture
+        [xml]$xml = Render-Tiny11Autounattend -Template (Get-Tiny11EmbeddedAutounattend) -Bindings $bindings
+        $components = @($xml.GetElementsByTagName('component'))
+        $components.Count | Should -BeGreaterThan 0
+        foreach ($c in $components) {
+            $c.ParentNode.LocalName | Should -Be 'settings'
+            $c.processorArchitecture | Should -Be $Architecture
+        }
+    }
+    It 'sets the chat auto-install in oobeSystem, one of the passes Microsoft lists for it' {
+        [xml]$xml = Render-Tiny11Autounattend -Template (Get-Tiny11EmbeddedAutounattend) -Bindings (Get-Tiny11AutounattendBindings -ResolvedSelections @{} -ImageIndex 1)
+        $chat = @($xml.GetElementsByTagName('ConfigureChatAutoInstall'))
+        $chat.Count | Should -Be 1
+        $chat[0].InnerText | Should -Be 'false'
+        $chat[0].ParentNode.name | Should -Be 'Microsoft-Windows-Shell-Setup'
+        $chat[0].ParentNode.ParentNode.pass | Should -Be 'oobeSystem'
     }
 }
 

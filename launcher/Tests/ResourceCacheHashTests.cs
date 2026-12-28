@@ -1,11 +1,12 @@
 using System.IO;
 using System.Text;
+using Tiny11Options.Launcher.Extraction;
 using Xunit;
 
 namespace Tiny11Options.Launcher.Tests;
 
-/// Unit tests for MainWindow.ComputeManifestHash — the static helper that
-/// drives ui-cache + resources-cache invalidation. Covers the three failure
+/// Unit tests for ResourceFiles.ComputeManifestHash — the static helper that
+/// decides which extracted files have to be written again. Covers the three failure
 /// modes that should trigger re-extraction: name added/removed, content
 /// changed, and stable-input determinism (must NOT trigger).
 public class ResourceCacheHashTests
@@ -23,8 +24,8 @@ public class ResourceCacheHashTests
             _ => Stream.Null,
         };
 
-        var h1 = MainWindow.ComputeManifestHash(names, Open);
-        var h2 = MainWindow.ComputeManifestHash(names, Open);
+        var h1 = ResourceFiles.ComputeManifestHash(names, Open);
+        var h2 = ResourceFiles.ComputeManifestHash(names, Open);
 
         Assert.Equal(h1, h2);
     }
@@ -46,8 +47,8 @@ public class ResourceCacheHashTests
             _ => Stream.Null,
         };
 
-        var h1 = MainWindow.ComputeManifestHash(names, OpenV1);
-        var h2 = MainWindow.ComputeManifestHash(names, OpenV2);
+        var h1 = ResourceFiles.ComputeManifestHash(names, OpenV1);
+        var h2 = ResourceFiles.ComputeManifestHash(names, OpenV2);
 
         Assert.NotEqual(h1, h2);
     }
@@ -59,8 +60,8 @@ public class ResourceCacheHashTests
         string[] namesV2 = { "ui/app.js", "ui/style.css" };
         Stream Open(string n) => Make($"content-of-{n}");
 
-        var h1 = MainWindow.ComputeManifestHash(namesV1, Open);
-        var h2 = MainWindow.ComputeManifestHash(namesV2, Open);
+        var h1 = ResourceFiles.ComputeManifestHash(namesV1, Open);
+        var h2 = ResourceFiles.ComputeManifestHash(namesV2, Open);
 
         Assert.NotEqual(h1, h2);
     }
@@ -72,8 +73,8 @@ public class ResourceCacheHashTests
         string[] namesV2 = { "ui/app.js" };
         Stream Open(string n) => Make($"content-of-{n}");
 
-        var h1 = MainWindow.ComputeManifestHash(namesV1, Open);
-        var h2 = MainWindow.ComputeManifestHash(namesV2, Open);
+        var h1 = ResourceFiles.ComputeManifestHash(namesV1, Open);
+        var h2 = ResourceFiles.ComputeManifestHash(namesV2, Open);
 
         Assert.NotEqual(h1, h2);
     }
@@ -89,8 +90,8 @@ public class ResourceCacheHashTests
         string[] names2 = { "a", "bcd" };
         Stream Empty(string _) => Stream.Null;
 
-        var h1 = MainWindow.ComputeManifestHash(names1, Empty);
-        var h2 = MainWindow.ComputeManifestHash(names2, Empty);
+        var h1 = ResourceFiles.ComputeManifestHash(names1, Empty);
+        var h2 = ResourceFiles.ComputeManifestHash(names2, Empty);
 
         Assert.NotEqual(h1, h2);
     }
@@ -105,8 +106,8 @@ public class ResourceCacheHashTests
         string[] names = { "missing-resource.txt" };
         Stream? OpenNull(string _) => null;
 
-        var h1 = MainWindow.ComputeManifestHash(names, OpenNull);
-        var h2 = MainWindow.ComputeManifestHash(names, OpenNull);
+        var h1 = ResourceFiles.ComputeManifestHash(names, OpenNull);
+        var h2 = ResourceFiles.ComputeManifestHash(names, OpenNull);
 
         Assert.Equal(h1, h2);
         Assert.Equal(64, h1.Length); // SHA256 hex = 64 chars

@@ -5,8 +5,8 @@
 # routine non-security version bumps.
 #
 # Two ecosystems wired:
-#   - nuget: covers the .NET 10 dep graph (Velopack, WebView2, xUnit,
-#     FluentAssertions, Microsoft.NET.Test.Sdk, Microsoft.Web.WebView2, etc.)
+#   - nuget: covers the .NET 10 dep graph (Velopack, Microsoft.Web.WebView2,
+#     xUnit, Microsoft.NET.Test.Sdk, etc.)
 #     across launcher/tiny11options.Launcher.csproj and
 #     launcher/Tests/tiny11options.Launcher.Tests.csproj. Dependabot
 #     auto-discovers all csproj files under the root.

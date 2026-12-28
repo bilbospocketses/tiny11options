@@ -11,6 +11,11 @@ internal static class AppVersion
     public static string Current()
         => Format(Assembly.GetExecutingAssembly().GetName().Version);
 
+    // The version without the "v", as the ?v= query of the page's URLs. See ui/index.html.
+    public static string UrlQueryValue() => Current().TrimStart('v');
+
+    public static string StampUrls(string html) => html.Replace("__APP_VERSION__", UrlQueryValue());
+
     // Pure formatter — split out for unit testing. Returns "vMajor.Minor.Build".
     // The fourth System.Version field (Revision) is dropped since csproj <Version>
     // only carries 3 segments. Returns "v?.?.?" for null input (only happens on

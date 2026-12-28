@@ -29,21 +29,18 @@ public class ProfileHandlers : IBridgeHandler
     {
         var path = payload?["path"]?.ToString();
         if (string.IsNullOrEmpty(path))
-            return Error("path required");
+            return BridgeMessage.HandlerError(type, "path required");
 
         return type switch
         {
             "save-profile" => await SaveAsync(path, payload!["selections"]?.AsObject()),
             "load-profile" => await LoadAsync(path),
-            _ => Error($"unknown type {type}"),
+            _ => BridgeMessage.HandlerError(type, $"unknown type {type}"),
         };
     }
 
     private async Task<BridgeMessage> SaveAsync(string path, JsonObject? selections)
     {
-        var dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-
         // PORTED: tiny11maker.ps1:227 (legacy save-profile-request) — writes
         // {version: 1, selections: <dict>} JSON. The version field is the
         // forward-compat marker; legacy-shipped profiles (v0.1.0/v0.2.0) all
@@ -54,7 +51,16 @@ public class ProfileHandlers : IBridgeHandler
             ["version"] = 1,
             ["selections"] = selections?.DeepClone() ?? new JsonObject(),
         };
-        await File.WriteAllTextAsync(path, doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        try
+        {
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            await File.WriteAllTextAsync(path, doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return BridgeMessage.HandlerError("save-profile", ex.Message);
+        }
 
         // Persist last-used path so the next save/load dialog opens here.
         _settings.LastProfilePath = path;
@@ -65,7 +71,7 @@ public class ProfileHandlers : IBridgeHandler
 
     private async Task<BridgeMessage> LoadAsync(string path)
     {
-        if (!File.Exists(path)) return Error($"profile not found: {path}");
+        if (!File.Exists(path)) return LoadError($"profile not found: {path}");
 
         // PORTED: tiny11maker.ps1:236 (legacy load-profile-request) —
         // Import-Tiny11Selections validates against the catalog (rejects unknown
@@ -104,14 +110,14 @@ public class ProfileHandlers : IBridgeHandler
                 };
             }
 
-            return Error(parsed["message"]?.ToString() ?? "Profile validation failed (no message)");
+            return LoadError(parsed["message"]?.ToString() ?? "Profile validation failed (no message)");
         }
 
         var fallback =
             !string.IsNullOrWhiteSpace(result.Stderr) ? result.Stderr.Trim() :
             !string.IsNullOrWhiteSpace(result.Stdout) ? result.Stdout.Trim() :
             $"Profile validator failed with exit code {result.ExitCode} and no output";
-        return Error(fallback);
+        return LoadError(fallback);
     }
 
     private void TrySaveSettings()
@@ -122,6 +128,6 @@ public class ProfileHandlers : IBridgeHandler
         try { _settings.Save(); } catch { /* swallowed by design */ }
     }
 
-    private static BridgeMessage Error(string msg)
-        => new() { Type = "handler-error", Payload = new JsonObject { ["message"] = msg } };
+    private static BridgeMessage LoadError(string msg)
+        => BridgeMessage.HandlerError("load-profile", msg);
 }

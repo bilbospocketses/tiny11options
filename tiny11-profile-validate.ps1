@@ -15,12 +15,19 @@ param([Parameter(Mandatory)][string]$ProfilePath)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# The reply as one line of pure ASCII. This process writes in the console's code page and the launcher reads in another,
+# so an accented letter in a path would arrive as something else. JSON has \uXXXX for that.
+function Write-Reply($Reply) {
+    $json = $Reply | ConvertTo-Json -Compress -Depth 10
+    [Console]::WriteLine([regex]::Replace($json, '[^\x20-\x7E]', { param($m) '\u{0:x4}' -f [int][char]$m.Value }))
+}
+
 $RepoRoot = Split-Path -Parent $PSCommandPath
 Import-Module (Join-Path $RepoRoot 'src\Tiny11.Catalog.psm1')    -Force
 Import-Module (Join-Path $RepoRoot 'src\Tiny11.Selections.psm1') -Force
 
 try {
-    if (-not (Test-Path $ProfilePath)) { throw "Profile not found: $ProfilePath" }
+    if (-not (Test-Path -LiteralPath $ProfilePath)) { throw "Profile not found: $ProfilePath" }
 
     $catalogPath = Join-Path $RepoRoot 'catalog\catalog.json'
     $catalog = Get-Tiny11Catalog -Path $catalogPath
@@ -32,12 +39,10 @@ try {
     $flat = @{}
     foreach ($k in $sel.Keys) { $flat[$k] = $sel[$k].State }
 
-    $obj = @{ ok = $true; selections = $flat }
-    [Console]::WriteLine(($obj | ConvertTo-Json -Compress -Depth 10))
+    Write-Reply @{ ok = $true; selections = $flat }
     exit 0
 }
 catch {
-    $obj = @{ ok = $false; message = $_.Exception.Message }
-    [Console]::WriteLine(($obj | ConvertTo-Json -Compress))
+    Write-Reply @{ ok = $false; message = $_.Exception.Message }
     exit 1
 }

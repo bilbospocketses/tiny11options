@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 using System.Windows;
 using Tiny11Options.Launcher.Gui.Bridge;
+using Tiny11Options.Launcher.Subprocess;
 
 namespace Tiny11Options.Launcher.Gui.Handlers;
 
@@ -28,8 +29,7 @@ public class WindowHandlers : IBridgeHandler
 
         // open-folder — PORTED: tiny11maker.ps1:291-295. Legacy launches explorer.exe
         // pointing at Split-Path $msg.path (the parent dir of the output ISO) so the
-        // user can locate the freshly-built file. explorer.exe via system PATH is
-        // covered by the tiny11options dependency-policy waiver alongside powershell.exe.
+        // user can locate the freshly-built file.
         var path = payload?["path"]?.ToString();
         if (string.IsNullOrEmpty(path))
             return Task.FromResult<BridgeMessage?>(Error("open-folder: path required"));
@@ -42,8 +42,8 @@ public class WindowHandlers : IBridgeHandler
         {
             Process.Start(new ProcessStartInfo
             {
-                FileName = "explorer.exe",
-                Arguments = $"\"{dir}\"",
+                FileName = SystemTools.Explorer,
+                Arguments = ExplorerArguments(dir),
                 UseShellExecute = false,
             });
         }
@@ -55,6 +55,10 @@ public class WindowHandlers : IBridgeHandler
         return Task.FromResult<BridgeMessage?>(null);
     }
 
+    // Quoted, because explorer takes a comma for the end of the path. Only the root of a drive ends in a backslash; that
+    // would turn the closing quote into a part of the path, and the root alone needs no quotes.
+    internal static string ExplorerArguments(string dir) => dir.EndsWith('\\') ? dir : $"\"{dir}\"";
+
     private static BridgeMessage Error(string msg)
-        => new() { Type = "handler-error", Payload = new JsonObject { ["message"] = msg } };
+        => BridgeMessage.HandlerError("open-folder", msg);
 }

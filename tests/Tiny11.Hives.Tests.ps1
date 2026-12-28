@@ -111,8 +111,10 @@ Describe "Clear-Tiny11StaleHives" {
         # Simulate zSOFTWARE + zSYSTEM stranded-loaded from a prior failed build; others absent.
         Mock -CommandName 'Test-Tiny11HiveLoaded' -ModuleName 'Tiny11.Hives' -MockWith { $Hive -in 'SOFTWARE','SYSTEM' }
         Mock -CommandName 'Invoke-RegCommand' -ModuleName 'Tiny11.Hives' -MockWith { if (($RegArgs -join ' ') -like '*zSYSTEM*') { throw 'hive in use' }; 0 }
+        Mock -CommandName 'Start-Sleep' -ModuleName 'Tiny11.Hives' -MockWith { }
         { Clear-Tiny11StaleHives } | Should -Not -Throw
-        Should -Invoke -CommandName 'Invoke-RegCommand' -ModuleName 'Tiny11.Hives' -Times 2 -Exactly -ParameterFilter { $RegArgs -contains 'unload' }
+        # SOFTWARE once, and three tries for SYSTEM.
+        Should -Invoke -CommandName 'Invoke-RegCommand' -ModuleName 'Tiny11.Hives' -Times 4 -Exactly -ParameterFilter { $RegArgs -contains 'unload' }
     }
     It "is a no-op when no z-hives are loaded" {
         Mock -CommandName 'Test-Tiny11HiveLoaded' -ModuleName 'Tiny11.Hives' -MockWith { $false }
