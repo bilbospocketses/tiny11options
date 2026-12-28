@@ -44,6 +44,22 @@ public class BuildHandlers : IBridgeHandler
         return result;
     }
 
+    // While a build writes the ISO, it has this name (Invoke-Tiny11Oscdimg in src/Tiny11.Worker.psm1).
+    private string _partialIso = "";
+    private DateTime _buildStarted;
+
+    // Stopping the process skips the deletion of that file. Only one that this build has written: a complete ISO that
+    // could not get its name is kept under it too, until the next build writes its own.
+    private JsonObject WithPartialIso(JsonObject result)
+    {
+        try
+        {
+            if (File.Exists(_partialIso) && File.GetLastWriteTimeUtc(_partialIso) >= _buildStarted) result["partialIso"] = _partialIso;
+        }
+        catch { /* the word that the build was canceled matters more */ }
+        return result;
+    }
+
     public IEnumerable<string> HandledTypes => new[] { "start-build", "cancel-build" };
 
     internal TimeSpan StopPatience { get; set; } = TimeSpan.FromSeconds(15);
@@ -153,6 +169,8 @@ public class BuildHandlers : IBridgeHandler
         var installPostBootCleanup = payload?["installPostBootCleanup"]?.GetValue<bool>() ?? true;
         var coreMode = payload?["coreMode"]?.GetValue<bool>() ?? false;
         _workFolders = PathValidationHandlers.BuildFolders(scratchDir, coreMode);
+        _partialIso = outputIso + ".partial";
+        _buildStarted = DateTime.UtcNow;
         var enableNet35 = payload?["enableNet35"]?.GetValue<bool>() ?? false;
         // A13 (v1.0.3): Step 1 "Log build output" checkbox + indented "Append to
         // existing log" checkbox. Default is logging ON / append OFF in the UI;
@@ -307,7 +325,7 @@ public class BuildHandlers : IBridgeHandler
         return new Bridge.BridgeMessage { Type = "build-error", Payload = Canceled() };
     }
 
-    private JsonObject Canceled() => WithLeftover(new JsonObject { ["message"] = "Build canceled by user." });
+    private JsonObject Canceled() => WithPartialIso(WithLeftover(new JsonObject { ["message"] = "Build canceled by user." }));
 
     private async Task FinishBuildAsync(IChildProcess build, string? configPath)
     {

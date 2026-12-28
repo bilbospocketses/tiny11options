@@ -160,6 +160,7 @@ const state = {
     // The last build left work folders behind: the launcher looks when a build ends. Also true without a mount, as after
     // a cancel during the copy, when gigabytes are there already.
     leftover: false,
+    partialIso: '',  // the incomplete ISO that a canceled build left; no cleanup deletes it, the next build does
     mountDir: null,
     sourceDir: null,
     // Cleanup spinner flow (2026-05-11 redesign): when the user invokes
@@ -171,7 +172,7 @@ const state = {
     // script doesn't race a still-mounted DISM in the build subprocess.
     cleaning: false,
     cleanupStatus: null,
-    beforeBuild: {},  // mountActive, leftover and cleanupStatus, as they were when Build ISO was clicked
+    beforeBuild: {},  // mountActive, leftover, partialIso and cleanupStatus, as they were when Build ISO was clicked
     pendingCleanupAfterCancel: false,
     updateApplying: false,     // from the Install click until the app restarts or the update fails
     updateError: '',
@@ -563,7 +564,7 @@ function renderIdleCtaCard() {
             onclick: () => {
                 if (buildDisabled) return;
                 // What the last build and its cleanup left. The launcher can still refuse this one, and then it is still there.
-                state.beforeBuild = { mountActive: state.mountActive, leftover: state.leftover, cleanupStatus: state.cleanupStatus };
+                state.beforeBuild = { mountActive: state.mountActive, leftover: state.leftover, partialIso: state.partialIso, cleanupStatus: state.cleanupStatus };
                 state.building = true;
                 state.buildError = null;
                 state.progress = null;
@@ -575,6 +576,7 @@ function renderIdleCtaCard() {
                 state.pendingCleanupAfterCancel = false;
                 state.mountActive = false;
                 state.leftover = false;
+                state.partialIso = '';
                 renderStep();
                 ps({
                     type: 'start-build',
@@ -729,6 +731,7 @@ function startCleanupFlow() {
 function backToBuild() {
     // The cleanup after a finished build is optional, and this is the user's no.
     if (state.completed) state.leftover = false;
+    state.partialIso = '';
     state.buildError = null;
     state.completed = null;
     state.openFolderError = '';
@@ -769,6 +772,11 @@ function renderBuildWarnings() {
         el('p', null, warnings.length === 1 ? 'The build gave a warning:' : `The build gave ${warnings.length} warnings:`),
         el('ul', null, warnings.map(text => el('li', null, text)))
     );
+}
+
+function renderPartialIso() {
+    if (!state.partialIso) return null;
+    return el('p', { class: 'log-hint' }, 'An incomplete ISO is still there, and can take up several gigabytes. You can delete it: ', el('code', null, state.partialIso));
 }
 
 // Recipe-only block (no button, no status) used in the in-progress details
@@ -1014,6 +1022,7 @@ function renderErrorCard() {
     if (e.logPath) {
         children.push(el('p', { class: 'log-hint' }, 'Full build log: ', el('code', null, e.logPath)));
     }
+    children.push(renderPartialIso());
     children.push(renderBuildWarnings());
     if (cleanupBlock) children.push(cleanupBlock);
     children.push(el('div', { class: 'row' },
@@ -1029,6 +1038,7 @@ function renderBuildStep() {
 
     let card4;
     let leftover = null;
+    let partialIso = null;
     if (state.building) {
         card4 = renderProgressCard();
     } else if (state.completed) {
@@ -1037,12 +1047,14 @@ function renderBuildStep() {
         card4 = renderErrorCard();
     } else {
         card4 = renderIdleCtaCard();
+        partialIso = renderPartialIso();  // "Cancel build & clean up" comes here, and not to the card of the canceled build
         // Still offered here while the last build's image is mounted, for a user who went back or whose cleanup failed.
         if (!state.cleaning) leftover = renderCleanupBlock();
     }
 
     return el('section', { class: 'build step3-stack' },
         banner,
+        partialIso,
         pathsCard,
         modeCard,
         customCard,
@@ -1548,8 +1560,9 @@ onPs(msg => {
     }
 });
 
-// The result of a build names the work folders that are still there, if any.
+// The result of a build names the work folders that are still there, if any, and the part of an ISO.
 function noteLeftover(result) {
+    state.partialIso = result.partialIso || '';
     state.leftover = !!result.leftover;
     if (!result.leftover) return;
     state.mountDir = result.leftover.mountDir;

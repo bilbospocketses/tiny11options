@@ -263,6 +263,37 @@ public class BuildResultUiTests : UiTest
         await Expect(ui.BuildIso).ToBeEnabledAsync();
     });
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ACancelWhileTheIsoIsWritten_NamesTheFileThatStays(bool cleanUp) => RunAsync(async ui =>
+    {
+        const string partialIso = UiPage.AutoOutput + ".partial";
+        var note = ui.Page.GetByText($"An incomplete ISO is still there, and can take up several gigabytes. You can delete it: {partialIso}");
+        await ui.StartBuildAsync();
+        await ui.SendAsync("build-progress", new { phase = "iso", step = "Creating ISO", percent = 95 });
+        await ui.Button(cleanUp ? "Cancel build & clean up" : "Cancel build").ClickAsync();
+        await ui.SendAsync("build-error", new { message = "Build canceled by user.", leftover = UiPage.Leftover, partialIso });
+        if (cleanUp)
+        {
+            await ui.SentOnceAsync("start-cleanup");
+            await ui.SendAsync("cleanup-complete", new { message = "Cleanup complete." });  // it does not delete that file
+        }
+        else
+        {
+            await Expect(ui.Heading("Build canceled")).ToBeVisibleAsync();
+        }
+        await Expect(note).ToHaveCountAsync(1);
+        await Expect(note).ToBeVisibleAsync();
+
+        if (!cleanUp) await ui.Button("Back to build").ClickAsync();
+        await ui.OutputIsFineAsync();
+        await ui.BuildIso.ClickAsync();  // the next build deletes it
+        await ui.SendAsync("build-error", new { message = "Build canceled by user." });
+        await Expect(ui.Heading("Build canceled")).ToBeVisibleAsync();
+        await Expect(note).ToHaveCountAsync(0);
+    });
+
     [Fact]
     public Task APlainCancelDuringTheCopy_OffersTheCleanup() => RunAsync(async ui =>
     {
