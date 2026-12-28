@@ -773,7 +773,8 @@ function Invoke-Tiny11CoreImageExport {
         "/SourceImageFile:$SourceImageFile",
         "/SourceIndex:$SourceIndex",
         "/DestinationImageFile:$DestinationImageFile",
-        "/Compress:$Compress"
+        "/Compress:$Compress",
+        '/CheckIntegrity'
     )
     if ($result.ExitCode -ne 0) {
         throw "DISM /Export-Image $SourceImageFile -> $DestinationImageFile (Compress:$Compress) failed (exit $($result.ExitCode)): $($result.Output)"
@@ -1531,6 +1532,7 @@ function Invoke-Tiny11CoreBuildPipeline {
     # Before anything is written: stops when one of the two folders is someone else's, and
     # clears what an earlier build of ours left in them.
     Assert-Tiny11IsoOutsideWorkDir -Source $Source -OutputPath $OutputIso -WorkDir $sourceDir, $mountDir
+    Assert-Tiny11OutputSpace -Source $Source -OutputPath $OutputIso -TreeDir $sourceDir
     Initialize-Tiny11WorkDir -Path $mountDir, $sourceDir
 
     # Again, now that the folders are there: only then does Windows say that a path with another

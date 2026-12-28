@@ -14,6 +14,15 @@ Describe "Get-Tiny11Catalog" {
         $cat.Items.Count | Should -Be 0
     }
 
+    It "loads a catalog from a folder with [ ] in its name" {
+        $dir = [System.IO.Directory]::CreateDirectory((Join-Path $script:tmp 'win11 [2026]')).FullName
+        $path = Join-Path $dir 'catalog.json'
+        Set-Content -LiteralPath $path -Value '{"version":1,"categories":[],"items":[]}' -Encoding UTF8
+        $cat = Get-Tiny11Catalog -Path $path
+        $cat.Version | Should -Be 1
+        $cat.Path | Should -Be $path
+    }
+
     It "throws on missing version field" {
         $path = Join-Path $script:tmp 'bad.json'
         Set-Content -Path $path -Value '{"categories":[],"items":[]}' -Encoding UTF8

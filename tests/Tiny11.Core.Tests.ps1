@@ -550,6 +550,14 @@ Describe 'Invoke-Tiny11CoreImageExport' {
         }
     }
 
+    It 'has DISM check the integrity of what it exports, as a Standard build does: <Compress>' -ForEach @(@{ Compress = 'max' }, @{ Compress = 'fast' }, @{ Compress = 'recovery' }) {
+        $script:sent = $null
+        Mock -ModuleName Tiny11.Core Invoke-CoreDism { $script:sent = $Arguments; @{ ExitCode = 0; Output = '' } }
+        Invoke-Tiny11CoreImageExport -SourceImageFile 'C:\source\install.wim' -DestinationImageFile 'C:\source\install2.wim' -SourceIndex 1 -Compress $Compress
+        $script:sent | Should -Contain '/CheckIntegrity'
+        $script:sent | Should -Contain "/Compress:$Compress"
+    }
+
     It 'invokes DISM /Export-Image with /Compress:recovery' {
         InModuleScope 'Tiny11.Core' {
             Mock Invoke-CoreDism { @{ ExitCode = 0; Output = '' } }

@@ -62,7 +62,7 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         }
         Mock -ModuleName Tiny11.Worker Invoke-Tiny11HostTool {
             $script:sim.log.Add($Name)
-            if ($Name -eq 'robocopy.exe') { Copy-Item -Path "$($script:iso)/*" -Destination $Arguments[1] -Recurse -Force }
+            if ($Name -eq 'robocopy.exe') { $script:sim.copiedFrom = $Arguments[0]; Copy-Item -Path "$($script:iso)/*" -Destination $Arguments[1] -Recurse -Force }
             elseif ($Arguments -contains '/Export-Image') { Set-Content -LiteralPath (Join-Path $script:tiny 'sources/install2.wim') -Value 'exported' }
             [pscustomobject]@{ ExitCode = 0; Output = @() }
         }
@@ -199,6 +199,23 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         $script:sim.log | Should -Not -Contain 'robocopy.exe'
         @(Get-ChildItem -LiteralPath (Join-Path $script:scratch 'isos')) | Should -BeNullOrEmpty
         Join-Path $script:scratch 'new' | Should -Not -Exist
+    }
+    It 'says before it starts that there is no room for both ISOs, and touches nothing' {
+        $old = Join-Path $script:scratch 'tiny11/of-an-earlier-build.txt'
+        New-Item -ItemType File -Force -Path $old -Value 'x' | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:scratch 'tiny11.tiny11') -Value 'ours'
+        Mock -ModuleName Tiny11.Worker Assert-Tiny11OutputSpace { $script:sim.space = "$Source|$OutputPath|$TreeDir"; throw 'no room for both' }
+        Invoke-Sim
+        $script:sim.error | Should -Be 'no room for both'
+        $script:sim.space | Should -Be "C:\w.iso|$($script:out)|$(Join-Path $script:scratch 'tiny11')"
+        $script:sim.log | Should -Not -Contain 'mount-source'
+        $old | Should -Exist
+        Split-Path -Parent $script:out | Should -Not -Exist
+    }
+    It 'copies from the root of the source drive, and not from its current folder' {
+        # "Q:" alone is the folder that somebody last looked into on that drive.
+        Invoke-Sim
+        $script:sim.copiedFrom | Should -Be 'Q:\'
     }
     It 'builds from a source whose answer file is read-only, and replaces it: <Place>' -ForEach @(@{ Place = 'in the image' }, @{ Place = 'at the root, as on every ISO of this app' }) {
         $script:readOnly = if ($Place -eq 'in the image') { Join-Path $script:mount 'Windows/System32/Sysprep/autounattend.xml' } else { Join-Path $script:tiny 'autounattend.xml' }

@@ -58,6 +58,7 @@ function Invoke-Tiny11BuildPipeline {
 
         # Before anything is written: stops when one of the folders is someone else's.
         Assert-Tiny11IsoOutsideWorkDir -Source $Source -OutputPath $OutputPath -WorkDir $tinyDir, $scratchImg
+        Assert-Tiny11OutputSpace -Source $Source -OutputPath $OutputPath -TreeDir $tinyDir
         Initialize-Tiny11WorkDir -Path $scratchImg, $tinyDir
         $workDirsReady = $true
 
@@ -85,8 +86,9 @@ function Invoke-Tiny11BuildPipeline {
         CheckCancel
 
         & $progress @{ phase='copy'; step='Copying ISO contents (robocopy /MT:8)'; percent=5 }
+        # The root with its backslash: "E:" alone is the current folder of that drive.
         # /R /W: by default robocopy retries an unreadable file a million times, 30 seconds apart.
-        $copy = Invoke-Tiny11HostTool -Name 'robocopy.exe' -Arguments @($sourceRoot.TrimEnd('\'), $tinyDir, '/MIR', '/MT:8', '/R:2', '/W:5', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/NS', '/NC')
+        $copy = Invoke-Tiny11HostTool -Name 'robocopy.exe' -Arguments @($sourceRoot, $tinyDir, '/MIR', '/MT:8', '/R:2', '/W:5', '/NFL', '/NDL', '/NJH', '/NJS', '/NP', '/NS', '/NC')
         if ($copy.ExitCode -ge 8) { throw "robocopy failed (exit $($copy.ExitCode)) copying $sourceRoot to ${tinyDir}: $(($copy.Output | Where-Object { $_.Trim() }) -join ' ')" }
         CheckCancel
 
@@ -364,13 +366,62 @@ function Invoke-Tiny11Oscdimg {
     if (-not $OscdimgPath -or -not (Test-Path -LiteralPath $OscdimgPath)) {
         throw 'oscdimg.exe could not be resolved (ADK not installed and download failed). Cannot create ISO.'
     }
-    # An arm64 source can come without the BIOS boot file; arm64 PCs start by UEFI only.
-    $uefi = "pEF,e,b$SourceDir\efi\microsoft\boot\efisys.bin"
-    $bootData = if (Test-Path -LiteralPath "$SourceDir\boot\etfsboot.com") { "-bootdata:2#p0,e,b$SourceDir\boot\etfsboot.com#$uefi" } else { "-bootdata:1#$uefi" }
-    $ErrorActionPreference = 'Continue'     # its text goes to stderr; see Invoke-Tiny11HostTool
-    $output = & $OscdimgPath '-m' '-o' '-u2' '-udfver102' $bootData $SourceDir $OutputPath 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "oscdimg failed (exit $LASTEXITCODE). ISO not created at $OutputPath. $((@($output) | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 5) -join ' ')" }
-    if (-not (Test-Path -LiteralPath $OutputPath)) { throw "oscdimg reported success but there is no ISO at $OutputPath." }
+    # An earlier ISO with this name stays until the new one is finished: a full drive or a canceled
+    # build would otherwise leave a broken file in its place.
+    $partial = "$OutputPath.partial"
+    $keep = $false
+    try {
+        # Left by a build that was ended from outside. Deleted and not written over: if it is a link,
+        # only the link goes, and what it leads to, the source ISO for example, stays as it is.
+        [System.IO.File]::Delete($partial)
+        # By a short path: in -bootdata, "," and "#" separate the parts, and a folder can have them in its name.
+        $run = Use-Tiny11ShortPath -Path $SourceDir -Script {
+            param($Dir)
+            # An arm64 source can come without the BIOS boot file; arm64 PCs start by UEFI only.
+            $uefi = "pEF,e,b$Dir\efi\microsoft\boot\efisys.bin"
+            $bootData = if (Test-Path -LiteralPath "$Dir\boot\etfsboot.com") { "-bootdata:2#p0,e,b$Dir\boot\etfsboot.com#$uefi" } else { "-bootdata:1#$uefi" }
+            $ErrorActionPreference = 'Continue'     # its text goes to stderr; see Invoke-Tiny11HostTool
+            $output = & $OscdimgPath '-m' '-o' '-u2' '-udfver102' $bootData $Dir $partial 2>&1
+            $code = $LASTEXITCODE
+            [pscustomobject]@{ ExitCode = $code; Text = Get-Tiny11RealPath -Text ((@($output) | ForEach-Object { "$_".Trim() } | Where-Object { $_ } | Select-Object -Last 5) -join ' ') }
+        }
+        if ($run.ExitCode -ne 0) { throw "oscdimg failed (exit $($run.ExitCode)). ISO not created at $OutputPath. $($run.Text)" }
+        if (-not (Test-Path -LiteralPath $partial)) { throw "oscdimg reported success but there is no ISO at $partial." }
+        $problem = Move-FinishedIso -Path $partial -Destination $OutputPath
+        if ($problem) {
+            # Without an earlier ISO, this one is all there is.
+            $keep = -not (Test-Path -LiteralPath $OutputPath)
+            $where = if ($keep) { "It is finished, and its name is '$partial': give it the name you want." } else { 'The earlier ISO there was left as it was.' }
+            throw "The new ISO could not get its name '$OutputPath': $problem $where"
+        }
+    } finally {
+        # First the work, then the words, as in the pipelines. A virus scanner can have the file open for a moment.
+        $left = if (-not $keep) { Remove-PartialIso -Path $partial }
+        if ($left) { Write-Warning "'$partial', a part of an ISO, could not be deleted: $left" }
+    }
+}
+
+function Move-FinishedIso {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Destination)
+    # Returns what went wrong, or nothing. Three tries, as for the hives: a virus scanner can have a new file open.
+    foreach ($wait in 0, 1, 2) {
+        if ($wait) { Start-Sleep -Seconds $wait }
+        try {
+            if (Test-Path -LiteralPath $Destination) { Move-Tiny11FileOver -Path $Path -Destination $Destination } else { [System.IO.File]::Move($Path, $Destination) }
+            return
+        } catch { $problem = $_.Exception.GetBaseException().Message }
+    }
+    $problem
+}
+
+function Remove-PartialIso {
+    param([Parameter(Mandatory)][string]$Path)
+    # Returns what went wrong, or nothing.
+    foreach ($wait in 0, 1, 2) {
+        if ($wait) { Start-Sleep -Seconds $wait }
+        try { [System.IO.File]::Delete($Path); return } catch { $problem = $_.Exception.GetBaseException().Message }
+    }
+    $problem
 }
 
 Export-ModuleMember -Function Invoke-Tiny11BuildPipeline, New-Tiny11OutputFolder, Resolve-Tiny11Oscdimg, Invoke-Tiny11Oscdimg

@@ -184,6 +184,104 @@ Describe 'Invoke-Tiny11Oscdimg' {
     It 'throws when oscdimg.exe could not be resolved' {
         { Invoke-Tiny11Oscdimg -OscdimgPath $null -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage '*could not be resolved*'
     }
+    Context 'with an earlier ISO of that name' {
+        BeforeEach {
+            $script:dir = (New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid().ToString()))).FullName
+            $script:out = Join-Path $script:dir 'tiny11.iso'
+            [System.IO.File]::WriteAllText($script:out, 'the earlier ISO')
+            Mock -ModuleName Tiny11.Worker Start-Sleep { }
+            # Writes a part, as oscdimg does on a drive that gets full.
+            $script:half = Join-Path $TestDrive 'half.ps1'
+            Set-Content -LiteralPath $script:half -Value '[System.IO.File]::WriteAllText($args[-1], "half an IS"); exit 5'
+            $script:good = Join-Path $TestDrive 'whole.ps1'
+            Set-Content -LiteralPath $script:good -Value '[System.IO.File]::WriteAllText($args[-1], "the new ISO"); exit 0'
+            function Get-Iso { (@(Get-ChildItem -LiteralPath (Split-Path -Parent $script:out) -Force) | Sort-Object Name | ForEach-Object { "$($_.Name)=$([System.IO.File]::ReadAllText($_.FullName))" }) -join '; ' }
+        }
+        It 'leaves it as it was, and no part of the new one, when oscdimg fails: in <Folder>' -ForEach @(@{ Folder = 'isos' }, @{ Folder = 'isos [2026]' }) {
+            $script:out = Join-Path (New-Item -ItemType Directory -Path (Join-Path $script:dir $Folder)).FullName 'tiny11.iso'
+            [System.IO.File]::WriteAllText($script:out, 'the earlier ISO')
+            { Invoke-Tiny11Oscdimg -OscdimgPath $script:half -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage '*oscdimg failed (exit 5)*'
+            Get-Iso | Should -Be 'tiny11.iso=the earlier ISO'
+        }
+        It 'puts the finished one in its place: in <Folder>' -ForEach @(@{ Folder = 'isos' }, @{ Folder = 'isos [2026]' }) {
+            $script:out = Join-Path (New-Item -ItemType Directory -Path (Join-Path $script:dir $Folder)).FullName 'tiny11.iso'
+            [System.IO.File]::WriteAllText($script:out, 'the earlier ISO')
+            Invoke-Tiny11Oscdimg -OscdimgPath $script:good -SourceDir 'S' -OutputPath $script:out | Should -BeNullOrEmpty
+            Get-Iso | Should -Be 'tiny11.iso=the new ISO'
+        }
+        It 'leaves it as it was, and no part of the new one, on Ctrl+C while oscdimg writes' {
+            $slow = Join-Path $TestDrive 'slow.ps1'
+            Set-Content -LiteralPath $slow -Value '[System.IO.File]::WriteAllText($args[-1], "half an IS"); $reached.Set(); Microsoft.PowerShell.Utility\Start-Sleep -Seconds 600'
+            $reached = [System.Threading.ManualResetEventSlim]::new()
+            $ps = [powershell]::Create()
+            try {
+                $null = $ps.AddScript({
+                    param($reached, $module, $slow, $out)
+                    Import-Module $module -Force -DisableNameChecking
+                    Invoke-Tiny11Oscdimg -OscdimgPath $slow -SourceDir 'S' -OutputPath $out
+                }).AddArgument($reached).AddArgument((Join-Path $PSScriptRoot '../src/Tiny11.Worker.psm1')).AddArgument($slow).AddArgument($script:out).AddCommand('Out-Default')
+                $running = $ps.BeginInvoke()
+                while (-not $reached.Wait(100)) { if ($running.IsCompleted) { throw "It never got to oscdimg: $($ps.Streams.Error)" } }
+                "$($script:out).partial" | Should -Exist
+                $ps.Stop()     # returns when the finally block is done
+            } finally { $ps.Dispose() }
+            Get-Iso | Should -Be 'tiny11.iso=the earlier ISO'
+        }
+        It 'does not write through what a part of an earlier build is a link to, the source ISO for example: <Kind>' -ForEach @(@{ Kind = 'HardLink' }, @{ Kind = 'SymbolicLink' }) {
+            $source = Join-Path $TestDrive "$([guid]::NewGuid()).iso"
+            [System.IO.File]::WriteAllText($source, 'the source ISO')
+            New-Item -ItemType $Kind -Path "$($script:out).partial" -Target $source | Out-Null
+            Invoke-Tiny11Oscdimg -OscdimgPath $script:good -SourceDir 'S' -OutputPath $script:out
+            [System.IO.File]::ReadAllText($source) | Should -Be 'the source ISO'
+            Get-Iso | Should -Be 'tiny11.iso=the new ISO'
+        }
+        It 'tries again when the new one cannot get the name for a moment' {
+            $script:tries = 0
+            Mock -ModuleName Tiny11.Worker Move-Tiny11FileOver { if (++$script:tries -lt 3) { throw 'in use' }; [System.IO.File]::Copy($Path, $Destination, $true); [System.IO.File]::Delete($Path) }
+            Invoke-Tiny11Oscdimg -OscdimgPath $script:good -SourceDir 'S' -OutputPath $script:out
+            Get-Iso | Should -Be 'tiny11.iso=the new ISO'
+        }
+        It 'leaves it as it was when the new one cannot get the name at all' {
+            Mock -ModuleName Tiny11.Worker Move-Tiny11FileOver { throw 'Access is denied.' }
+            { Invoke-Tiny11Oscdimg -OscdimgPath $script:good -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage '*could not get its name*Access is denied.*The earlier ISO there was left as it was.'
+            Should -Invoke -ModuleName Tiny11.Worker Move-Tiny11FileOver -Times 3 -Exactly
+            Get-Iso | Should -Be 'tiny11.iso=the earlier ISO'
+        }
+        It 'does not delete the new one when it is all there is' {
+            # Without an earlier one, or when that is gone after a failed move, the finished ISO must not go too.
+            Mock -ModuleName Tiny11.Worker Move-FinishedIso { [System.IO.File]::Delete($Destination); 'Access is denied.' }
+            { Invoke-Tiny11Oscdimg -OscdimgPath $script:good -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage "*It is finished, and its name is '$($script:out).partial'*"
+            Get-Iso | Should -Be 'tiny11.iso.partial=the new ISO'
+        }
+    }
+    It 'gives oscdimg a short path, because "," and "#" in a folder would end the boot argument' {
+        $source = (New-Item -ItemType Directory -Path (Join-Path $TestDrive 'a,b#c')).FullName
+        New-Item -ItemType Directory -Path (Join-Path $source 'boot') | Out-Null
+        Set-Content -LiteralPath (Join-Path $source 'boot/etfsboot.com') -Value 'boot sector'
+        $record = Join-Path $TestDrive 'record.ps1'
+        # Reads the boot file as well, by the path in the argument: that is what oscdimg does.
+        Set-Content -LiteralPath $record -Value '$boot = $args -like "-bootdata:*"; $file = "$boot".Split("#")[1].Split(",")[-1].Substring(1); $seen = Get-Content -LiteralPath $file.Replace("\", "/"); Set-Content -LiteralPath $args[-1] -Value ($args + "read: $seen"); exit 0'
+        $saved = $env:ProgramData
+        try {
+            $env:ProgramData = Join-Path $TestDrive 'data'
+            New-Item -ItemType Directory -Path $env:ProgramData | Out-Null
+            if (-not $IsWindows) {
+                # Linux has no junctions and no Windows permissions; the rest is the real code.
+                Mock -ModuleName Tiny11.Hives New-FolderLink { New-Item -ItemType SymbolicLink -Path $Path -Target $Target -ErrorAction Stop | Out-Null }
+                Mock -ModuleName Tiny11.Hives New-AdminFolder { New-Item -ItemType Directory -Path $Path | Out-Null }
+                Mock -ModuleName Tiny11.Hives Test-AdminFolder { $true }
+            }
+            # As in a build: the folder with the special name is above the one that oscdimg reads.
+            $tree = (New-Item -ItemType Directory -Path (Join-Path $source 'tiny11')).FullName
+            Move-Item -LiteralPath (Join-Path $source 'boot') -Destination $tree
+            Invoke-Tiny11Oscdimg -OscdimgPath $record -SourceDir $tree -OutputPath $script:out
+            @(Get-ChildItem -LiteralPath $env:ProgramData -Force) | Should -BeNullOrEmpty
+        } finally { $env:ProgramData = $saved }
+        $said = Get-Content -LiteralPath $script:out
+        $said | Where-Object { $_ -like '*a,b#c*' } | Should -BeNullOrEmpty
+        ($said | Where-Object { $_ -like '-bootdata:*' }) | Should -Match '^-bootdata:2#p0,e,b[^,#]*t11-[^,#]*etfsboot\.com#pEF,e,b[^,#]*t11-[^,#]*efisys\.bin$'
+        $said | Should -Contain 'read: boot sector'
+    }
     It 'is the only way either pipeline writes the ISO' {
         foreach ($name in 'Tiny11.Worker.psm1', 'Tiny11.Core.psm1') {
             $source = Get-Content (Join-Path $PSScriptRoot '..' 'src' $name) -Raw

@@ -259,6 +259,18 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         @(Get-ChildItem -LiteralPath (Join-Path $script:scratch 'isos')) | Should -BeNullOrEmpty
         Join-Path $script:scratch 'new' | Should -Not -Exist
     }
+    It 'says before it starts that there is no room for both ISOs, and touches nothing' {
+        $old = Join-Path $script:scratch 'source/of-an-earlier-build.txt'
+        New-Item -ItemType File -Force -Path $old -Value 'x' | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:scratch 'source.tiny11') -Value 'ours'
+        Mock -ModuleName Tiny11.Core Assert-Tiny11OutputSpace { $script:sim.space = "$Source|$OutputPath|$TreeDir"; throw 'no room for both' }
+        Invoke-Sim
+        $script:sim.error | Should -Be 'no room for both'
+        $script:sim.space | Should -Be "C:\w.iso|$($script:out)|$(Join-Path $script:scratch 'source')"
+        $script:sim.log | Should -Not -Contain 'mount-source'
+        $old | Should -Exist
+        Split-Path -Parent $script:out | Should -Not -Exist
+    }
     It 'takes a drive letter as the source' {
         Mock -ModuleName Tiny11.Core Mount-Tiny11Source { [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $false; IsoPath = $null } }
         Invoke-Sim -With @{ Source = 'Q' }
