@@ -34,6 +34,7 @@ public class BuildResultUiTests : UiTest
         await Expect(ui.Heading("Build cancelled")).ToBeVisibleAsync();  // spelling: allow
 
         await ui.Button("Back to build").ClickAsync();
+        await ui.OutputIsFineAsync();
         await ui.BuildIso.ClickAsync();
         Assert.Equal(2, (await ui.SentAsync("start-build")).Count);
         await Expect(ui.Page.GetByText("Phase: —")).ToBeVisibleAsync();
@@ -50,6 +51,7 @@ public class BuildResultUiTests : UiTest
         await ui.SendAsync("validated-output", new { path = @"D:\two.iso", valid = true, message = "" });
         await ui.Crumb("build").ClickAsync();
         await ui.Button("Back to build").ClickAsync();
+        await ui.OutputIsFineAsync();
         await ui.BuildIso.ClickAsync();
         Assert.Equal(@"D:\two.iso", (await ui.SentAsync("start-build")).Last()["outputIso"]!.ToString());
     });
@@ -61,6 +63,7 @@ public class BuildResultUiTests : UiTest
         await ui.MountedAsync();
         await ui.SendAsync("build-error", new { message = "Boom" });
         await ui.Button("Back to build").ClickAsync();
+        await ui.OutputIsFineAsync();
         await ui.Button("⚠ Run cleanup automatically").ClickAsync();
         await ui.SendAsync("cleanup-error", new { message = "REBOOT REQUIRED" });
 
@@ -95,6 +98,7 @@ public class BuildResultUiTests : UiTest
         await ui.Button("Clean up scratch directory").ClickAsync();
         await ui.SendAsync("cleanup-error", new { message = "Refusing to clean up" });
         await ui.Button("Back to build").ClickAsync();
+        await ui.OutputIsFineAsync();
         await Expect(ui.BuildIso).ToBeEnabledAsync();
     });
 
@@ -113,6 +117,7 @@ public class BuildResultUiTests : UiTest
         await Expect(ui.Page.Locator(".build-warnings li")).ToHaveTextAsync(warning);
 
         await ui.Button("Back to build").ClickAsync();
+        await ui.OutputIsFineAsync();
         await ui.BuildIso.ClickAsync();
         await ui.SendAsync("build-complete", new { outputPath = @"D:\out.iso" });
         await Expect(ui.Page.Locator(".build-warnings")).ToHaveCountAsync(0);
@@ -165,6 +170,7 @@ public class BuildResultUiTests : UiTest
         await Expect(ui.Page.GetByText(busy)).ToBeVisibleAsync();
 
         await ui.Button("Back to build").ClickAsync();
+        await ui.OutputIsFineAsync();
         await ui.BuildIso.ClickAsync();
         await ui.MountedAsync();
         await ui.SendAsync("build-error", new { message = "Boom" });
@@ -204,6 +210,21 @@ public class BuildResultUiTests : UiTest
         await Expect(warning).ToHaveCountAsync(0);
     });
 
+    [Fact]
+    public Task BuildIso_WaitsForTheCheckOfTheOutputPath_AndForAGoodAnswer() => RunAsync(async ui =>
+    {
+        await ui.LoadIsoAsync();
+        await ui.Crumb("build").ClickAsync();
+        await Expect(ui.BuildIso).ToBeDisabledAsync();
+
+        await ui.SendAsync("validated-output", new { path = UiPage.AutoOutput, valid = false, message = "Directory not writable" });
+        await Expect(ui.Page.GetByText("Directory not writable")).ToBeVisibleAsync();
+        await Expect(ui.BuildIso).ToBeDisabledAsync();
+
+        await ui.OutputIsFineAsync();
+        await Expect(ui.BuildIso).ToBeEnabledAsync();
+    });
+
     private static Task CopyingAsync(UiPage ui) => ui.SendAsync("build-progress", new { phase = "copy", step = "Copying files", percent = 5 });
 
     [Theory]
@@ -237,6 +258,7 @@ public class BuildResultUiTests : UiTest
         await Expect(ui.Page.Locator(".wizard-spinner")).ToHaveCountAsync(0);
         Assert.Empty(await ui.SentAsync("start-cleanup"));
         await ui.Button("Back to build").ClickAsync();
+        await ui.OutputIsFineAsync();
         await Expect(ui.BuildIso).ToBeEnabledAsync();
     });
 

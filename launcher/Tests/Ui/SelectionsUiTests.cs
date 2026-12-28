@@ -20,6 +20,7 @@ public class SelectionsUiTests : UiTest
         await ui.Crumb("build").ClickAsync();
         await Expect(ui.Summary("Applied")).ToHaveTextAsync($"{total} items (out of {total})");
 
+        await ui.OutputIsFineAsync();
         await ui.BuildIso.ClickAsync();
         await Expect(ui.Page.Locator(".build-details h3")).ToHaveTextAsync($"Items being removed ({total}):");
         var selections = (await ui.SentOnceAsync("start-build"))["selections"]!.AsObject();

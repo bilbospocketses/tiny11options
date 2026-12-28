@@ -551,7 +551,8 @@ function renderStep3SummaryCards() {
 
 function renderIdleCtaCard() {
     // After a failed cleanup only while the image is still mounted: the next build clears mere leftovers by itself.
-    const buildDisabled = state.cleaning || (state.cleanupStatus && state.cleanupStatus.kind === 'error') && state.mountActive || state.updateApplying;
+    const buildDisabled = state.cleaning || (state.cleanupStatus && state.cleanupStatus.kind === 'error') && state.mountActive || state.updateApplying
+        || state.validatingOutput || !!state.outputError;  // as on Step 1
     const buildMode = state.coreMode
         ? (state.fastBuild ? 'Core + Fast build' : 'Core')
         : (state.fastBuild ? 'Standard + Fast build' : 'Standard');
@@ -1672,6 +1673,10 @@ onPs(msg => {
         } else if (state.validating && request === 'validate-iso') {
             stopValidationSpinner();
             state.sourceError = message;
+            renderStep();
+        } else if (request === 'validate-output') {
+            // No answer will come, and waiting for it would keep Next and Build ISO disabled.
+            state.validatingOutput = false;
             renderStep();
         } else if (request === 'save-profile' || request === 'load-profile') {
             const verb = request === 'save-profile' ? 'saved' : 'loaded';

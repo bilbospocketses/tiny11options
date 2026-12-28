@@ -86,6 +86,14 @@ public class BuildHandlers : IBridgeHandler
     // Closed in FinishBuildAsync. _logLock serializes the writer threads.
     private StreamWriter? _activeLogWriter;
     private readonly object _logLock = new();
+    private string? _logPath;  // of the running build's log, when it has one
+
+    // The page shows it with the error. Core names a log of its own.
+    private JsonObject WithLogPath(JsonObject error)
+    {
+        if (_logPath is not null) error["logPath"] ??= _logPath;
+        return error;
+    }
 
     /// The tests put a full drive here.
     internal Func<string, FileMode, Stream> OpenLogFile { get; set; } =
@@ -199,6 +207,7 @@ public class BuildHandlers : IBridgeHandler
         // Defensive: dispose any leaked writer from a prior failed start
         // before opening a fresh one.
         CloseActiveLog(null);
+        _logPath = null;
         if (logBuildOutput)
         {
             var logPath = BuildLogPathResolver.Resolve(scratchDir);
@@ -215,6 +224,7 @@ public class BuildHandlers : IBridgeHandler
                 if (!string.IsNullOrWhiteSpace(scratchDir))
                     _activeLogWriter.WriteLine($"     scratch={scratchDir}");
                 _activeLogWriter.WriteLine($"     mode={(coreMode ? "Core" : "Standard")}, fastBuild={fastBuild}, postBootCleanup={installPostBootCleanup}, appendLog={appendLog}");
+                _logPath = logPath;
             }
             catch (Exception ex)
             {
@@ -321,7 +331,7 @@ public class BuildHandlers : IBridgeHandler
             {
                 Type = "build-error",
                 // After a cancel that took too long, this is its late success.
-                Payload = _stopFailed ? Canceled() : WithLeftover(new JsonObject { ["message"] = message + _isoNote }),
+                Payload = _stopFailed ? Canceled() : WithLogPath(WithLeftover(new JsonObject { ["message"] = message + _isoNote })),
             });
         }
         catch (EndUnknownException ex)
@@ -329,7 +339,7 @@ public class BuildHandlers : IBridgeHandler
             _endUnknown = ex.Message;
             // First that the cancel failed, or the page would start the cleanup that was to follow it.
             TrySend(Bridge.BridgeMessage.HandlerError("cancel-build", ex.Message));
-            TrySend(new Bridge.BridgeMessage { Type = "build-error", Payload = WithLeftover(new JsonObject { ["message"] = ex.Message }) });
+            TrySend(new Bridge.BridgeMessage { Type = "build-error", Payload = WithLogPath(WithLeftover(new JsonObject { ["message"] = ex.Message })) });
         }
         catch { /* the page is gone; the rest still has to happen */ }
         finally
@@ -406,6 +416,7 @@ public class BuildHandlers : IBridgeHandler
                 var payloadClone = node["payload"]?.DeepClone() as JsonObject;
                 // By now the pipeline's own cleanup has run, so what is still there stays there.
                 if (t is not "build-progress") payloadClone = WithLeftover(payloadClone ?? new JsonObject());
+                if (t is "build-error") payloadClone = WithLogPath(payloadClone!);
                 try { _bridge.SendToJs(new Bridge.BridgeMessage { Type = t, Payload = payloadClone }); }
                 catch { /* SendToJs must not crash the read loop */ }
             }

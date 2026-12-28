@@ -23,6 +23,7 @@ public class BuildFlowUiTests : UiTest
         await ui.LoadIsoAsync(@"D:\win.iso");
         await ui.Edition.SelectOptionAsync("6");
         await ui.Crumb("build").ClickAsync();
+        await ui.OutputIsFineAsync();
         await ui.BuildIso.ClickAsync();
 
         var build = await ui.SentOnceAsync("start-build");

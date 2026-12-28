@@ -156,20 +156,11 @@ public class PathValidationHandlers : IBridgeHandler
                     return (false, $"{folder} already exists and was not created by this version of tiny11options, and the build needs that name for a folder it deletes. An older version may have left it there: look into it, and delete it if you do not need it, or choose another scratch directory.");
             }
 
-            // Writability probe. Probe the parent (or the path itself if it already
-            // exists as a directory). If the parent isn't usable as a probe target
-            // (e.g. drive-root edge case), skip rather than block -- the existence
-            // checks above already covered the structural correctness.
-            var probeTarget = !string.IsNullOrEmpty(parent) && Directory.Exists(parent)
-                ? parent
-                : (Directory.Exists(path) ? path : null);
-            if (probeTarget != null)
-            {
-                var (writable, writeMsg) = ProbeWritable(probeTarget);
-                if (!writable) return (false, writeMsg);
-            }
-
-            return (true, "");
+            // Writability probe: in the folder itself when it is there, else in the one in which the build will make it.
+            var probeTarget = Directory.Exists(path) ? path : parent;
+            if (!Directory.Exists(probeTarget))
+                return (false, $"The {(path.StartsWith(@"\\") ? "network share" : "drive")} does not exist: {path}");
+            return ProbeWritable(probeTarget);
         }
         catch (Exception ex)
         {

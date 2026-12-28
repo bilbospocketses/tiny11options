@@ -74,6 +74,7 @@ public class UpdateUiTests : UiTest
     {
         await ui.LoadIsoAsync();
         await ui.Crumb("build").ClickAsync();
+        await ui.OutputIsFineAsync();
         await OfferAsync(ui);
         await InstallAsync(ui);
         await Expect(ui.BuildIso).ToBeDisabledAsync();

@@ -145,11 +145,18 @@ public sealed class UiPage
         await IsoValidatedAsync(path);
     }
 
+    /// The launcher's answer to the last check of the output path. Every arrival on Step 3 asks for one.
+    public async Task OutputIsFineAsync()
+    {
+        var path = (await SentAsync("validate-output"))[^1]["path"]!.ToString();
+        await SendAsync("validated-output", new { path, valid = true, message = "", exists = false });
+    }
+
     public async Task StartBuildAsync()
     {
         await LoadIsoAsync();
         await Crumb("build").ClickAsync();
-        await SendAsync("validated-output", new { path = AutoOutput, valid = true, message = "", exists = false });
+        await OutputIsFineAsync();
         await BuildIso.ClickAsync();
     }
 

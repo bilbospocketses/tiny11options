@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using Tiny11Options.Launcher.Gui.Handlers;
 using Xunit;
 
@@ -53,6 +54,14 @@ public class PathValidationHandlersTests
         var (valid, message) = PathValidationHandlers.ValidateScratchPath(path);
         Assert.False(valid);
         Assert.Contains("Parent directory does not exist", message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void ValidateScratchPath_TheRootOfADriveThatIsNotThere_IsInvalid()
+    {
+        var used = DriveInfo.GetDrives().Select(drive => char.ToUpperInvariant(drive.Name[0])).ToHashSet();
+        var root = Enumerable.Range('D', 23).Select(letter => (char)letter).Last(letter => !used.Contains(letter)) + @":\";
+        Assert.Equal((false, $"The drive does not exist: {root}"), PathValidationHandlers.ValidateScratchPath(root));
     }
 
     [Fact]

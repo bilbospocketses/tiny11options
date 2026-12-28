@@ -84,6 +84,17 @@ public class RequestErrorUiTests : UiTest
     });
 
     [Fact]
+    public Task AnOutputCheckThatCannotRun_DoesNotLockTheBuildButton() => RunAsync(async ui =>
+    {
+        await ui.LoadIsoAsync();
+        await ui.Crumb("build").ClickAsync();
+        await FailAsync(ui, "load-profile", "x");  // says nothing about the output
+        await Expect(ui.BuildIso).ToBeDisabledAsync();
+        await FailAsync(ui, "validate-output", "x");
+        await Expect(ui.BuildIso).ToBeEnabledAsync();
+    });
+
+    [Fact]
     public Task AFailedCleanupStart_OffersARetry() => RunAsync(async ui =>
     {
         await ui.FinishBuildAsync(@"D:\out.iso");

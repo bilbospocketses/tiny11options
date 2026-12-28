@@ -51,10 +51,10 @@ public sealed class BuildHandlersChildTests : IAsyncLifetime
     private string LastMessage => _sent[^1]["payload"]!["message"]!.ToString();
     private string LogText => File.ReadAllText(Path.Combine(_dir, "tiny11build.log"));
 
-    private Task<BridgeMessage?> StartBuildAsync(bool core = false) => _build.HandleAsync("start-build", new JsonObject
+    private Task<BridgeMessage?> StartBuildAsync(bool core = false, bool log = true) => _build.HandleAsync("start-build", new JsonObject
     {
         ["source"] = @"D:\win.iso", ["outputIso"] = @"D:\out.iso", ["scratchDir"] = _dir, ["edition"] = 1,
-        ["coreMode"] = core, ["logBuildOutput"] = true,
+        ["coreMode"] = core, ["logBuildOutput"] = log,
     });
 
     private Task<BridgeMessage?> StartCleanupAsync() => _cleanup.HandleAsync("start-cleanup", new JsonObject
@@ -145,6 +145,52 @@ public sealed class BuildHandlersChildTests : IAsyncLifetime
         _starter.Child.Stdout("""{"type":"build-complete","payload":{"outputPath":"D:\\out.iso"}}""");
         _starter.Child.Exit(0);
         Assert.Equal(new[] { "build-progress", "build-complete" }, SentTypes);
+    }
+
+    // What the page gets as the place of the log.
+    private string? LogPathSent => _sent[^1]["payload"]!["logPath"]?.ToString();
+    private const string Failed = """{"type":"build-error","payload":{"message":"disk full"}}""";
+
+    [Theory]
+    [InlineData(Failed)]
+    [InlineData("""{"type":"build-error","payload":{"message":"disk full","logPath":null}}""")]
+    [InlineData("""{"type":"build-error"}""")]
+    [InlineData(null)]  // it ends without a word
+    public async Task AFailedBuild_SaysWhereItsLogIs(string? marker)
+    {
+        await StartBuildAsync();
+        if (marker is not null) _starter.Child.Stdout(marker);
+        _starter.Child.Exit(1);
+        Assert.Equal(new[] { "build-error" }, SentTypes);
+        Assert.Equal(Path.Combine(_dir, "tiny11build.log"), LogPathSent);
+    }
+
+    [Fact]
+    public async Task AFailedBuildWithALogOfItsOwn_NamesThatOne()
+    {
+        await StartBuildAsync(core: true);
+        _starter.Child.Stdout("""{"type":"build-error","payload":{"message":"x","logPath":"D:\\s\\tiny11-core-build.log"}}""");
+        Assert.Equal(@"D:\s\tiny11-core-build.log", LogPathSent);
+    }
+
+    [Theory]
+    [InlineData(Failed)]
+    [InlineData(null)]
+    public async Task WithoutALog_NoneIsNamed(string? marker)
+    {
+        // First a build that has one, which the second one must not name.
+        await StartBuildAsync();
+        _starter.Child.Exit(1);
+        await StartBuildAsync(log: false);
+        if (marker is not null) _starter.Child.Stdout(marker);
+        _starter.Child.Exit(1);
+        Assert.Null(LogPathSent);
+
+        _build.OpenLogFile = (_, _) => throw new IOException("no");
+        await StartBuildAsync();
+        if (marker is not null) _starter.Child.Stdout(marker);
+        _starter.Child.Exit(1);
+        Assert.Null(LogPathSent);
     }
 
     [Fact]
