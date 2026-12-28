@@ -376,7 +376,7 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real links, roboco
         It 'finds every command that our scripts call' {
             $own = @{}; $calls = @{}
             $root = Split-Path -Parent $script:src
-            foreach ($f in @(Get-ChildItem -Path "$($script:src)\*.psm1") + @(Get-ChildItem -Path "$root\tiny11*.ps1" -Exclude 'tiny11Coremaker.ps1')) {
+            foreach ($f in @(Get-ChildItem -Path "$($script:src)\*.psm1") + @(Get-ChildItem -Path "$root\tiny11*.ps1")) {
                 $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
                 foreach ($d in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) { $own[$d.Name] = 1 }
                 foreach ($c in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) { if ($c.GetCommandName()) { $calls[$c.GetCommandName()] = 1 } }

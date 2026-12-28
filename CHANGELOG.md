@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The wizard and the README say that a Core build always installs a task that keeps Windows Update disabled.** It runs every minute as SYSTEM, also when you turn the post-boot cleanup task off. The README did not say so. It now also says that Core blocks 13 update programs and hides two pages of Settings, which logs the tasks write, and that a build needs internet access when the Windows ADK is not installed. What a build does is unchanged.
 - **Some texts of the wizard are plainer.** The hint under "Fast build" and the build mode under "Show build details" say how much time it saves and how large the ISO gets, without DISM's options. "Enable local accounts during OOBE (BypassNRO)" is now "Allow a local account during Windows setup".
 
+### Removed
+
+- **`tiny11Coremaker.ps1`.** It built nothing and only named what to use instead: the app, or `tiny11Coremaker-from-config.ps1` from the command line.
+
 ### Fixed
 
 - **The window fits small screens.** On a 1920 × 1080 screen with Windows set to 150% or more it was taller than the screen, so the title bar or Back and Next could be out of reach. It can now be as small as 640 × 480, and the cards of step 2 stand in two columns when it is narrow.

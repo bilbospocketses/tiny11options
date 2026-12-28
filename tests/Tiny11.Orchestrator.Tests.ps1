@@ -1,5 +1,5 @@
-# Real child processes: both scripts must end here before they ask for administrator rights,
-# start another process or touch a file, so the tests are safe on any machine.
+# Real child processes: the script must end here before it asks for administrator rights,
+# starts another process or touches a file, so the tests are safe on any machine.
 Describe 'Scripts that only point to the right program' {
     BeforeAll {
         $script:repo = Split-Path -Parent $PSScriptRoot
@@ -24,20 +24,6 @@ Describe 'Scripts that only point to the right program' {
     It 'tiny11maker.ps1 has no window left' {
         $source = Get-Content -LiteralPath (Join-Path $script:repo 'tiny11maker.ps1') -Raw
         $source | Should -Not -Match 'PresentationFramework|System\.Windows\.Forms|Tiny11\.WebView2|Tiny11\.Bridge|Show-Tiny11Wizard'
-    }
-    It 'tiny11Coremaker.ps1 says that it does not work, names both replacements and fails' {
-        $r = Invoke-Child -Script 'tiny11Coremaker.ps1'
-        $r.ExitCode | Should -Be 1
-        $r.Text | Should -Match 'does not work'
-        $r.Text | Should -Match 'tiny11options\.exe'
-        $r.Text | Should -Match 'tiny11Coremaker-from-config\.ps1'
-    }
-    It 'tiny11Coremaker.ps1 stops before its first other statement' {
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:repo 'tiny11Coremaker.ps1'), [ref]$null, [ref]$null)
-        $statements = @($ast.EndBlock.Statements)
-        $exit = [array]::FindIndex([object[]]$statements, [Predicate[object]]{ param($s) $s -is [System.Management.Automation.Language.ExitStatementAst] })
-        $exit | Should -BeGreaterThan 0
-        $statements[0..($exit - 1)] | ForEach-Object { $_.Extent.Text | Should -Match '^Write-(Host|Output) ' }
     }
 }
 
