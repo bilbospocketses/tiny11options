@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace Tiny11Options.Launcher.Gui.Settings;
 
@@ -22,15 +21,27 @@ public class UserSettings
     /// so we track per-user state instead — strictly an upgrade in UX).
     public string LastProfilePath { get; set; } = "";
 
-    [JsonIgnore]
-    public static string DefaultPath =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "tiny11options", "settings.json");
+    public static UserSettings Load() => Load(DataFolder.Settings, DataFolder.OldSettings);
 
-    public static UserSettings Load(string? path = null)
+    /// Takes the settings over from the old place when there are none at the new one yet.
+    internal static UserSettings Load(string path, string oldPath)
     {
-        path ??= DefaultPath;
+        if (!File.Exists(path) && File.Exists(oldPath))
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.Copy(oldPath, path + ".tmp", overwrite: true);
+                File.Move(path + ".tmp", path);
+            }
+            // Read where they are. The next save, or the next start, puts them in the new place.
+            catch { path = oldPath; }
+        }
+        return Load(path);
+    }
+
+    public static UserSettings Load(string path)
+    {
         if (!File.Exists(path)) return new UserSettings();
 
         try
@@ -49,7 +60,7 @@ public class UserSettings
 
     public void Save(string? path = null)
     {
-        path ??= DefaultPath;
+        path ??= DataFolder.Settings;
         var dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 

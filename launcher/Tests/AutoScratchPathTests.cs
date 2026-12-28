@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Text.RegularExpressions;
 using Tiny11Options.Launcher.Gui;
 using Xunit;
 
@@ -23,17 +22,9 @@ public class AutoScratchPathTests
     [Fact]
     public void TheScratchFolder_IsNotInTheInstallFolder()
     {
-        // An uninstall, and Setup.exe when the app is already there, delete the whole install folder, and a failed build
-        // can still have a Windows image mounted in its scratch folder. Nothing has to be moved over from an older
-        // place: up to 1.0.31 the scratch folders were in Documents, and no release had them in the install folder.
-        var release = File.ReadAllText(Path.Combine(Ui.UiBrowser.RepoRoot, ".github", "workflows", "release.yml"));
-        var packId = Regex.Match(release, "'--packId', '([^']+)'").Groups[1].Value;
-        Assert.NotEqual("", packId);
-
-        // Velopack installs into %LOCALAPPDATA%\<packId>.
-        var install = Path.Combine(Known(Environment.SpecialFolder.LocalApplicationData), packId) + Path.DirectorySeparatorChar;
-        var scratch = AutoScratchPath.Generate();
-        Assert.False(scratch.StartsWith(install, StringComparison.OrdinalIgnoreCase), $"{scratch} is in {install}");
+        // A failed build can still have a Windows image mounted in its scratch folder. Nothing has to be moved over from
+        // an older place: up to 1.0.31 the scratch folders were in Documents, and no release had them in the install folder.
+        InstallFolder.AssertDoesNotHold(AutoScratchPath.Generate());
     }
 
     [Theory]

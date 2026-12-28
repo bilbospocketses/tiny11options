@@ -69,9 +69,7 @@ public partial class MainWindow : Window
             (_uiCacheDir, _resourcesDir) = await System.Threading.Tasks.Task.Run(
                 () => (ProtectedResources.ExtractPage(), ProtectedResources.ExtractScripts()));
 
-            var userDataDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "tiny11options", "webview2-userdata");
+            var userDataDir = DataFolder.ChooseBrowserFolder(DataFolder.Browser, DataFolder.OldBrowser);
             Directory.CreateDirectory(userDataDir);
 
             var env = await CoreWebView2Environment.CreateAsync(null, userDataDir);

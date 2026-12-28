@@ -30,7 +30,7 @@ function showUpdateConfirmModal(pending, onInstall) {
 }
 
 // Theme — stored in localStorage (key 'tiny11-theme'). On first run, read system preference.
-// Persistence lives in the WebView2 userdata folder under %LOCALAPPDATA%\tiny11options\webview2-userdata\.
+// Persistence lives in the WebView2 userdata folder, %LOCALAPPDATA%\tiny11options-data\webview2-userdata\.
 function detectSystemTheme() {
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
