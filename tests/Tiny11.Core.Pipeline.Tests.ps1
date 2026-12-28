@@ -194,6 +194,15 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         $script:sim.log | Should -Not -Contain 'EXPORT INTO AN EXISTING FILE'
         @($script:sim.isoFiles | Where-Object { $_ -like 'install.*' }) | Should -Be $(if ($Fast) { 'install.wim' } else { 'install.esd' })
     }
+    It 'refuses a source with install.wim and <Other>, before anything is copied' -ForEach @(@{ Other = 'install.esd' }, @{ Other = 'install.swm' }) {
+        $second = Join-Path $script:iso "sources/$Other"
+        Set-Content -LiteralPath $second -Value 'another image'
+        try { Invoke-Sim } finally { Remove-Item -LiteralPath $second }
+        $script:sim.error | Should -Match "more than one Windows image.*install\.wim and $([regex]::Escape($Other))"
+        @(Get-ChildItem -LiteralPath $script:source, $script:mount -Force) | Should -BeNullOrEmpty
+        $script:sim.isoFiles | Should -BeNullOrEmpty
+        $script:sim.log | Should -Contain 'dismount-source'
+    }
     It 'resolves oscdimg and creates the output folder before the source is copied' {
         Invoke-Sim
         $script:sim.log.IndexOf('oscdimg-resolve') | Should -BeLessThan $script:sim.log.IndexOf('mount-source')

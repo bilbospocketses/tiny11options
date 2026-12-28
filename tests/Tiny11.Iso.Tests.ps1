@@ -65,10 +65,27 @@ Describe "Mount-Tiny11Source / Get-Tiny11Editions" {
         $r.DriveLetter | Should -Be 'E'; $r.MountedByUs | Should -BeFalse
     }
     It "enumerates editions from install.wim" {
-        Mock -CommandName 'Test-Path' -MockWith { $true } -ModuleName 'Tiny11.Iso'
+        Mock -CommandName 'Test-Path' -MockWith { "$LiteralPath$Path" -eq 'F:\sources\install.wim' } -ModuleName 'Tiny11.Iso'
         $editions = Get-Tiny11Editions -DriveLetter 'F'
         $editions.Count | Should -Be 2
         $editions[1].ImageIndex | Should -Be 6; $editions[1].ImageName | Should -Be 'Windows 11 Pro'
+    }
+    It "enumerates editions from install.esd when that is the only image" {
+        Mock -CommandName 'Test-Path' -MockWith { "$LiteralPath$Path" -eq 'F:\sources\install.esd' } -ModuleName 'Tiny11.Iso'
+        @(Get-Tiny11Editions -DriveLetter 'F').Count | Should -Be 2
+        Should -Invoke -CommandName 'Get-WindowsImage' -ModuleName 'Tiny11.Iso' -Times 1 -Exactly -ParameterFilter { $ImagePath -eq 'F:\sources\install.esd' }
+    }
+    It "reads no edition, and says why, from a source with <Files>" -ForEach @(
+        @{ Files = @('install.wim', 'install.esd'); Says = '*more than one Windows image*install.wim and install.esd*could still install the other*' }
+        @{ Files = @('install.wim', 'install.swm'); Says = '*more than one Windows image*install.wim and install.swm*' }
+        @{ Files = @('install.esd', 'install.swm'); Says = '*more than one Windows image*install.esd and install.swm*' }
+        @{ Files = @('install.swm');                Says = '*split into parts*install.swm*' }
+        @{ Files = @('boot.wim');                   Says = 'Drive F: does not contain sources\install.wim or install.esd' }
+    ) {
+        $script:there = @($Files | ForEach-Object { "F:\sources\$_" })
+        Mock -CommandName 'Test-Path' -MockWith { "$LiteralPath$Path" -in $script:there } -ModuleName 'Tiny11.Iso'
+        { Get-Tiny11Editions -DriveLetter 'F' } | Should -Throw -ExpectedMessage $Says
+        Should -Invoke -CommandName 'Get-WindowsImage' -ModuleName 'Tiny11.Iso' -Times 0 -Exactly
     }
 }
 

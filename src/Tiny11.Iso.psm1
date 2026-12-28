@@ -298,15 +298,22 @@ function Dismount-Tiny11Source {
     if ($existing -and $existing.Attached) { Dismount-DiskImage -ImagePath $IsoPath | Out-Null }
 }
 
+function Get-Tiny11SourceImage {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$DriveLetter)
+    # The one image file that a build can work on. A second one would be copied into the ISO as it
+    # is, and Windows Setup could install that.
+    $files = @('install.wim', 'install.esd', 'install.swm' | Where-Object { Test-Path -LiteralPath "${DriveLetter}:\sources\$_" })
+    if (-not $files.Count) { throw "Drive ${DriveLetter}: does not contain sources\install.wim or install.esd" }
+    if ($files.Count -gt 1) { throw "The source has more than one Windows image in its 'sources' folder: $($files -join ' and '). A build changes only one of them, and the ISO could still install the other, with all its apps. Use an original ISO from Microsoft, or a source with only one of these files." }
+    if ($files[0] -eq 'install.swm') { throw "The Windows image of the source is split into parts (sources\install.swm and others), and a build cannot work on those. Use an original ISO from Microsoft, which has one install.wim or install.esd." }
+    "${DriveLetter}:\sources\$($files[0])"
+}
+
 function Get-Tiny11Editions {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$DriveLetter)
-    $wim = "${DriveLetter}:\sources\install.wim"
-    $esd = "${DriveLetter}:\sources\install.esd"
-    $imgPath = if (Test-Path $wim) { $wim } elseif (Test-Path $esd) { $esd } else {
-        throw "Drive ${DriveLetter}: does not contain sources\install.wim or install.esd"
-    }
-    Get-WindowsImage -ImagePath $imgPath
+    Get-WindowsImage -ImagePath (Get-Tiny11SourceImage -DriveLetter $DriveLetter)
 }
 
 function Resolve-Tiny11ImageIndex {
@@ -341,4 +348,4 @@ function Assert-Tiny11ImageIndex {
     throw "The source has no edition with index $ImageIndex. Available editions: $known"
 }
 
-Export-ModuleMember -Function Resolve-Tiny11Source, Assert-Tiny11OutputIsNotSource, Assert-Tiny11IsoOutsideWorkDir, Mount-Tiny11Source, Dismount-Tiny11Source, Get-Tiny11Editions, Get-Tiny11VolumeForImage, Resolve-Tiny11ImageIndex, Assert-Tiny11ImageIndex
+Export-ModuleMember -Function Resolve-Tiny11Source, Assert-Tiny11OutputIsNotSource, Assert-Tiny11IsoOutsideWorkDir, Mount-Tiny11Source, Dismount-Tiny11Source, Get-Tiny11SourceImage, Get-Tiny11Editions, Get-Tiny11VolumeForImage, Resolve-Tiny11ImageIndex, Assert-Tiny11ImageIndex

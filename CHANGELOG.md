@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **A source with more than one Windows image is refused.** With both an `install.wim` and an `install.esd`, as only a self-made source has them, the build changed one and called the ISO finished, but the other could go into it with all its apps. The app now says so when you choose the source, and no build copies anything from it. For an image that is split into `install.swm` parts, which was never supported, the message now says that.
+
 ## [1.0.32] - 2026-12-28
 
 Builds remove the apps you select. In our test, a Standard build made with 1.0.31 left them all in the ISO and still said it had finished; earlier versions probably do the same. Build such ISOs again with this version.

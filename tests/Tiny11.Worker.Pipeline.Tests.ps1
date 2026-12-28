@@ -351,6 +351,16 @@ Describe 'Invoke-Tiny11BuildPipeline' {
         $components | ForEach-Object { $_.processorArchitecture | Should -Be $Architecture }
         @($answer.GetElementsByTagName('FirstLogonCommands')).Count | Should -Be 1
     }
+    It 'refuses a source with install.wim and <Other>, before anything is copied' -ForEach @(@{ Other = 'install.esd' }, @{ Other = 'install.swm' }) {
+        $second = Join-Path $script:iso "sources/$Other"
+        Set-Content -LiteralPath $second -Value 'another image'
+        try { Invoke-Sim } finally { Remove-Item -LiteralPath $second }
+        $script:sim.error | Should -Match "more than one Windows image.*install\.wim and $([regex]::Escape($Other))"
+        $script:sim.log | Should -Not -Contain 'robocopy.exe'
+        $script:tiny, $script:mount | Should -Not -Exist
+        $script:sim.isoFiles | Should -BeNullOrEmpty
+        $script:sim.log | Should -Contain 'dismount-source'
+    }
     It 'stops before the copy when the image has another architecture' {
         Mock -ModuleName Tiny11.Worker Get-Tiny11WimArchitecture { throw "The image has the architecture '0'" }
         Invoke-Sim

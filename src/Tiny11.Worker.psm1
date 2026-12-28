@@ -78,12 +78,9 @@ function Invoke-Tiny11BuildPipeline {
         & $progress @{ phase='mount-source'; step='Mounting source'; percent=3 }
         $mountResult = Mount-Tiny11Source -InputPath $Source
         $sourceRoot = "$($mountResult.DriveLetter):\"
-        if (-not (Test-Path "$sourceRoot\sources\install.wim") -and -not (Test-Path "$sourceRoot\sources\install.esd")) {
-            throw "No install.wim or install.esd at $sourceRoot\sources"
-        }
         # Before the copy: an image that cannot be built ends the build here. The answer file
         # below is written for this architecture.
-        $sourceImage = if (Test-Path "$sourceRoot\sources\install.wim") { "$sourceRoot\sources\install.wim" } else { "$sourceRoot\sources\install.esd" }
+        $sourceImage = Get-Tiny11SourceImage -DriveLetter $mountResult.DriveLetter
         $architecture = Get-Tiny11WimArchitecture -ImagePath $sourceImage -Index $ImageIndex
         CheckCancel
 

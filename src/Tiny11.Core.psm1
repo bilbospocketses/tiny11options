@@ -1549,6 +1549,7 @@ function Invoke-Tiny11CoreBuildPipeline {
     & $ProgressCallback @{ phase='preflight'; step='Mounting source ISO'; percent=2 }
     $sourceMount = Mount-Tiny11Source -InputPath $Source
     try {
+        $null = Get-Tiny11SourceImage -DriveLetter $sourceMount.DriveLetter     # stops at a source that no build can work on
         & $ProgressCallback @{ phase='preflight'; step='Copying Windows image to scratch'; percent=5 }
         Copy-Item -Path "$($sourceMount.DriveLetter):\*" -Destination $sourceDir -Recurse -Force
     } finally {
