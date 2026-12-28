@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Running a newer `Setup.exe` over the installed app no longer resets its settings.** The window size, the theme and the place of your last profile were in the folder that Setup replaces. They are now in `%LOCALAPPDATA%\tiny11options-data`, which an uninstall leaves behind. An update from within the app takes them over. A newer `Setup.exe` run over version 1.0.32 or older still resets them that one time, because Setup deletes the old folder.
 - **The suggested output path no longer keeps the error of the path it replaces.** After you changed the scratch directory or Core mode, Next and Build ISO could stay disabled although the new path was fine.
 - **The Source field takes a drive letter without the colon.** `E` was looked up as a file and not found; only `E:` worked.
+- **A Core ISO made from an ISO of version 1.0.31 or older sets up its cleanup on PCs that came with Windows.** The older ISO has an answer file without the command that starts the setup script on such a PC, and Windows Setup uses that file instead of the one in the Core image. When it was made from the first edition, usually Home, Core took it over. The build now leaves it out and says so. An answer file that somebody changed stays as it is.
 
 ## [1.0.32] - 2026-12-28
 

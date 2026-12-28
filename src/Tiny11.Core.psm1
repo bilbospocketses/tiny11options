@@ -724,7 +724,9 @@ function Invoke-Tiny11CoreNet35Enable {
 
 # The copied source can have an answer file, above all when it is an ISO this app made in Standard
 # mode. When that names an edition by a number other than 1, it cannot fit: a Core ISO has one
-# edition, number 1. Every other answer file stays as it is, a user's own included.
+# edition, number 1. The file that this app wrote up to 1.0.31 goes too: it has no command for the
+# first sign-in, and Windows Setup puts it in the place of Core's own Windows\Panther\unattend.xml.
+# Every other answer file stays as it is, a user's own included.
 # $SourceDir is the copy that becomes the ISO, never the source itself.
 function Remove-UnfitAnswerFile {
     [CmdletBinding()]
@@ -740,13 +742,20 @@ function Remove-UnfitAnswerFile {
             $key = $m.SelectSingleNode("*[local-name()='Key']"); $value = $m.SelectSingleNode("*[local-name()='Value']")
             if ($key -and $value -and $key.InnerText.Trim() -eq '/IMAGE/INDEX') { $value.InnerText.Trim() }
         })
+        $settings = @(foreach ($e in $xml.SelectNodes('//*[not(*)]')) { "$($e.LocalName)=$($e.InnerText.Trim())" }) -join ' '
     } catch {
         Write-CoreWarning "The autounattend.xml of the source could not be read ($($_.Exception.GetBaseException().Message.TrimEnd('.'))). It is in the ISO as it was, and Windows Setup may stop at it."
         return
     }
     $other = @($numbers | Where-Object { $_ -match '^\d+$' -and $_ -notmatch '^0*1$' } | Select-Object -Unique)
-    if (-not $other.Count) { return }
+    # Every setting of that file, in its order, and nothing else: one that somebody changed is theirs.
+    $isOld = $settings -cmatch '^HideOnlineAccountScreens=\w+ ConfigureChatAutoInstall=\w+ WillShowUI=OnError Compact=\w+ WillShowUI=OnError Key=/IMAGE/INDEX Value=\d+ Key=$'
+    if (-not $other.Count -and -not $isOld) { return }
     Remove-Item -LiteralPath $path -Force     # files from an ISO are read-only
+    if (-not $other.Count) {
+        Write-CoreWarning 'The source has an autounattend.xml that version 1.0.31 or older of this app wrote. With it, the first-start script of this ISO would not run on a PC that came with Windows, so the file was left out. The source itself was not changed.'
+        return
+    }
     Write-CoreWarning "The source has an autounattend.xml that asks Windows Setup for edition number $($other -join ' and '). This ISO has only number 1, so the file was left out. The source itself was not changed."
 }
 

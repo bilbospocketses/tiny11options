@@ -471,6 +471,46 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
                 "<?xml version=`"1.0`" encoding=`"utf-8`"?>`r`n<unattend  xmlns='urn:schemas-microsoft-com:unattend'>`n<settings pass=`"windowsPE`"><component name=`"Microsoft-Windows-Setup`" processorArchitecture=`"amd64`"><ImageInstall><OSImage>$from</OSImage></ImageInstall></component></settings></unattend>`n`n"
             }
             function Get-Bytes { param([string]$Path) [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($Path)) }
+            # What every version up to 1.0.31 wrote into the ISO of a Standard build, here for the first edition.
+            $script:answerOf1031 = @'
+<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+    <settings pass="oobeSystem">
+        <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+            <OOBE>
+                <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+            </OOBE>
+        </component>
+    </settings>
+    <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+        <ConfigureChatAutoInstall>false</ConfigureChatAutoInstall>
+    </component>
+    <settings pass="windowsPE">
+        <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+            <DynamicUpdate>
+                <WillShowUI>OnError</WillShowUI>
+            </DynamicUpdate>
+            <ImageInstall>
+                <OSImage>
+                    <Compact>true</Compact>
+                    <WillShowUI>OnError</WillShowUI>
+                    <InstallFrom>
+                        <MetaData wcm:action="add">
+                            <Key>/IMAGE/INDEX</Key>
+                            <Value>1</Value>
+                        </MetaData>
+                    </InstallFrom>
+                </OSImage>
+            </ImageInstall>
+            <UserData>
+                <ProductKey>
+                    <Key/>
+                </ProductKey>
+            </UserData>
+        </component>
+    </settings>
+</unattend>
+'@
             # A PC can have reasons of its own for a warning, such as no place for the short links.
             function Get-Said { @($script:warnings | ForEach-Object { "$_" } | Where-Object { $_ -match 'autounattend\.xml' }) }
         }
@@ -512,6 +552,28 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
             }
         ) {
             Invoke-SimWithAnswer -Fast $Fast -Text (Get-AnswerFile $MetaData)
+            $script:sim.inIso | Should -BeExactly $script:before
+            Get-Said | Should -BeNullOrEmpty
+        }
+        It 'leaves it out, and says why, when 1.0.31 or older wrote it, also when it asks for number 1 (Fast build <Fast>)' -ForEach @(@{ Fast = $true }, @{ Fast = $false }) {
+            Invoke-SimWithAnswer -Fast $Fast -Text $script:answerOf1031
+            $script:sim.inIso | Should -Be 'no file'
+            $says = 'The source has an autounattend.xml that version 1.0.31 or older of this app wrote. With it, the first-start script of this ISO would not run on a PC that came with Windows, so the file was left out. The source itself was not changed.'
+            Get-Said | Should -Be $says
+            Get-Content -LiteralPath $script:logFile -Raw | Should -Match "WARNING: $([regex]::Escape($says))"
+        }
+        It 'keeps it byte for byte, without a word, when it is <What>' -ForEach @(
+            @{ What = 'that of 1.0.31 with a product key somebody put in'; Change = { $script:answerOf1031.Replace('<Key/>', '<Key>AAAAA-BBBBB</Key>') } }
+            @{ What = 'that of 1.0.31 with a setting somebody added'; Change = { $script:answerOf1031.Replace('</OOBE>', '<ProtectYourPC>3</ProtectYourPC></OOBE>') } }
+            @{ What = 'that of this version'; Change = {
+                $values = @{ HIDE_ONLINE_ACCOUNT_SCREENS = 'true'; CONFIGURE_CHAT_AUTO_INSTALL = 'false'; COMPACT_INSTALL = 'true'; IMAGE_INDEX = '1'; ARCH = 'amd64' }
+                [regex]::Replace((Get-Content -LiteralPath (Join-Path $PSScriptRoot '../autounattend.template.xml') -Raw), '\{\{(\w+)\}\}', { param($m) $values[$m.Groups[1].Value] })
+            } }
+        ) {
+            $text = & $Change
+            $text | Should -Not -Be $script:answerOf1031
+            $text | Should -Not -Match '\{\{'
+            Invoke-SimWithAnswer -Fast $true -Text $text
             $script:sim.inIso | Should -BeExactly $script:before
             Get-Said | Should -BeNullOrEmpty
         }
