@@ -83,8 +83,21 @@ public sealed class UserSettingsTests : IDisposable
         {
             File.WriteAllText(path, JsonSerializer.Serialize(new { WindowWidth = 200, WindowHeight = 200 }));
             var s = UserSettings.Load(path);
-            Assert.True(s.WindowWidth >= 1000);
-            Assert.True(s.WindowHeight >= 750);
+            Assert.Equal((640, 480), (s.WindowWidth, s.WindowHeight));
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void ASizeThatFitsASmallScreen_IsKept()
+    {
+        var path = TempPath();
+        try
+        {
+            // The work area of a 1920 x 1080 screen at 200%, less a little.
+            new UserSettings { WindowWidth = 900, WindowHeight = 490 }.Save(path);
+            var s = UserSettings.Load(path);
+            Assert.Equal((900, 490), (s.WindowWidth, s.WindowHeight));
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }

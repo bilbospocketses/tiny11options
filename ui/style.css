@@ -1145,12 +1145,13 @@ section.build button.primary {
     border-radius: var(--card-radius);
 }
 
-/* v1.0.9: collapse Step 1 two-column to single column on narrow windows.
-   Defense in depth -- the window is 1200x900 per MainWindow.xaml,
-   so users normally won't hit this. */
+/* Narrow windows, down to the 640 x 480 of MainWindow.xaml: Step 1 in one column, the cards of Step 2 in two. */
 @media (max-width: 800px) {
     .form.step1-grid {
         grid-template-columns: 1fr;
+    }
+    .card-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
 

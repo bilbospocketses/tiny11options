@@ -6,8 +6,9 @@ namespace Tiny11Options.Launcher.Gui.Settings;
 
 public class UserSettings
 {
-    public const int MinWidth = 1000;
-    public const int MinHeight = 750;
+    // As in MainWindow.xaml and src/Tiny11.WebView2.psm1. A 1920 x 1080 screen at 200% has room for 960 x 492.
+    public const int MinWidth = 640;
+    public const int MinHeight = 480;
 
     public int WindowWidth { get; set; } = 1200;
     public int WindowHeight { get; set; } = 900;
