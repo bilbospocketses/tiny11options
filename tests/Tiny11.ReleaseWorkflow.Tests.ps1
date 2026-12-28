@@ -122,7 +122,9 @@ Describe 'release.yml checks (CI-04, CI-05, CI-07)' {
 
     It 'passes the tag name through the environment, never into the script text' {
         # A tag name is input. Pasted into a script, it could run as code.
-        $script:content | Should -Not -Match '\$\{\{ github\.ref_name \}\}'
+        $script:content | Should -Match '\$env:GITHUB_REF_NAME'
+        # The token is the only value of the github context the workflow needs in an expression.
+        @([regex]::Matches($script:content, '\$\{\{\s*github\.[^}]*\}\}').Value | Sort-Object -Unique) | Should -Be @('${{ github.token }}')
     }
 }
 
@@ -145,7 +147,7 @@ Describe 'assert-release-tag.ps1' {
     }
     BeforeEach { Set-Version '1.2.3' '1.2.3.0' }
 
-    It 'accepts <Tag>' -ForEach @(@{ Tag = 'v1.2.3' }, @{ Tag = 'v1.2.3-smoketest' }) {
+    It 'accepts <Tag>' -ForEach @(@{ Tag = 'v1.2.3' }, @{ Tag = 'v1.2.3-smoketest' }, @{ Tag = 'v1.2.3-beta.1' }) {
         $r = Invoke-ReleaseScript -Name 'assert-release-tag.ps1' -Arguments '-Tag', $Tag, '-RepoRoot', $script:repo
         $r.Output | Should -Match 'matches'
         $r.ExitCode | Should -Be 0
@@ -155,6 +157,20 @@ Describe 'assert-release-tag.ps1' {
         $r = Invoke-ReleaseScript -Name 'assert-release-tag.ps1' -Arguments '-Tag', $Tag, '-RepoRoot', $script:repo
         $r.ExitCode | Should -Be 1
         $r.Output | Should -Match '1\.2\.3'
+    }
+
+    It 'refuses <Tag>, which git allows as a tag but a script could run or misread' -ForEach @(
+        @{ Tag = 'v1$(id)' }, @{ Tag = 'v1.2.3-$(id)' }, @{ Tag = "v1.2.3-a'b" }, @{ Tag = 'v1.2.3-a"b' }, @{ Tag = 'v1.2.3-a;b' }, @{ Tag = 'v1.2.3-a`b' }
+    ) {
+        $r = Invoke-ReleaseScript -Name 'assert-release-tag.ps1' -Arguments '-Tag', $Tag, '-RepoRoot', $script:repo
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match ([regex]::Escape("Tag '$Tag' does not match"))
+    }
+
+    It 'refuses an empty tag' {
+        $r = Invoke-ReleaseScript -Name 'assert-release-tag.ps1' -Arguments '-Tag', '', '-RepoRoot', $script:repo
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match "'Tag'"
     }
 
     It 'refuses a manifest that was not bumped with the project' {
