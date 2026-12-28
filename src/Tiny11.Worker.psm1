@@ -136,7 +136,8 @@ function Invoke-Tiny11BuildPipeline {
             Set-Content -LiteralPath (Join-Path $sysprepDir 'autounattend.xml') -Value $renderedAutounattend -Encoding UTF8 -Force
 
             # The apps first, before any hive of the image is loaded, see Invoke-Tiny11AppRemoval.
-            Invoke-Tiny11AppRemoval -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $scratchImg -ProgressCallback $ProgressCallback -PercentFrom 20 -PercentTo 55
+            Invoke-Tiny11AppRemoval -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $scratchImg -ProgressCallback $ProgressCallback -PercentFrom 20 -PercentTo 55 `
+                -WayOut 'Keep the app in Step 2, or try the build again.'
             CheckCancel
 
             # The hives are unloaded whatever happens, a load that stops half-way included:

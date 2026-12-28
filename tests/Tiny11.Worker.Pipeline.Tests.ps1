@@ -459,6 +459,7 @@ Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
             markers = [System.Collections.Generic.List[object]]::new(); log = [System.Collections.Generic.List[string]]::new(); error = $null
             apps = @($script:all); hives = $false; saved = $false; stuck = $null; failList = $false
             lists = 0; secondList = $null     # what DISM lists after the removal, when that is not the truth
+            refuse = [System.Collections.Generic.Queue[int]]::new(); tries = 0     # exit codes for the removal of Maps
         }
         foreach ($c in 'Clear-Tiny11StaleHives', 'Clear-WindowsCorruptMountPoint', 'Exit-Tiny11BuildLock', 'Dismount-Tiny11Source', 'Install-Tiny11PostBootCleanup', 'Assert-Tiny11WimIntegrity') {
             Mock -ModuleName Tiny11.Worker $c { }
@@ -484,6 +485,10 @@ Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
             $script:sim.log.Add("$what hives=$($script:sim.hives)")
             if ($script:sim.hives -or $script:sim.failList) { return [pscustomobject]@{ ExitCode = 32; Output = @('Error: 32', 'An initialization error occurred.') } }     # measured
             $asked = "$($Arguments | Where-Object { $_ -like '/PackageName:*' })" -replace '^/PackageName:'
+            if ($asked -like 'Microsoft.WindowsMaps_*') {
+                $script:sim.tries++
+                if ($script:sim.refuse.Count) { return [pscustomobject]@{ ExitCode = $script:sim.refuse.Dequeue(); Output = @('Access is denied.') } }
+            }
             if ($asked -and $asked -ne $script:sim.stuck) { $script:sim.apps = @($script:sim.apps | Where-Object { $_ -ne $asked }) }
             $lists = if (-not $asked) { $script:sim.lists++; if ($script:sim.lists -eq 2 -and $script:sim.secondList) { & $script:sim.secondList } else { $script:sim.apps } }
             [pscustomobject]@{ ExitCode = 0; Output = @($lists | Where-Object { $_ } | ForEach-Object { 'DisplayName : x'; "PackageName : $_" }) }
@@ -507,7 +512,7 @@ Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
     It 'stops, and saves nothing, when <What>' -ForEach @(
         @{ What = 'DISM does not list the apps'; Set = @{ failList = $true }; Says = 'Get-ProvisionedAppxPackages failed \(exit 32\)' }
         @{ What = 'DISM lists no app at all'; Set = @{ apps = @() }; Says = 'DISM lists no app at all in this image' }
-        @{ What = 'an app is still there although DISM reported its removal'; Set = @{ stuck = 'Microsoft.WindowsMaps_5.1_x64__8w' }; Says = 'still in the image.*: Microsoft\.WindowsMaps_5\.1_x64__8w' }
+        @{ What = 'an app is still there although DISM reported its removal'; Set = @{ stuck = 'Microsoft.WindowsMaps_5.1_x64__8w' }; Says = 'still in the image.*: Microsoft\.WindowsMaps_5\.1_x64__8w\. Keep the app in Step 2, or try the build again\.' }
         @{ What = 'DISM lists nothing after the removal, although an app was to stay'; Set = @{ secondList = { } }; Says = 'not whole.*\(1\): Microsoft\.WindowsStore_22\.1_x64__8w' }
         @{ What = 'DISM''s list after the removal is cut in the middle'; Says = 'not whole.*\(2\): Microsoft\.WindowsStore_22\.1_x64__8w, Microsoft\.YourPhone_1_x64__8w'
             Set = @{ apps = 'Microsoft.BingNews_4.5_x64__8w', 'Microsoft.GamingApp_2_x64__8w', 'Microsoft.WindowsMaps_5.1_x64__8w', 'Microsoft.WindowsStore_22.1_x64__8w', 'Microsoft.YourPhone_1_x64__8w'; secondList = { $script:sim.apps[0] } } }
@@ -519,6 +524,24 @@ Describe 'Invoke-Tiny11BuildPipeline and the apps of the image' {
         $script:sim.saved | Should -BeFalse
         $script:sim.log | Should -Not -Contain 'iso'
         $script:sim.markers.phase | Should -Not -Contain 'complete'
+    }
+    It 'tries the removal of an app a second time when a file of the image is in use (exit 32)' {
+        Mock -ModuleName Tiny11.Actions.ProvisionedAppx Start-Sleep { }
+        $script:sim.refuse.Enqueue(32)
+        Invoke-AppBuild
+        $script:sim.error | Should -BeNullOrEmpty
+        $script:sim.tries | Should -Be 2
+        $script:sim.apps | Should -Be 'Microsoft.WindowsStore_22.1_x64__8w'
+        Should -Invoke -ModuleName Tiny11.Actions.ProvisionedAppx Start-Sleep -Times 1 -Exactly
+    }
+    It 'stops, saves nothing, and says what to do, when DISM refuses to remove an app: exit <Codes>' -ForEach @(@{ Codes = @(32, 32); Tries = 2 }, @{ Codes = @(5); Tries = 1 }, @{ Codes = @(32, 5); Tries = 2 }) {
+        Mock -ModuleName Tiny11.Actions.ProvisionedAppx Start-Sleep { }
+        foreach ($c in $Codes) { $script:sim.refuse.Enqueue($c) }
+        Invoke-AppBuild
+        $script:sim.error | Should -BeLike "'Item maps' could not be removed from the image. Keep the app in Step 2, or try the build again. DISM said: *Microsoft.WindowsMaps_5.1_x64__8w (exit $($Codes[-1])): Access is denied."
+        $script:sim.tries | Should -Be $Tries
+        $script:sim.saved | Should -BeFalse
+        $script:sim.log | Should -Not -Contain 'iso'
     }
     It 'goes on with an empty list after the removal when every app was to go' {
         Invoke-AppBuild -Select 'news', 'maps', 'kept'

@@ -1647,7 +1647,8 @@ function Invoke-Tiny11CoreBuildPipeline {
         # The apps of the catalog, here and not with its other actions in phase 9: before any hive of
         # the image is loaded, see Invoke-Tiny11AppRemoval. Then Core's own list.
         if ($Catalog -and $ResolvedSelections) {
-            Invoke-Tiny11AppRemoval -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $mountDir -ProgressCallback $ProgressCallback -PercentFrom 15 -PercentTo 18
+            Invoke-Tiny11AppRemoval -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $mountDir -ProgressCallback $ProgressCallback -PercentFrom 15 -PercentTo 18 `
+                -WayOut 'Try the build again. To keep the app, build in Standard mode: a Core build always removes it.'
         }
         $appxPrefixes = Get-Tiny11CoreAppxPrefixes
         # A failed listing must stop the build: as an empty list it would remove nothing, and

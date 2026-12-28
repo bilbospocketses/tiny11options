@@ -57,10 +57,14 @@ function Get-ApplyPlan {
     }
 }
 
+function Get-ItemName {
+    param($Item)
+    if ($Item -is [hashtable]) { $Item['displayName'] } elseif ($Item.PSObject.Properties['displayName']) { $Item.displayName } else { $Item.id }
+}
+
 function Write-ApplyProgress {
     param($Item, [int]$Number, [int]$Total, [int]$Percent, [scriptblock]$ProgressCallback)
-    $displayName = if ($Item -is [hashtable]) { $Item['displayName'] } elseif ($Item.PSObject.Properties['displayName']) { $Item.displayName } else { $Item.id }
-    & $ProgressCallback @{ phase='apply'; step="$Number of $Total : $displayName"; percent=$Percent; itemId=$Item.id }
+    & $ProgressCallback @{ phase='apply'; step="$Number of $Total : $(Get-ItemName -Item $Item)"; percent=$Percent; itemId=$Item.id }
 }
 
 function Invoke-Tiny11AppRemoval {
@@ -74,6 +78,8 @@ function Invoke-Tiny11AppRemoval {
         [Parameter(Mandatory)][hashtable]$ResolvedSelections,
         [Parameter(Mandatory)][string]$ScratchDir,
         [Parameter(Mandatory)][scriptblock]$ProgressCallback,
+        # What the user can do about an app that does not go. Standard and Core differ there.
+        [Parameter(Mandatory)][string]$WayOut,
         [int]$PercentFrom = 0,
         [int]$PercentTo = 100
     )
@@ -92,7 +98,11 @@ function Invoke-Tiny11AppRemoval {
     foreach ($item in $items) {
         $i++
         Write-ApplyProgress -Item $item -Number $i -Total ($items.Count + $plan.Other.Count) -Percent ($PercentFrom + [int](($PercentTo - $PercentFrom) * $i / $items.Count)) -ProgressCallback $ProgressCallback
-        foreach ($action in $item.actions) { if ($action.type -eq 'provisioned-appx') { Invoke-Tiny11Action -Action $action -ScratchDir $ScratchDir } }
+        foreach ($action in $item.actions) {
+            if ($action.type -ne 'provisioned-appx') { continue }
+            try { Invoke-Tiny11Action -Action $action -ScratchDir $ScratchDir }
+            catch { throw "'$(Get-ItemName -Item $item)' could not be removed from the image. $WayOut DISM said: $($_.Exception.Message)" }
+        }
     }
     # What DISM reports as removed is looked at again: the ISO must not be called complete with a
     # selected app in it. An app this edition never had is in neither list.
@@ -100,7 +110,7 @@ function Invoke-Tiny11AppRemoval {
     $after = @(Get-ProvisionedAppxPackagesFromImage -ScratchDir $ScratchDir)
     $actions = @(foreach ($item in $items) { $item.actions | Where-Object { $_.type -eq 'provisioned-appx' } })
     $left = @(foreach ($action in $actions) { Find-ProvisionedAppxPackage -Action $action -Packages $after })
-    if ($left.Count) { throw "Selected for removal, but still in the image after DISM reported success: $($left -join ', ')" }
+    if ($left.Count) { throw "Selected for removal, but still in the image after DISM reported success: $($left -join ', '). $WayOut" }
     # That says something only when the second list is whole: every app that was to stay must be in it.
     $chosen = @(foreach ($action in $actions) { Find-ProvisionedAppxPackage -Action $action -Packages $before })
     $missing = @($before | Where-Object { $_ -notin $chosen -and $_ -notin $after })

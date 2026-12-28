@@ -343,7 +343,7 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         BeforeEach {
             # As in the tests of the Standard build: a DISM that refuses to list the apps while a hive of the image is loaded.
             $script:sim.apps = 'Microsoft.BingNews_4.5_x64', 'Microsoft.Paint_11.2_x64', 'Microsoft.WindowsStore_22.1_x64'
-            $script:sim.stuck = $null; $script:sim.lists = 0; $script:sim.cut = $false
+            $script:sim.stuck = $null; $script:sim.lists = 0; $script:sim.cut = $false; $script:sim.refuse = $null
             $script:withApps = @{
                 Catalog = [pscustomobject]@{ Items = @(
                     [pscustomobject]@{ id = 'tweak'; actions = @([pscustomobject]@{ type = 'registry' }) }
@@ -360,6 +360,7 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
                     Mock -ModuleName Tiny11.Actions.ProvisionedAppx Invoke-Tiny11HostTool {
                         if ($script:sim.hives) { return [pscustomobject]@{ ExitCode = 32; Output = @('Error: 32', 'An initialization error occurred.') } }     # measured
                         $asked = "$($Arguments | Where-Object { $_ -like '/PackageName:*' })" -replace '^/PackageName:'
+                        if ($asked -and $asked -eq $script:sim.refuse) { return [pscustomobject]@{ ExitCode = 5; Output = @('Access is denied.') } }
                         if ($asked -and $asked -ne $script:sim.stuck) { $script:sim.apps = @($script:sim.apps | Where-Object { $_ -ne $asked }) }
                         if (-not $asked) { $script:sim.lists++ }
                         [pscustomobject]@{ ExitCode = 0; Output = @(if (-not $asked -and -not ($script:sim.cut -and $script:sim.lists -eq 2)) { $script:sim.apps | ForEach-Object { "PackageName : $_" } }) }
@@ -379,7 +380,14 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         It 'stops, and saves nothing, when one is still there although DISM reported its removal' {
             $script:sim.stuck = 'Microsoft.Paint_11.2_x64'
             Invoke-Sim -With $script:withApps
-            $script:sim.error | Should -Match 'still in the image.*: Microsoft\.Paint_11\.2_x64$'
+            $script:sim.error | Should -Match 'still in the image.*: Microsoft\.Paint_11\.2_x64\. Try the build again\. To keep the app, build in Standard mode: a Core build always removes it\.$'
+            @($script:sim.log | Where-Object { $_ -like '*/Commit*' }) | Should -BeNullOrEmpty
+            $script:sim.mounted | Should -BeNullOrEmpty
+        }
+        It 'stops, saves nothing, and says what to do in Core, when DISM refuses to remove one' {
+            $script:sim.refuse = 'Microsoft.Paint_11.2_x64'
+            Invoke-Sim -With $script:withApps
+            $script:sim.error | Should -BeLike "'paint' could not be removed from the image. Try the build again. To keep the app, build in Standard mode: a Core build always removes it. DISM said: *Microsoft.Paint_11.2_x64 (exit 5): Access is denied."
             @($script:sim.log | Where-Object { $_ -like '*/Commit*' }) | Should -BeNullOrEmpty
             $script:sim.mounted | Should -BeNullOrEmpty
         }
