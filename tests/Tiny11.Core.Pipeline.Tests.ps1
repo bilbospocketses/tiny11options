@@ -194,6 +194,15 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         $script:sim.log | Should -Not -Contain 'EXPORT INTO AN EXISTING FILE'
         @($script:sim.isoFiles | Where-Object { $_ -like 'install.*' }) | Should -Be $(if ($Fast) { 'install.wim' } else { 'install.esd' })
     }
+    It 'refuses a source with install.wim and <Other>, before anything is copied' -ForEach @(@{ Other = 'install.esd' }, @{ Other = 'install.swm' }) {
+        $second = Join-Path $script:iso "sources/$Other"
+        Set-Content -LiteralPath $second -Value 'another image'
+        try { Invoke-Sim } finally { Remove-Item -LiteralPath $second }
+        $script:sim.error | Should -Match "more than one Windows image.*install\.wim and $([regex]::Escape($Other))"
+        @(Get-ChildItem -LiteralPath $script:source, $script:mount -Force) | Should -BeNullOrEmpty
+        $script:sim.isoFiles | Should -BeNullOrEmpty
+        $script:sim.log | Should -Contain 'dismount-source'
+    }
     It 'resolves oscdimg and creates the output folder before the source is copied' {
         Invoke-Sim
         $script:sim.log.IndexOf('oscdimg-resolve') | Should -BeLessThan $script:sim.log.IndexOf('mount-source')
@@ -249,6 +258,18 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         $script:sim.log | Should -Not -Contain 'robocopy.exe'
         @(Get-ChildItem -LiteralPath (Join-Path $script:scratch 'isos')) | Should -BeNullOrEmpty
         Join-Path $script:scratch 'new' | Should -Not -Exist
+    }
+    It 'says before it starts that there is no room for both ISOs, and touches nothing' {
+        $old = Join-Path $script:scratch 'source/of-an-earlier-build.txt'
+        New-Item -ItemType File -Force -Path $old -Value 'x' | Out-Null
+        Set-Content -LiteralPath (Join-Path $script:scratch 'source.tiny11') -Value 'ours'
+        Mock -ModuleName Tiny11.Core Assert-Tiny11OutputSpace { $script:sim.space = "$Source|$OutputPath|$TreeDir"; throw 'no room for both' }
+        Invoke-Sim
+        $script:sim.error | Should -Be 'no room for both'
+        $script:sim.space | Should -Be "C:\w.iso|$($script:out)|$(Join-Path $script:scratch 'source')"
+        $script:sim.log | Should -Not -Contain 'mount-source'
+        $old | Should -Exist
+        Split-Path -Parent $script:out | Should -Not -Exist
     }
     It 'takes a drive letter as the source' {
         Mock -ModuleName Tiny11.Core Mount-Tiny11Source { [pscustomobject]@{ DriveLetter = 'Q'; MountedByUs = $false; IsoPath = $null } }
@@ -322,7 +343,7 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         BeforeEach {
             # As in the tests of the Standard build: a DISM that refuses to list the apps while a hive of the image is loaded.
             $script:sim.apps = 'Microsoft.BingNews_4.5_x64', 'Microsoft.Paint_11.2_x64', 'Microsoft.WindowsStore_22.1_x64'
-            $script:sim.stuck = $null; $script:sim.lists = 0; $script:sim.cut = $false
+            $script:sim.stuck = $null; $script:sim.lists = 0; $script:sim.cut = $false; $script:sim.refuse = $null
             $script:withApps = @{
                 Catalog = [pscustomobject]@{ Items = @(
                     [pscustomobject]@{ id = 'tweak'; actions = @([pscustomobject]@{ type = 'registry' }) }
@@ -339,6 +360,7 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
                     Mock -ModuleName Tiny11.Actions.ProvisionedAppx Invoke-Tiny11HostTool {
                         if ($script:sim.hives) { return [pscustomobject]@{ ExitCode = 32; Output = @('Error: 32', 'An initialization error occurred.') } }     # measured
                         $asked = "$($Arguments | Where-Object { $_ -like '/PackageName:*' })" -replace '^/PackageName:'
+                        if ($asked -and $asked -eq $script:sim.refuse) { return [pscustomobject]@{ ExitCode = 5; Output = @('Access is denied.') } }
                         if ($asked -and $asked -ne $script:sim.stuck) { $script:sim.apps = @($script:sim.apps | Where-Object { $_ -ne $asked }) }
                         if (-not $asked) { $script:sim.lists++ }
                         [pscustomobject]@{ ExitCode = 0; Output = @(if (-not $asked -and -not ($script:sim.cut -and $script:sim.lists -eq 2)) { $script:sim.apps | ForEach-Object { "PackageName : $_" } }) }
@@ -358,7 +380,23 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
         It 'stops, and saves nothing, when one is still there although DISM reported its removal' {
             $script:sim.stuck = 'Microsoft.Paint_11.2_x64'
             Invoke-Sim -With $script:withApps
-            $script:sim.error | Should -Match 'still in the image.*: Microsoft\.Paint_11\.2_x64$'
+            $script:sim.error | Should -Match 'still in the image.*: Microsoft\.Paint_11\.2_x64\. Try the build again\. To keep the app, build in Standard mode: a Core build always removes it\.$'
+            @($script:sim.log | Where-Object { $_ -like '*/Commit*' }) | Should -BeNullOrEmpty
+            $script:sim.mounted | Should -BeNullOrEmpty
+        }
+        It 'puts an app that is not in the image into the build log, and warns when it seems to be there under a new name' {
+            $script:sim.apps += 'MicrosoftWindows.CrossDevice_1.0_x64'
+            $script:withApps.Catalog.Items += [pscustomobject]@{ id = 'cross'; actions = @([pscustomobject]@{ type = 'provisioned-appx'; packagePrefix = 'Microsoft.Windows.CrossDevice' }) }
+            $script:withApps.ResolvedSelections.cross = @{ EffectiveState = 'apply' }
+            Invoke-Sim -With $script:withApps
+            $script:sim.error | Should -BeNullOrEmpty
+            Get-Content -LiteralPath $script:logFile -Raw | Should -Match 'Selected, but not in this edition of Windows \(1\): Microsoft\.Windows\.CrossDevice'
+            @($script:warnings | ForEach-Object { "$_" } | Select-Object -Unique) | Should -Contain "'cross' (Microsoft.Windows.CrossDevice) is not in this image, but MicrosoftWindows.CrossDevice is. It may be the same app under a new name, and it is not removed."
+        }
+        It 'stops, saves nothing, and says what to do in Core, when DISM refuses to remove one' {
+            $script:sim.refuse = 'Microsoft.Paint_11.2_x64'
+            Invoke-Sim -With $script:withApps
+            $script:sim.error | Should -BeLike "'paint' could not be removed from the image. Try the build again. To keep the app, build in Standard mode: a Core build always removes it. DISM said: *Microsoft.Paint_11.2_x64 (exit 5): Access is denied."
             @($script:sim.log | Where-Object { $_ -like '*/Commit*' }) | Should -BeNullOrEmpty
             $script:sim.mounted | Should -BeNullOrEmpty
         }
@@ -444,12 +482,53 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
     Context 'when the source has an answer file at its root' {
         BeforeAll {
             function Get-AnswerFile {
-                param([string]$MetaData)
+                param([string]$MetaData, [string]$DataImage)
                 $from = if ($MetaData) { "<InstallFrom>$MetaData</InstallFrom>" }
+                $data = if ($DataImage) { "<DataImage><InstallFrom>$DataImage</InstallFrom></DataImage>" }
                 # Line ends and spaces as no program would write them again: the file has to stay byte for byte.
-                "<?xml version=`"1.0`" encoding=`"utf-8`"?>`r`n<unattend  xmlns='urn:schemas-microsoft-com:unattend'>`n<settings pass=`"windowsPE`"><component name=`"Microsoft-Windows-Setup`" processorArchitecture=`"amd64`"><ImageInstall><OSImage>$from</OSImage></ImageInstall></component></settings></unattend>`n`n"
+                "<?xml version=`"1.0`" encoding=`"utf-8`"?>`r`n<unattend  xmlns='urn:schemas-microsoft-com:unattend'>`n<settings pass=`"windowsPE`"><component name=`"Microsoft-Windows-Setup`" processorArchitecture=`"amd64`"><ImageInstall><OSImage>$from</OSImage>$data</ImageInstall></component></settings></unattend>`n`n"
             }
             function Get-Bytes { param([string]$Path) [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($Path)) }
+            # What every version up to 1.0.31 wrote into the ISO of a Standard build, here for the first edition.
+            $script:answerOf1031 = @'
+<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+    <settings pass="oobeSystem">
+        <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+            <OOBE>
+                <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+            </OOBE>
+        </component>
+    </settings>
+    <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Shell-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+        <ConfigureChatAutoInstall>false</ConfigureChatAutoInstall>
+    </component>
+    <settings pass="windowsPE">
+        <component xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
+            <DynamicUpdate>
+                <WillShowUI>OnError</WillShowUI>
+            </DynamicUpdate>
+            <ImageInstall>
+                <OSImage>
+                    <Compact>true</Compact>
+                    <WillShowUI>OnError</WillShowUI>
+                    <InstallFrom>
+                        <MetaData wcm:action="add">
+                            <Key>/IMAGE/INDEX</Key>
+                            <Value>1</Value>
+                        </MetaData>
+                    </InstallFrom>
+                </OSImage>
+            </ImageInstall>
+            <UserData>
+                <ProductKey>
+                    <Key/>
+                </ProductKey>
+            </UserData>
+        </component>
+    </settings>
+</unattend>
+'@
             # A PC can have reasons of its own for a warning, such as no place for the short links.
             function Get-Said { @($script:warnings | ForEach-Object { "$_" } | Where-Object { $_ -match 'autounattend\.xml' }) }
         }
@@ -491,6 +570,50 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
             }
         ) {
             Invoke-SimWithAnswer -Fast $Fast -Text (Get-AnswerFile $MetaData)
+            $script:sim.inIso | Should -BeExactly $script:before
+            Get-Said | Should -BeNullOrEmpty
+        }
+        It 'leaves it out when the number is for the image file of this ISO: <What>' -ForEach @(
+            @{ What = 'beside a data image with a number of its own'; Path = ''; Data = '<Path>\\nas\images\data.wim</Path><MetaData><Key>/IMAGE/INDEX</Key><Value>2</Value></MetaData>' }
+            @{ What = 'also one that a data image asks for'; Path = '<Path>D:\images\w11.wim</Path>'; Data = '<Path>D:\sources\install.wim</Path><MetaData><Key>/IMAGE/INDEX</Key><Value>6</Value></MetaData>' }
+            foreach ($p in 'D:\sources\install.wim', 'e:/Sources/Install.WIM', '\sources\install.esd', 'sources\install.wim', '..\sources\install.swm', '.\install.wim', 'install.wim') { @{ What = $p; Path = "<Path>$p</Path>"; Data = '' } }
+        ) {
+            Invoke-SimWithAnswer -Fast $true -Text (Get-AnswerFile "$Path<MetaData><Key>/IMAGE/INDEX</Key><Value>6</Value></MetaData>" -DataImage $Data)
+            $script:sim.inIso | Should -Be 'no file'
+            Get-Said | Should -BeLike '*asks Windows Setup for edition number 6. This ISO*'
+        }
+        It 'keeps it byte for byte, without a word, when the number is for another image file: <What>' -ForEach @(
+            @{ What = 'a data image'; Text = { Get-AnswerFile '' -DataImage '<Path>\\nas\images\data.wim</Path><MetaData><Key>/IMAGE/INDEX</Key><Value>2</Value></MetaData>' } }
+            @{ What = 'a data image that does not say which'; Text = { Get-AnswerFile '' -DataImage '<MetaData><Key>/IMAGE/INDEX</Key><Value>2</Value></MetaData>' } }
+            foreach ($p in '\\nas\images\w11.wim', '\\nas\w11\sources\install.wim', 'E:\images\w11.wim', 'E:\w11\sources\install.wim', 'E:\install.wim', 'w11.wim') {
+                @{ What = $p; Text = { Get-AnswerFile "<Path>$What</Path><MetaData><Key>/IMAGE/INDEX</Key><Value>6</Value></MetaData>" } }
+            }
+        ) {
+            $text = & $Text
+            $text | Should -Match '/IMAGE/INDEX</Key><Value>[26]<'
+            Invoke-SimWithAnswer -Fast $true -Text $text
+            $script:sim.inIso | Should -BeExactly $script:before
+            Get-Said | Should -BeNullOrEmpty
+        }
+        It 'leaves it out, and says why, when 1.0.31 or older wrote it, also when it asks for number 1 (Fast build <Fast>)' -ForEach @(@{ Fast = $true }, @{ Fast = $false }) {
+            Invoke-SimWithAnswer -Fast $Fast -Text $script:answerOf1031
+            $script:sim.inIso | Should -Be 'no file'
+            $says = 'The source has an autounattend.xml that version 1.0.31 or older of this app wrote. With it, the first-start script of this ISO would not run on a PC that came with Windows, so the file was left out. The source itself was not changed.'
+            Get-Said | Should -Be $says
+            Get-Content -LiteralPath $script:logFile -Raw | Should -Match "WARNING: $([regex]::Escape($says))"
+        }
+        It 'keeps it byte for byte, without a word, when it is <What>' -ForEach @(
+            @{ What = 'that of 1.0.31 with a product key somebody put in'; Change = { $script:answerOf1031.Replace('<Key/>', '<Key>AAAAA-BBBBB</Key>') } }
+            @{ What = 'that of 1.0.31 with a setting somebody added'; Change = { $script:answerOf1031.Replace('</OOBE>', '<ProtectYourPC>3</ProtectYourPC></OOBE>') } }
+            @{ What = 'that of this version'; Change = {
+                $values = @{ HIDE_ONLINE_ACCOUNT_SCREENS = 'true'; CONFIGURE_CHAT_AUTO_INSTALL = 'false'; COMPACT_INSTALL = 'true'; IMAGE_INDEX = '1'; ARCH = 'amd64' }
+                [regex]::Replace((Get-Content -LiteralPath (Join-Path $PSScriptRoot '../autounattend.template.xml') -Raw), '\{\{(\w+)\}\}', { param($m) $values[$m.Groups[1].Value] })
+            } }
+        ) {
+            $text = & $Change
+            $text | Should -Not -Be $script:answerOf1031
+            $text | Should -Not -Match '\{\{'
+            Invoke-SimWithAnswer -Fast $true -Text $text
             $script:sim.inIso | Should -BeExactly $script:before
             Get-Said | Should -BeNullOrEmpty
         }

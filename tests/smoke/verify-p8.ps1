@@ -132,11 +132,13 @@ $registryChecks = @(
 
 Write-Host ''
 Write-Host "[3/4] registry -- $($registryChecks.Count) HKLM tweaks (assert value when applied) ..."
+$registryChecked = 0
 foreach ($r in $registryChecks) {
     if (-not (Test-EmittedByBuild -Signature $r.Name)) {
         Write-Host "      SKIP $($r.Key)!$($r.Name) (kept-by-build; tweak not applied)" -ForegroundColor Cyan
         continue
     }
+    $registryChecked++
     $actual = $null
     try {
         $actual = (Get-ItemProperty -Path $r.Key -Name $r.Name -ErrorAction Stop).$($r.Name)
@@ -151,6 +153,10 @@ foreach ($r in $registryChecks) {
         Write-Host "      FAIL $($r.Key)!$($r.Name) = $actual (expected $($r.Expected), item: $($r.Item))" -ForegroundColor Red
         $failures.Add("registry value '$($r.Key)!$($r.Name)' = $actual, expected $($r.Expected)")
     }
+}
+if ($registryChecked -eq 0) {
+    Write-Host "      FAIL no registry tweak was checked: the cleanup script names none of these values" -ForegroundColor Red
+    $failures.Add("registry arm : all $($registryChecks.Count) tweaks were skipped, so nothing was checked")
 }
 
 # -----------------------------------------------------------------------------

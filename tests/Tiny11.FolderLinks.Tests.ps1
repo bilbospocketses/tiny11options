@@ -371,7 +371,7 @@ Describe 'No recursive ownership or permission call outside the guarded wrappers
         # The scripts that run on the installed PC (PostBoot) are a separate matter.
         $repo = Split-Path -Parent $PSScriptRoot
         $files = @(Get-ChildItem -LiteralPath (Join-Path $repo 'src') -Filter '*.psm1' | Where-Object Name -NotIn 'Tiny11.PostBoot.psm1', 'Tiny11.Actions.Filesystem.psm1') +
-                 @(Get-ChildItem -LiteralPath $repo -Filter 'tiny11*.ps1' | Where-Object Name -NE 'tiny11Coremaker.ps1')
+                 @(Get-ChildItem -LiteralPath $repo -Filter 'tiny11*.ps1')
         $hits = @($files | Select-String -Pattern "^[^#]*'(takeown|icacls)\.exe'" | ForEach-Object { "$($_.Filename): $($_.Line.Trim())" })
         $hits.Count | Should -Be 2
         $hits | ForEach-Object { $_ | Should -BeLike 'Tiny11.Core.psm1: $result = Start-CoreProcess*' }

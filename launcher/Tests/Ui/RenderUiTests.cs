@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -7,6 +8,31 @@ namespace Tiny11Options.Launcher.Tests.Ui;
 public class RenderUiTests : UiTest
 {
     public RenderUiTests(UiBrowser browser) : base(browser) { }
+
+    // The page in the smallest window, in one that fills a 1920 x 1080 screen at 200%, and in the usual one.
+    [Theory]
+    [InlineData(624, 441, 2)]
+    [InlineData(944, 453, 4)]
+    [InlineData(1184, 861, 4)]
+    public Task BackAndNext_AreInReach_AndNothingIsCutOffAtTheSide(int width, int height, int cardsInARow) => RunAsync(async ui =>
+    {
+        await ui.Page.SetViewportSizeAsync(width, height);
+        await ui.LoadIsoAsync();
+        foreach (var step in new[] { "source", "customize", "build" })
+        {
+            await ui.Crumb(step).ClickAsync();
+            foreach (var button in new[] { "#back-btn", "#next-btn", "#theme-toggle" })
+            {
+                var box = (await ui.Page.Locator(button).BoundingBoxAsync())!;
+                Assert.True(box.X >= 0 && box.Y >= 0 && box.X + box.Width <= width && box.Y + box.Height <= height, $"{button} on {step}");
+            }
+            var hidden = await ui.Page.EvaluateAsync<int>("() => { const c = document.getElementById('content'); return c.scrollWidth - c.clientWidth; }");
+            Assert.True(hidden <= 0, $"{hidden} px of {step} are cut off at the side");
+            if (step != "customize") continue;
+            var rows = await ui.Page.EvaluateAsync<int[]>("() => [...document.querySelectorAll('.card')].map(c => Math.round(c.getBoundingClientRect().top))");
+            Assert.Equal(cardsInARow, rows.Count(top => top == rows[0]));
+        }
+    });
 
     [Theory]
     [InlineData("-image.iso", @"D:\out\my-image.iso")]

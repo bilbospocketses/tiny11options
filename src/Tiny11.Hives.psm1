@@ -280,6 +280,51 @@ function Get-Tiny11TakeownYes {
     $script:Tiny11TakeownYes
 }
 
+# ---------- What a build script needs from the PowerShell that runs it ----------
+
+function Test-PwshFromPwsh {
+    # PowerShell 7 started by PowerShell 7? When Windows does not say who started it: no.
+    if ($PSVersionTable.PSEdition -ne 'Core') { return $false }
+    try {
+        $parentId = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction Stop).ParentProcessId
+        (Get-Process -Id $parentId -ErrorAction Stop).ProcessName -eq 'pwsh'
+    } catch { $false }
+}
+
+function Test-Administrator {
+    $principal = New-Object System.Security.Principal.WindowsPrincipal ([System.Security.Principal.WindowsIdentity]::GetCurrent())
+    $principal.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Assert-Tiny11NotPwshFromPwsh {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Script)
+    # ISOs from this combination failed Setup's product-key validation on Windows 11 25H2, every time.
+    # Why is not known: the output has the same content as that of builds that work. Found with
+    # Standard builds, not tried with Core.
+    if (-not (Test-PwshFromPwsh)) { return }
+    throw @"
+pwsh-from-pwsh invocation is not supported. This combination has produced ISOs that fail
+Setup product-key validation on Windows 11 25H2 (mechanism unknown; build output is
+content-identical to working invocations).
+
+Workarounds:
+  1. Run from cmd.exe:               cmd /c pwsh -ExecutionPolicy Bypass -NoProfile -File $Script [args]
+  2. Run from Windows PowerShell:    powershell -ExecutionPolicy Bypass -NoProfile -File $Script [args]
+  3. Run via $Script directly from a cmd.exe or PowerShell 5.1 console.
+  4. Use tiny11options.exe, which is not affected.
+"@
+}
+
+function Assert-Tiny11BuildSession {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Script)
+    # For the scripts that the launcher starts, as administrator and in Windows PowerShell. Someone
+    # who runs one by hand would get an unclear error from DISM without the rights.
+    Assert-Tiny11NotPwshFromPwsh -Script $Script
+    if (-not (Test-Administrator)) { throw "$Script needs administrator rights. Open Windows PowerShell with 'Run as administrator' and start it there." }
+}
+
 function Enter-Tiny11BuildLock {
     [CmdletBinding()]
     param(
@@ -461,4 +506,4 @@ function Clear-Tiny11StaleHives {
     }
 }
 
-Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Assert-Tiny11InsideImage, Use-Tiny11ShortPath, Get-Tiny11RealPath, Remove-Tiny11ShortLink, Get-Tiny11TakeownYes, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, ConvertTo-Tiny11MarkerJson, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives
+Export-ModuleMember -Function Resolve-Tiny11HivePath, Get-Tiny11HiveMountKey, Get-Tiny11RegExePath, Get-Tiny11DismExePath, Invoke-Tiny11HostTool, Assert-Tiny11InsideImage, Use-Tiny11ShortPath, Get-Tiny11RealPath, Remove-Tiny11ShortLink, Get-Tiny11TakeownYes, Assert-Tiny11NotPwshFromPwsh, Assert-Tiny11BuildSession, Enter-Tiny11BuildLock, Exit-Tiny11BuildLock, Test-Tiny11LegacyQuoting, ConvertTo-Tiny11RegData, ConvertTo-Tiny11MarkerJson, Invoke-RegCommand, Invoke-Tiny11RegExe, Test-Tiny11HiveLoaded, Get-Tiny11RegValueNames, Mount-Tiny11Hive, Dismount-Tiny11Hive, Mount-Tiny11AllHives, Dismount-Tiny11AllHives, Clear-Tiny11StaleHives

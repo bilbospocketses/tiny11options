@@ -63,6 +63,9 @@ try {
     Import-Module (Join-Path $ModulesDir 'Tiny11.Selections.psm1') -Force
     Import-Module (Join-Path $ModulesDir 'Tiny11.Wim.psm1')        -Force -DisableNameChecking
 
+    Assert-Tiny11BuildSession -Script 'tiny11Coremaker-from-config.ps1'
+    # The launcher sends one of the two.
+    if ($ImageIndex -and $Edition) { throw '-ImageIndex and -Edition are mutually exclusive; pick one.' }
     Assert-Tiny11OutputIsNotSource -Source $Source -OutputPath $OutputIso
 
     # Before the log is opened: a second build in the same scratch folder would empty the log

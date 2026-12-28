@@ -127,6 +127,35 @@ Describe "Test-Tiny11WebView2SdkPresent" {
     }
 }
 
+Describe 'The window on a small screen' {
+    It 'has the same minimum size in the app, in its settings and in the window of the scripts' {
+        $root = Split-Path -Parent $PSScriptRoot
+        $xaml = '(?s)<Window .*?\bMinWidth="(\d+)" MinHeight="(\d+)"'
+        $places = [ordered]@{
+            'launcher/MainWindow.xaml'                   = $xaml
+            'launcher/Gui/Settings/UserSettings.cs'      = '(?s)const int MinWidth = (\d+);.*?const int MinHeight = (\d+);'
+            'src/Tiny11.WebView2.psm1'                   = $xaml
+        }
+        $found = foreach ($file in $places.Keys) {
+            $m = [regex]::Match((Get-Content -LiteralPath (Join-Path $root $file) -Raw), $places[$file])
+            "$file $($m.Groups[1].Value) x $($m.Groups[2].Value)"
+        }
+        $found += & (Get-Module Tiny11.WebView2) { "module $MinWindowWidth x $MinWindowHeight" }
+        $found | Should -Be @(@($places.Keys) + 'module' | ForEach-Object { "$_ 640 x 480" })
+    }
+    It 'opens <Expected> with <Case>' -ForEach @(
+        @{ Case = 'nothing saved, on a large screen';                         Saved = @{};                                          Screen = 1920, 1032; Expected = '1200 x 900' }
+        @{ Case = 'nothing saved, on a 1920 x 1080 screen at 150%';           Saved = @{};                                          Screen = 1280, 672;  Expected = '1200 x 672' }
+        @{ Case = 'a size from a larger monitor';                             Saved = @{ windowWidth = 3800; windowHeight = 900 };  Screen = 1920, 1032; Expected = '1920 x 900' }
+        @{ Case = 'a small size that was saved';                              Saved = @{ windowWidth = 800; windowHeight = 600 };   Screen = 1920, 1032; Expected = '800 x 600' }
+        @{ Case = 'a saved size below the minimum';                           Saved = @{ windowWidth = 200; windowHeight = 200 };   Screen = 1920, 1032; Expected = '640 x 480' }
+        @{ Case = 'only the width saved';                                     Saved = @{ windowWidth = 1000 };                      Screen = 1920, 1032; Expected = '1000 x 900' }
+    ) {
+        $size = & (Get-Module Tiny11.WebView2) { param($Saved, $Screen) Get-WindowSize -Settings ([pscustomobject]$Saved) -ScreenWidth $Screen[0] -ScreenHeight $Screen[1] } $Saved $Screen
+        "$($size.Width) x $($size.Height)" | Should -Be $Expected
+    }
+}
+
 Describe "Test-Tiny11WebView2RuntimeInstalled" {
     It "returns true when registry indicates Runtime is installed" {
         Mock -CommandName 'Test-Path'        -MockWith { $true }                                  -ModuleName 'Tiny11.WebView2'

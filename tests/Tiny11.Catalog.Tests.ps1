@@ -14,6 +14,15 @@ Describe "Get-Tiny11Catalog" {
         $cat.Items.Count | Should -Be 0
     }
 
+    It "loads a catalog from a folder with [ ] in its name" {
+        $dir = [System.IO.Directory]::CreateDirectory((Join-Path $script:tmp 'win11 [2026]')).FullName
+        $path = Join-Path $dir 'catalog.json'
+        Set-Content -LiteralPath $path -Value '{"version":1,"categories":[],"items":[]}' -Encoding UTF8
+        $cat = Get-Tiny11Catalog -Path $path
+        $cat.Version | Should -Be 1
+        $cat.Path | Should -Be $path
+    }
+
     It "throws on missing version field" {
         $path = Join-Path $script:tmp 'bad.json'
         Set-Content -Path $path -Value '{"categories":[],"items":[]}' -Encoding UTF8
@@ -133,6 +142,11 @@ Describe "Real catalog file" {
         $catPath = "$PSScriptRoot/../catalog/catalog.json"
         $cat = Get-Tiny11Catalog -Path $catPath
         $cat.Items.Count | Should -BeGreaterThan 0
+    }
+    It "names the local account choice in plain words" {
+        $item = (Get-Tiny11Catalog -Path "$PSScriptRoot/../catalog/catalog.json").Items | Where-Object id -eq 'tweak-bypass-nro'
+        $item.displayName | Should -BeExactly 'Allow a local account during Windows setup'
+        $item.description | Should -BeExactly 'Setup can go on without an internet connection, so you can make a local account.'
     }
 }
 

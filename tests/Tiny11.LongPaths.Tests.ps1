@@ -376,12 +376,12 @@ Describe 'Deep folders under Windows PowerShell 5.1, with the real links, roboco
         It 'finds every command that our scripts call' {
             $own = @{}; $calls = @{}
             $root = Split-Path -Parent $script:src
-            foreach ($f in @(Get-ChildItem -Path "$($script:src)\*.psm1") + @(Get-ChildItem -Path "$root\tiny11*.ps1" -Exclude 'tiny11Coremaker.ps1')) {
+            foreach ($f in @(Get-ChildItem -Path "$($script:src)\*.psm1") + @(Get-ChildItem -Path "$root\tiny11*.ps1")) {
                 $ast = [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$null)
                 foreach ($d in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) { $own[$d.Name] = 1 }
                 foreach ($c in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.CommandAst] }, $true)) { if ($c.GetCommandName()) { $calls[$c.GetCommandName()] = 1 } }
             }
-            # tiny11maker.ps1 calls Get-CimInstance only when it runs under PowerShell 7 itself.
+            # Tiny11.Hives.psm1 calls Get-CimInstance only when it runs under PowerShell 7 itself.
             $names = @($calls.Keys | Where-Object { -not $own[$_] -and $_ -ne 'Get-CimInstance' } | Sort-Object)
             $names | Should -Contain 'Mount-WindowsImage'
             # A parameter that does not exist: the command is looked up and loaded, and then nothing runs.

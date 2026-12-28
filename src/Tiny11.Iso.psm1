@@ -71,6 +71,28 @@ namespace Tiny11
         [DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
         private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint length, uint flags);
 
+        [DllImport("kernel32.dll", EntryPoint = "GetDiskFreeSpaceExW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetDiskFreeSpaceEx(string folder, out ulong available, out ulong total, out ulong free);
+
+        [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool MoveFileEx(string from, string to, uint flags);
+
+        // What this user may still write there. Unlike DriveInfo, also for a share and a drive mounted in a folder.
+        public static ulong FreeBytes(string folder)
+        {
+            ulong available, total, free;
+            if (!GetDiskFreeSpaceEx(folder.TrimEnd('\\') + "\\", out available, out total, out free)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return available;
+        }
+
+        // Puts a file in the place of another one, or leaves both as they are.
+        public static void MoveOver(string from, string to)
+        {
+            if (!MoveFileEx(from, to, 1)) throw new Win32Exception(Marshal.GetLastWin32Error());     // MOVEFILE_REPLACE_EXISTING
+        }
+
         // Null when there is no such file. Throws when Windows does not say.
         public static FileIdentity Read(string path)
         {
@@ -103,10 +125,29 @@ namespace Tiny11
 }
 '@
 
+function Initialize-FileIdentity {
+    if (-not ('Tiny11.FileIdentity' -as [type])) { Add-Type -TypeDefinition $script:FileIdentityCode -ErrorAction Stop }
+}
+
 function Get-FileIdentity {
     param([Parameter(Mandatory)][string]$Path)
-    if (-not ('Tiny11.FileIdentity' -as [type])) { Add-Type -TypeDefinition $script:FileIdentityCode -ErrorAction Stop }
+    Initialize-FileIdentity
     [Tiny11.FileIdentity]::Read($Path)
+}
+
+function Get-FreeSpace {
+    param([Parameter(Mandatory)][string]$Folder)
+    Initialize-FileIdentity
+    [Tiny11.FileIdentity]::FreeBytes($Folder)
+}
+
+function Move-Tiny11FileOver {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Destination)
+    # In one step, so that there is a whole file with that name at every moment. Move-Item -Force
+    # deletes the old file first, and when the move then fails, that one is lost.
+    Initialize-FileIdentity
+    [Tiny11.FileIdentity]::MoveOver($Path, $Destination)
 }
 
 function Test-NoFile {
@@ -247,6 +288,57 @@ function Assert-Tiny11IsoOutsideWorkDir {
     }
 }
 
+function Get-SourceSize {
+    param([Parameter(Mandatory)][string]$Source)
+    # The size of the ISO file, or what is on the drive.
+    $resolved = Resolve-Tiny11Source -InputPath $Source
+    if ($resolved.IsoPath) { return ([System.IO.FileInfo]$resolved.IsoPath).Length }
+    $drive = [System.IO.DriveInfo]$resolved.DriveLetter
+    $drive.TotalSize - $drive.TotalFreeSpace
+}
+
+function Test-SameVolume {
+    param([Parameter(Mandatory)][string]$Folder, [Parameter(Mandatory)][string]$Other)
+    # $Other may not exist yet; then its nearest folder that does.
+    while ($Other -and -not [System.IO.Directory]::Exists($Other)) { $Other = [System.IO.Path]::GetDirectoryName($Other) }
+    if (-not $Other) { return $false }
+    (Get-FileIdentity -Path $Folder).Serial -eq (Get-FileIdentity -Path $Other).Serial
+}
+
+function Assert-Tiny11OutputSpace {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$OutputPath, [Parameter(Mandatory)][string]$TreeDir)
+    # An earlier ISO at the output path stays until the new one is finished, so the drive needs room
+    # for both. Called before anything is changed: at the end it would cost the whole build.
+    #
+    # How large the new ISO gets is not known yet. The size of the source stands for it: a build only
+    # takes things away, and Fast build, which compresses less, ends near the size of the source.
+    # $TreeDir is the folder with the files of the new ISO. They are as large as the ISO itself and
+    # still there when it is written, so on the same drive they count too.
+    $output = [System.IO.Path]::GetFullPath((Resolve-FullPath -Path $OutputPath))
+    if (-not [System.IO.File]::Exists($output)) { return }
+    $folder = [System.IO.Path]::GetDirectoryName($output)
+    try {
+        $need = [double](Get-SourceSize -Source $Source)
+        $free = [double](Get-FreeSpace -Folder $folder)
+        $sameDrive = Test-SameVolume -Folder $folder -Other $TreeDir
+        if ($sameDrive) { $need = 2 * $need }
+        if ($free -lt $need) {
+            # What the build clears before it writes: the half of an ISO, and the files of an earlier build.
+            if ([System.IO.File]::Exists("$output.partial")) { $free += ([System.IO.FileInfo]"$output.partial").Length }
+            if ($sameDrive -and [System.IO.Directory]::Exists($TreeDir)) { Get-ChildItem -LiteralPath $TreeDir -Recurse -Force -File -ErrorAction Stop | ForEach-Object { $free += $_.Length } }
+        }
+    } catch {
+        # Not worth stopping a build: without room, the last step fails and the earlier ISO stays.
+        Write-Warning "Whether there is room for the new ISO beside the earlier one, '$output', could not be found out: $($_.Exception.GetBaseException().Message.TrimEnd('.')). The earlier one stays until the new one is finished."
+        return
+    }
+    if ($free -ge $need) { return }
+    $gb = { param($Bytes, $Round) ([math]::$Round($Bytes / 1GB * 10) / 10).ToString('0.0', [cultureinfo]::InvariantCulture) }
+    $why = if ($sameDrive) { ', because the scratch folder is on the same drive' }
+    throw "There is not enough room for the new ISO beside the earlier one, '$output', which stays until the new one is finished. The build needs about $(& $gb $need 'Ceiling') GB of free space in '$folder'$why, and there are $(& $gb $free 'Floor') GB. Make room, move or delete the earlier ISO, or choose another output path. Nothing was changed."
+}
+
 function Get-Tiny11VolumeForImage {
     [CmdletBinding()]
     param([Parameter(Mandatory)] $DiskImage)
@@ -298,15 +390,22 @@ function Dismount-Tiny11Source {
     if ($existing -and $existing.Attached) { Dismount-DiskImage -ImagePath $IsoPath | Out-Null }
 }
 
+function Get-Tiny11SourceImage {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$DriveLetter)
+    # The one image file that a build can work on. A second one would be copied into the ISO as it
+    # is, and Windows Setup could install that.
+    $files = @('install.wim', 'install.esd', 'install.swm' | Where-Object { Test-Path -LiteralPath "${DriveLetter}:\sources\$_" })
+    if (-not $files.Count) { throw "Drive ${DriveLetter}: does not contain sources\install.wim or install.esd" }
+    if ($files.Count -gt 1) { throw "The source has more than one Windows image in its 'sources' folder: $($files -join ' and '). A build changes only one of them, and the ISO could still install the other, with all its apps. Use an original ISO from Microsoft, or a source with only one of these files." }
+    if ($files[0] -eq 'install.swm') { throw "The Windows image of the source is split into parts (sources\install.swm and others), and a build cannot work on those. Use an original ISO from Microsoft, which has one install.wim or install.esd." }
+    "${DriveLetter}:\sources\$($files[0])"
+}
+
 function Get-Tiny11Editions {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$DriveLetter)
-    $wim = "${DriveLetter}:\sources\install.wim"
-    $esd = "${DriveLetter}:\sources\install.esd"
-    $imgPath = if (Test-Path $wim) { $wim } elseif (Test-Path $esd) { $esd } else {
-        throw "Drive ${DriveLetter}: does not contain sources\install.wim or install.esd"
-    }
-    Get-WindowsImage -ImagePath $imgPath
+    Get-WindowsImage -ImagePath (Get-Tiny11SourceImage -DriveLetter $DriveLetter)
 }
 
 function Resolve-Tiny11ImageIndex {
@@ -341,4 +440,4 @@ function Assert-Tiny11ImageIndex {
     throw "The source has no edition with index $ImageIndex. Available editions: $known"
 }
 
-Export-ModuleMember -Function Resolve-Tiny11Source, Assert-Tiny11OutputIsNotSource, Assert-Tiny11IsoOutsideWorkDir, Mount-Tiny11Source, Dismount-Tiny11Source, Get-Tiny11Editions, Get-Tiny11VolumeForImage, Resolve-Tiny11ImageIndex, Assert-Tiny11ImageIndex
+Export-ModuleMember -Function Resolve-Tiny11Source, Assert-Tiny11OutputIsNotSource, Assert-Tiny11IsoOutsideWorkDir, Assert-Tiny11OutputSpace, Move-Tiny11FileOver, Mount-Tiny11Source, Dismount-Tiny11Source, Get-Tiny11SourceImage, Get-Tiny11Editions, Get-Tiny11VolumeForImage, Resolve-Tiny11ImageIndex, Assert-Tiny11ImageIndex

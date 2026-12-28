@@ -57,10 +57,40 @@ function Get-ApplyPlan {
     }
 }
 
+function Get-ItemName {
+    param($Item)
+    if ($Item -is [hashtable]) { $Item['displayName'] } elseif ($Item.PSObject.Properties['displayName']) { $Item.displayName } else { $Item.id }
+}
+
 function Write-ApplyProgress {
     param($Item, [int]$Number, [int]$Total, [int]$Percent, [scriptblock]$ProgressCallback)
-    $displayName = if ($Item -is [hashtable]) { $Item['displayName'] } elseif ($Item.PSObject.Properties['displayName']) { $Item.displayName } else { $Item.id }
-    & $ProgressCallback @{ phase='apply'; step="$Number of $Total : $displayName"; percent=$Percent; itemId=$Item.id }
+    & $ProgressCallback @{ phase='apply'; step="$Number of $Total : $(Get-ItemName -Item $Item)"; percent=$Percent; itemId=$Item.id }
+}
+
+function Write-AbsentApp {
+    # A selected app that is not in the image leaves nothing to remove. That is normal, the catalog
+    # names apps of many versions of Windows, so all of them go into one line of the log. Not normal
+    # is an app that Microsoft has renamed: it stays, and without a word nobody would know.
+    param($Items, $Catalog, [string[]]$Packages, [scriptblock]$ProgressCallback, [int]$Percent)
+    $absent = @(foreach ($item in $Items) {
+        foreach ($action in $item.actions) {
+            if ($action.type -ne 'provisioned-appx' -or @(Find-ProvisionedAppxPackage -Action $action -Packages $Packages).Count) { continue }
+            [pscustomobject]@{ Name = Get-ItemName -Item $item; Package = $action.packagePrefix }
+        }
+    })
+    if (-not $absent.Count) { return }
+    & $ProgressCallback @{ phase='apps-absent'; step="Selected, but not in this edition of Windows ($($absent.Count)): $($absent.Package -join ', ')"; percent=$Percent }
+
+    # Renamed so far: the publisher's part, as from Microsoft.Windows.CrossDevice to
+    # MicrosoftWindows.CrossDevice. An app the catalog names itself is no new name.
+    $known = @(foreach ($item in $Catalog.Items) { foreach ($action in $item.actions) { if ($action.type -eq 'provisioned-appx') { $action.packagePrefix } } })
+    $unknown = @($Packages | ForEach-Object { ($_ -split '_')[0] } | Where-Object { $_ -notin $known } | Select-Object -Unique)
+    foreach ($a in $absent) {
+        foreach ($there in $unknown) {
+            if (($there -split '\.')[-1] -ne ($a.Package -split '\.')[-1]) { continue }
+            Write-Warning "'$($a.Name)' ($($a.Package)) is not in this image, but $there is. It may be the same app under a new name, and it is not removed."
+        }
+    }
 }
 
 function Invoke-Tiny11AppRemoval {
@@ -74,6 +104,8 @@ function Invoke-Tiny11AppRemoval {
         [Parameter(Mandatory)][hashtable]$ResolvedSelections,
         [Parameter(Mandatory)][string]$ScratchDir,
         [Parameter(Mandatory)][scriptblock]$ProgressCallback,
+        # What the user can do about an app that does not go. Standard and Core differ there.
+        [Parameter(Mandatory)][string]$WayOut,
         [int]$PercentFrom = 0,
         [int]$PercentTo = 100
     )
@@ -88,11 +120,16 @@ function Invoke-Tiny11AppRemoval {
     if (-not $before.Count) {
         throw "DISM lists no app at all in this image, so none of the $($items.Count) selected app removals could be done. If this edition of Windows really comes without apps, only a Standard build with none of those items selected can build it."
     }
+    Write-AbsentApp -Items $items -Catalog $Catalog -Packages $before -ProgressCallback $ProgressCallback -Percent $PercentFrom
     $i = 0
     foreach ($item in $items) {
         $i++
         Write-ApplyProgress -Item $item -Number $i -Total ($items.Count + $plan.Other.Count) -Percent ($PercentFrom + [int](($PercentTo - $PercentFrom) * $i / $items.Count)) -ProgressCallback $ProgressCallback
-        foreach ($action in $item.actions) { if ($action.type -eq 'provisioned-appx') { Invoke-Tiny11Action -Action $action -ScratchDir $ScratchDir } }
+        foreach ($action in $item.actions) {
+            if ($action.type -ne 'provisioned-appx') { continue }
+            try { Invoke-Tiny11Action -Action $action -ScratchDir $ScratchDir }
+            catch { throw "'$(Get-ItemName -Item $item)' could not be removed from the image. $WayOut DISM said: $($_.Exception.Message)" }
+        }
     }
     # What DISM reports as removed is looked at again: the ISO must not be called complete with a
     # selected app in it. An app this edition never had is in neither list.
@@ -100,7 +137,7 @@ function Invoke-Tiny11AppRemoval {
     $after = @(Get-ProvisionedAppxPackagesFromImage -ScratchDir $ScratchDir)
     $actions = @(foreach ($item in $items) { $item.actions | Where-Object { $_.type -eq 'provisioned-appx' } })
     $left = @(foreach ($action in $actions) { Find-ProvisionedAppxPackage -Action $action -Packages $after })
-    if ($left.Count) { throw "Selected for removal, but still in the image after DISM reported success: $($left -join ', ')" }
+    if ($left.Count) { throw "Selected for removal, but still in the image after DISM reported success: $($left -join ', '). $WayOut" }
     # That says something only when the second list is whole: every app that was to stay must be in it.
     $chosen = @(foreach ($action in $actions) { Find-ProvisionedAppxPackage -Action $action -Packages $before })
     $missing = @($before | Where-Object { $_ -notin $chosen -and $_ -notin $after })

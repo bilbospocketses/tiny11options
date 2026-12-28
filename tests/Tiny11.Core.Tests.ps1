@@ -236,7 +236,8 @@ Describe 'Get-Tiny11CoreRegistryTweaks' {
     }
 
     It 'add ops have Type and Value fields; delete ops do not require Value' {
-        $adds = $script:tweaks | Where-Object Op -eq 'add'
+        $adds = @($script:tweaks | Where-Object Op -eq 'add')
+        $adds.Count | Should -BeGreaterThan 0 -Because 'without an add op this test checks nothing'
         foreach ($a in $adds) {
             $a.PSObject.Properties.Name | Should -Contain 'Type'
             $a.PSObject.Properties.Name | Should -Contain 'Value'
@@ -548,6 +549,14 @@ Describe 'Invoke-Tiny11CoreImageExport' {
                 ($Arguments -join ' ') -match '/Compress:max'
             }
         }
+    }
+
+    It 'has DISM check the integrity of what it exports, as a Standard build does: <Compress>' -ForEach @(@{ Compress = 'max' }, @{ Compress = 'fast' }, @{ Compress = 'recovery' }) {
+        $script:sent = $null
+        Mock -ModuleName Tiny11.Core Invoke-CoreDism { $script:sent = $Arguments; @{ ExitCode = 0; Output = '' } }
+        Invoke-Tiny11CoreImageExport -SourceImageFile 'C:\source\install.wim' -DestinationImageFile 'C:\source\install2.wim' -SourceIndex 1 -Compress $Compress
+        $script:sent | Should -Contain '/CheckIntegrity'
+        $script:sent | Should -Contain "/Compress:$Compress"
     }
 
     It 'invokes DISM /Export-Image with /Compress:recovery' {

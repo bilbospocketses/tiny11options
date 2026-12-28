@@ -194,23 +194,23 @@ Describe 'ui/app.js -- cleanup wiring' {
         }
     }
 
-    Context 'build-error header polish -- "Build cancelled" vs "Build failed"' {
-        It 'detects cancel by matching "cancelled by user" in the message' {
-            $script:content | Should -Match "msg\.type === 'build-error'[\s\S]{0,1500}wasCancelled[\s\S]{0,200}'cancelled by user'"
+    Context 'build-error header polish -- "Build canceled" vs "Build failed"' {
+        It 'detects cancel by matching "canceled by user" in the message' {
+            $script:content | Should -Match "msg\.type === 'build-error'[\s\S]{0,1500}wasCanceled[\s\S]{0,200}'canceled by user'"
         }
 
-        It 'renders "Build cancelled" header when cancelled, "Build failed" otherwise' {
-            $script:content | Should -Match "wasCancelled\s*\?\s*'Build cancelled'\s*:\s*'Build failed'"
+        It 'renders "Build canceled" header when canceled, "Build failed" otherwise' {
+            $script:content | Should -Match "wasCanceled\s*\?\s*'Build canceled'\s*:\s*'Build failed'"
         }
 
-        It 'omits the duplicate message paragraph when cancelled (header already says it)' {
+        It 'omits the duplicate message paragraph when canceled (header already says it)' {
             # v1.0.10: v1.0.9 moved the error render path from inline build-error
             # handler code into renderErrorCard which reads state.buildError
             # (aliased `const e = state.buildError`). The gating became
-            # `if (!e.wasCancelled && e.message) { ... el('p', null, e.message) }`.
+            # `if (!e.wasCanceled && e.message) { ... el('p', null, e.message) }`.
             # Behaviour is preserved; regex updated to match `<identifier>.message`
             # rather than the pre-v1.0.9 `p.message` literal.
-            $script:content | Should -Match 'if\s*\(\s*!\w+\.wasCancelled[^)]*\)\s*\{[\s\S]{0,200}\.message'
+            $script:content | Should -Match 'if\s*\(\s*!\w+\.wasCanceled[^)]*\)\s*\{[\s\S]{0,200}\.message'
         }
     }
 

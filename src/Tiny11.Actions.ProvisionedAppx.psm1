@@ -30,7 +30,12 @@ function Get-ProvisionedAppxPackagesFromImage {
 function Invoke-DismRemoveAppx {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$ScratchDir, [Parameter(Mandatory)][string]$PackageName)
-    $result = Invoke-Tiny11HostTool -Name 'dism.exe' -Arguments @('/English', "/image:$ScratchDir", '/Remove-ProvisionedAppxPackage', "/PackageName:$PackageName")
+    foreach ($try in 1, 2) {
+        $result = Invoke-Tiny11HostTool -Name 'dism.exe' -Arguments @('/English', "/image:$ScratchDir", '/Remove-ProvisionedAppxPackage', "/PackageName:$PackageName")
+        # 32: another program, a virus scanner for example, has a file of the image open. Often only for a moment.
+        if ($result.ExitCode -ne 32 -or $try -eq 2) { break }
+        Start-Sleep -Seconds 3
+    }
     if ($result.ExitCode -ne 0) { throw "dism /Remove-ProvisionedAppxPackage failed for $PackageName (exit $($result.ExitCode)): $($result.Output -join ' ')" }
     if ($script:packageCache.ContainsKey($ScratchDir)) {
         $null = $script:packageCache[$ScratchDir].Remove($PackageName)

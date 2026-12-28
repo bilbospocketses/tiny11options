@@ -62,7 +62,9 @@ jobs:
 
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          # Pinned via global.json (SDK 10.0.203 + rollForward: latestPatch).
+          # Pinned via global.json (rollForward: latestPatch). The app carries the .NET
+          # runtime of this SDK, so an old pin ships an old runtime: Microsoft ends each
+          # 10.0.Nxx series after a few months. Dependabot (dotnet-sdk) proposes the next one.
           # Avoids the runner pulling an SDK whose matching runtime pack
           # isn't on nuget.org yet (hit on 2026-05-12 v0.99.1-unsigned-smoke
           # validation run: SDK 10.0.8xx requested Microsoft.NETCore.App.Runtime.win-x64 10.0.8

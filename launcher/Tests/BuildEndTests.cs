@@ -18,7 +18,7 @@ namespace Tiny11Options.Launcher.Tests;
 /// becomes of the source ISO, of the cleanup and of the window.
 public sealed class BuildEndTests : IDisposable
 {
-    private const string Canceled = "Build cancelled by user.";  // spelling: allow
+    private const string Canceled = "Build canceled by user.";
 
     private readonly string _scratch = Directory.CreateTempSubdirectory("tiny11-build-end-").FullName;
     private readonly string _iso;
@@ -54,11 +54,11 @@ public sealed class BuildEndTests : IDisposable
     }
 
     // With work folders, so that a cleanup has something to do.
-    private async Task StartAsync(BuildHandlers build)
+    private async Task StartAsync(BuildHandlers build, string outputIso = @"D:\out.iso")
     {
         await build.HandleAsync("start-build", new JsonObject
         {
-            ["source"] = _iso, ["outputIso"] = @"D:\out.iso", ["scratchDir"] = _scratch, ["edition"] = 1, ["coreMode"] = true,
+            ["source"] = _iso, ["outputIso"] = outputIso, ["scratchDir"] = _scratch, ["edition"] = 1, ["coreMode"] = true,
         });
         foreach (var name in new[] { "mount", "source" })
         {
@@ -256,6 +256,46 @@ public sealed class BuildEndTests : IDisposable
         Assert.Empty(_unmounted);
         Assert.False(_build.IsBuilding);
         Assert.False(_closed.Task.IsCompleted);
+    }
+
+    // --- what a canceled build had written of the ISO ---
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]  // it ends by itself, after a cancel that failed
+    public async Task ACancel_NamesTheIncompleteIsoThatItsBuildLeft(bool stopped)
+    {
+        var output = Path.Combine(_scratch, "tiny11.iso");
+        await StartAsync(_build, output);
+        File.WriteAllText(output + ".partial", "a part");
+        // A build is minutes old by then. The clock of the files can be some milliseconds behind the one of the program.
+        File.SetLastWriteTimeUtc(output + ".partial", DateTime.UtcNow.AddMinutes(10));
+        _starter.Child.CanBeStopped = stopped;
+        var reply = await _build.HandleAsync("cancel-build", null);
+        if (!stopped)
+        {
+            _starter.Child.Exit(1);
+            await UntilAsync(() => !_build.IsBuilding);
+        }
+
+        var payload = stopped ? reply!.Payload! : Assert.Single(_sent)["payload"]!;
+        Assert.Equal((Canceled, output + ".partial"), (payload["message"]!.ToString(), payload["partialIso"]?.ToString()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]  // from an earlier build: a complete ISO that could not get its name is kept under it
+    public async Task ACancelBeforeTheIsoIsWritten_NamesNoFile(bool earlier)
+    {
+        var output = Path.Combine(_scratch, "tiny11.iso");
+        if (earlier)
+        {
+            File.WriteAllText(output + ".partial", "a whole ISO");
+            File.SetLastWriteTimeUtc(output + ".partial", DateTime.UtcNow.AddHours(-1));
+        }
+        await StartAsync(_build, output);
+        var reply = await _build.HandleAsync("cancel-build", null);
+        Assert.Equal(("build-error", null), (reply!.Type, reply.Payload!["partialIso"]));
     }
 
     // --- another build runs ---

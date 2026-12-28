@@ -4,7 +4,7 @@
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="tiny11options"
         Width="1200" Height="900"
-        MinWidth="1000" MinHeight="750"
+        MinWidth="640" MinHeight="480"
         WindowStartupLocation="CenterScreen">
     <Grid>
         <wv2:WebView2 x:Name="WebView" />

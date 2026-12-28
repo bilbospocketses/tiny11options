@@ -57,6 +57,9 @@ try {
     Import-Module (Join-Path $ModulesDir 'Tiny11.Iso.psm1')        -Force
     Import-Module (Join-Path $ModulesDir 'Tiny11.Worker.psm1')     -Force
 
+    Assert-Tiny11BuildSession -Script 'tiny11maker-from-config.ps1'
+    # The launcher sends one of the two.
+    if ($ImageIndex -and $Edition) { throw '-ImageIndex and -Edition are mutually exclusive; pick one.' }
     Assert-Tiny11OutputIsNotSource -Source $Source -OutputPath $OutputIso
 
     # PORTED: tiny11maker.ps1:126 -- Get-Tiny11Catalog expects the catalog.json

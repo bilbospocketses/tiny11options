@@ -231,3 +231,32 @@ Describe '<Name> and the marker function' -ForEach @(
         $text.ToString() -split '\r?\n' | Where-Object { $_ } | Select-Object -Unique | Should -Be 'from the shared function'
     }
 }
+
+Describe 'What a build script needs from the PowerShell that runs it' {
+    BeforeAll { Import-Tiny11Module -Name 'Tiny11.Hives' }
+    It 'knows a pwsh that pwsh started: <Parent>, <Edition>' -ForEach @(
+        @{ Parent = 'pwsh';       Edition = 'Core';    Is = $true }
+        @{ Parent = 'cmd';        Edition = 'Core';    Is = $false }
+        @{ Parent = 'pwsh';       Edition = 'Desktop'; Is = $false }
+        @{ Parent = 'not to be found'; Edition = 'Core'; Is = $false }
+    ) {
+        InModuleScope Tiny11.Hives -Parameters $_ {
+            param($Parent, $Edition, $Is)
+            $PSVersionTable = @{ PSEdition = $Edition }
+            function Get-CimInstance { [CmdletBinding()] param($ClassName, $Filter) if ($Filter -eq "ProcessId=$PID") { [pscustomobject]@{ ParentProcessId = 4711 } } }
+            function Get-Process { [CmdletBinding()] param($Id) if ($Id -ne 4711 -or $Parent -like 'not*') { throw 'no such process' }; [pscustomobject]@{ ProcessName = $Parent } }
+            Test-PwshFromPwsh | Should -Be $Is
+        }
+    }
+    It 'lets an administrator in Windows PowerShell pass, and names the script to everyone else' {
+        Mock -ModuleName Tiny11.Hives Test-PwshFromPwsh { $script:pwsh }
+        Mock -ModuleName Tiny11.Hives Test-Administrator { $script:admin }
+        $script:pwsh = $false; $script:admin = $true
+        { Assert-Tiny11BuildSession -Script 'x.ps1' } | Should -Not -Throw
+        $script:admin = $false
+        { Assert-Tiny11BuildSession -Script 'x.ps1' } | Should -Throw -ExpectedMessage 'x.ps1 needs administrator rights*'
+        { Assert-Tiny11NotPwshFromPwsh -Script 'x.ps1' } | Should -Not -Throw     # tiny11maker.ps1 elevates itself
+        $script:pwsh = $true
+        { Assert-Tiny11BuildSession -Script 'x.ps1' } | Should -Throw -ExpectedMessage 'pwsh-from-pwsh invocation is not supported*-File x.ps1 *'
+    }
+}

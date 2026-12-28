@@ -1,14 +1,14 @@
 using System;
 using System.IO;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 
 namespace Tiny11Options.Launcher.Gui.Settings;
 
 public class UserSettings
 {
-    public const int MinWidth = 1000;
-    public const int MinHeight = 750;
+    // As in MainWindow.xaml and src/Tiny11.WebView2.psm1. A 1920 x 1080 screen at 200% has room for 960 x 492.
+    public const int MinWidth = 640;
+    public const int MinHeight = 480;
 
     public int WindowWidth { get; set; } = 1200;
     public int WindowHeight { get; set; } = 900;
@@ -22,15 +22,26 @@ public class UserSettings
     /// so we track per-user state instead — strictly an upgrade in UX).
     public string LastProfilePath { get; set; } = "";
 
-    [JsonIgnore]
-    public static string DefaultPath =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "tiny11options", "settings.json");
+    public static UserSettings Load() => Load(DataFolder.Settings, DataFolder.OldSettings);
 
-    public static UserSettings Load(string? path = null)
+    /// Takes the settings over from the old place when there are none at the new one yet.
+    internal static UserSettings Load(string path, string oldPath)
     {
-        path ??= DefaultPath;
+        if (!File.Exists(path) && File.Exists(oldPath))
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                WholeFile.Write(path, path + ".tmp", File.ReadAllText(oldPath));
+            }
+            // Read where they are. The next save, or the next start, puts them in the new place.
+            catch { path = oldPath; }
+        }
+        return Load(path);
+    }
+
+    public static UserSettings Load(string path)
+    {
         if (!File.Exists(path)) return new UserSettings();
 
         try
@@ -49,16 +60,13 @@ public class UserSettings
 
     public void Save(string? path = null)
     {
-        path ??= DefaultPath;
+        path ??= DataFolder.Settings;
         var dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
         var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-        // Written beside the old file and then put in its place, so a crash cannot leave half a file, which would
-        // read as "no settings".
-        var temporary = path + ".tmp";
-        File.WriteAllText(temporary, json);
-        File.Move(temporary, path, overwrite: true);
+        // As a whole: half a file would read as "no settings".
+        WholeFile.Write(path, path + ".tmp", json);
     }
 
     /// Reduces the window size to the screen it opens on.

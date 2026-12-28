@@ -65,10 +65,27 @@ Describe "Mount-Tiny11Source / Get-Tiny11Editions" {
         $r.DriveLetter | Should -Be 'E'; $r.MountedByUs | Should -BeFalse
     }
     It "enumerates editions from install.wim" {
-        Mock -CommandName 'Test-Path' -MockWith { $true } -ModuleName 'Tiny11.Iso'
+        Mock -CommandName 'Test-Path' -MockWith { "$LiteralPath$Path" -eq 'F:\sources\install.wim' } -ModuleName 'Tiny11.Iso'
         $editions = Get-Tiny11Editions -DriveLetter 'F'
         $editions.Count | Should -Be 2
         $editions[1].ImageIndex | Should -Be 6; $editions[1].ImageName | Should -Be 'Windows 11 Pro'
+    }
+    It "enumerates editions from install.esd when that is the only image" {
+        Mock -CommandName 'Test-Path' -MockWith { "$LiteralPath$Path" -eq 'F:\sources\install.esd' } -ModuleName 'Tiny11.Iso'
+        @(Get-Tiny11Editions -DriveLetter 'F').Count | Should -Be 2
+        Should -Invoke -CommandName 'Get-WindowsImage' -ModuleName 'Tiny11.Iso' -Times 1 -Exactly -ParameterFilter { $ImagePath -eq 'F:\sources\install.esd' }
+    }
+    It "reads no edition, and says why, from a source with <Files>" -ForEach @(
+        @{ Files = @('install.wim', 'install.esd'); Says = '*more than one Windows image*install.wim and install.esd*could still install the other*' }
+        @{ Files = @('install.wim', 'install.swm'); Says = '*more than one Windows image*install.wim and install.swm*' }
+        @{ Files = @('install.esd', 'install.swm'); Says = '*more than one Windows image*install.esd and install.swm*' }
+        @{ Files = @('install.swm');                Says = '*split into parts*install.swm*' }
+        @{ Files = @('boot.wim');                   Says = 'Drive F: does not contain sources\install.wim or install.esd' }
+    ) {
+        $script:there = @($Files | ForEach-Object { "F:\sources\$_" })
+        Mock -CommandName 'Test-Path' -MockWith { "$LiteralPath$Path" -in $script:there } -ModuleName 'Tiny11.Iso'
+        { Get-Tiny11Editions -DriveLetter 'F' } | Should -Throw -ExpectedMessage $Says
+        Should -Invoke -CommandName 'Get-WindowsImage' -ModuleName 'Tiny11.Iso' -Times 0 -Exactly
     }
 }
 
@@ -428,6 +445,82 @@ Describe 'Two names of a file, by what Windows says about them' {
     It 'refuses, and passes on what Windows said, when a file cannot be asked about' {
         Mock -ModuleName Tiny11.Iso Get-FileIdentity { throw 'Access is denied' }
         { Assert-Tiny11OutputIsNotSource -Source $script:one -OutputPath $script:two } | Should -Throw -ExpectedMessage '*could not be found out: Access is denied. Choose *'
+    }
+}
+
+Describe 'Room for the new ISO beside the earlier one' {
+    BeforeEach {
+        $script:dir = [System.IO.Path]::GetFullPath((New-Item -ItemType Directory -Path (Join-Path $TestDrive ([guid]::NewGuid().ToString()))).FullName)
+        $script:out = Join-Path $script:dir 'tiny11.iso'
+        [System.IO.File]::WriteAllText($script:out, 'the earlier ISO')
+        $script:tree = Join-Path $script:dir 'scratch/tiny11'
+        $script:same = $false; $script:free = 0
+        Mock -ModuleName Tiny11.Iso Get-SourceSize { 5.5GB }
+        Mock -ModuleName Tiny11.Iso Get-FreeSpace { $script:free }
+        Mock -ModuleName Tiny11.Iso Test-SameVolume { $script:same }
+        function Get-Refusal { try { Assert-Tiny11OutputSpace -Source 'C:\w.iso' -OutputPath $script:out -TreeDir $script:tree 3>&1 | ForEach-Object { "warning: $_" } } catch { $_.Exception.Message } }
+    }
+    It 'asks for the size of the source, and for twice that when the scratch folder is on the same drive (<Same>)' -ForEach @(@{ Same = $false; Need = 5.5GB; Says = '5.5' }, @{ Same = $true; Need = 11GB; Says = '11.0' }) {
+        $script:same = $Same
+        $script:free = $Need
+        Get-Refusal | Should -BeNullOrEmpty
+        $script:free = $Need - 1
+        $said = Get-Refusal
+        $said | Should -BeLike "There is not enough room for the new ISO beside the earlier one, '$($script:out)'*needs about $Says GB*in '$($script:dir)'*Nothing was changed."
+        ($said -like '*the scratch folder is on the same drive*') | Should -Be $Same
+        [System.IO.File]::ReadAllText($script:out) | Should -Be 'the earlier ISO'
+    }
+    It 'never says that there is as much as it needs when there is a little less' {
+        $script:free = 5.5GB - 1
+        Get-Refusal | Should -BeLike '*needs about 5.5 GB*there are 5.4 GB*'
+    }
+    It 'asks nothing when there is no earlier ISO' {
+        Remove-Item -LiteralPath $script:out
+        Get-Refusal | Should -BeNullOrEmpty
+        Should -Invoke -ModuleName Tiny11.Iso Get-FreeSpace -Times 0 -Exactly
+    }
+    It 'counts what the build clears first: the files of an earlier build, and a part of an ISO' {
+        New-Item -ItemType Directory -Path (Join-Path $script:tree 'sources') | Out-Null
+        [System.IO.File]::WriteAllText((Join-Path $script:tree 'sources/install.wim'), 'x' * 600)
+        [System.IO.File]::WriteAllText("$($script:out).partial", 'x' * 400)
+        $script:same = $true
+        $script:free = 11GB - 1000
+        Get-Refusal | Should -BeNullOrEmpty
+        $script:free = 11GB - 1001
+        Get-Refusal | Should -BeLike 'There is not enough room*'
+        # On another drive, the files of the earlier build make no room here.
+        $script:same = $false
+        $script:free = 5.5GB - 1000
+        Get-Refusal | Should -BeLike 'There is not enough room*'
+    }
+    It 'lets the build go on, with a warning, when the free space cannot be read' {
+        Mock -ModuleName Tiny11.Iso Get-FreeSpace { throw 'The network path was not found.' }
+        Get-Refusal | Should -BeLike "warning: Whether there is room*'$($script:out)'*could not be found out: The network path was not found. The earlier one stays until the new one is finished."
+    }
+}
+
+Describe 'What the check of the room asks this PC' {
+    It 'takes the size of an ISO file' {
+        $iso = Join-Path $TestDrive 'size.iso'
+        [System.IO.File]::WriteAllText($iso, 'x' * 1234)
+        & (Get-Module Tiny11.Iso) { param($Source) Get-SourceSize -Source $Source } $iso | Should -Be 1234
+    }
+    It 'takes what is on a drive, and what is free in a folder' {
+        $drive = [System.IO.DriveInfo]'C'
+        $used, $free, $same = & (Get-Module Tiny11.Iso) { param($Folder) Get-SourceSize -Source 'C:'; Get-FreeSpace -Folder $Folder; Test-SameVolume -Folder $Folder -Other (Join-Path $Folder 'not/there') } $env:SystemRoot
+        [math]::Abs($used - ($drive.TotalSize - $drive.TotalFreeSpace)) | Should -BeLessThan 1GB     # other programs write too
+        [math]::Abs([double]$free - $drive.AvailableFreeSpace) | Should -BeLessThan 1GB
+        $same | Should -BeTrue
+    }
+    It 'puts one file in the place of another in one step, or leaves both' {
+        $from = Join-Path $TestDrive 'from.iso'; $to = Join-Path $TestDrive 'to [1].iso'
+        [System.IO.File]::WriteAllText($from, 'new'); [System.IO.File]::WriteAllText($to, 'old')
+        $open = [System.IO.File]::Open($to, 'Open', 'Read', 'None')
+        try { { Move-Tiny11FileOver -Path $from -Destination $to } | Should -Throw } finally { $open.Dispose() }
+        [System.IO.File]::ReadAllText($from), [System.IO.File]::ReadAllText($to) | Should -Be @('new', 'old')
+        Move-Tiny11FileOver -Path $from -Destination $to
+        $from | Should -Not -Exist
+        [System.IO.File]::ReadAllText($to) | Should -Be 'new'
     }
 }
 

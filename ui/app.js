@@ -30,7 +30,7 @@ function showUpdateConfirmModal(pending, onInstall) {
 }
 
 // Theme — stored in localStorage (key 'tiny11-theme'). On first run, read system preference.
-// Persistence lives in the WebView2 userdata folder under %LOCALAPPDATA%\tiny11options\webview2-userdata\.
+// Persistence lives in the WebView2 userdata folder, %LOCALAPPDATA%\tiny11options-data\webview2-userdata\.
 function detectSystemTheme() {
     return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
@@ -106,7 +106,7 @@ const state = {
     outputPath: null,
     // v1.0.9: tracks whether outputPath is still the auto-derived value
     // (see buildAutoOutputPath) vs a user-customized one.
-    // autofillOutputPath + syncOutputFilenameToMode only write to outputPath
+    // autofillOutputPath only writes to outputPath
     // when this is true. User input or Browse-result flips it false.
     outputPathIsAuto: true,
     unmountSource: true,
@@ -160,6 +160,7 @@ const state = {
     // The last build left work folders behind: the launcher looks when a build ends. Also true without a mount, as after
     // a cancel during the copy, when gigabytes are there already.
     leftover: false,
+    partialIso: '',  // the incomplete ISO that a canceled build left; no cleanup deletes it, the next build does
     mountDir: null,
     sourceDir: null,
     // Cleanup spinner flow (2026-05-11 redesign): when the user invokes
@@ -171,7 +172,7 @@ const state = {
     // script doesn't race a still-mounted DISM in the build subprocess.
     cleaning: false,
     cleanupStatus: null,
-    beforeBuild: {},  // mountActive, leftover and cleanupStatus, as they were when Build ISO was clicked
+    beforeBuild: {},  // mountActive, leftover, partialIso and cleanupStatus, as they were when Build ISO was clicked
     pendingCleanupAfterCancel: false,
     updateApplying: false,     // from the Install click until the app restarts or the update fails
     updateError: '',
@@ -273,7 +274,7 @@ function updateValidationSpinnerText() {
 
 // v1.0.9: pure helper that computes the auto-derived Output ISO path from
 // scratchDir + coreMode. Returns null when scratchDir is empty (caller
-// should handle / skip). Used by autofillOutputPath + syncOutputFilenameToMode.
+// should handle / skip). Used by autofillOutputPath.
 //
 // The default scratch folder is a hidden place under %LOCALAPPDATA%, so its ISO goes to the user's own
 // "<Documents>\tiny11_outputs". With a scratch folder the user picked, "<X>\my-scratch", it goes beside that folder:
@@ -297,22 +298,18 @@ function buildAutoOutputPath() {
     return parent + sep + filename;
 }
 
-// When the user picks or types a scratch directory, the output ISO path follows (see
+// When the user picks or types a scratch directory, or toggles Core mode, the output ISO path follows (see
 // buildAutoOutputPath) — but only when outputPathIsAuto is true so we never clobber a
-// custom value.
-// v1.0.9: renamed from prefillOutputIfEmpty (post-Task-2 the guard is
-// state.outputPathIsAuto, not state.outputPath emptiness — name now matches).
+// custom value. What is known about the old path goes with it, or its error would block the new one; Step 3 checks
+// that one.
 function autofillOutputPath() {
     if (!state.outputPathIsAuto) return;
     const next = buildAutoOutputPath();
-    if (next !== null) state.outputPath = next;
-}
-
-// When coreMode toggles, swap the default ISO filename if the user hasn't customized it.
-function syncOutputFilenameToMode() {
-    if (!state.outputPathIsAuto) return;
-    const next = buildAutoOutputPath();
-    if (next !== null) state.outputPath = next;
+    if (next === null || next === state.outputPath) return;
+    state.outputPath = next;
+    state.outputError = '';
+    state.outputExists = false;
+    state.validatingOutput = false;  // the answer still to come is for the old path
 }
 
 // A click needs its mousedown and mouseup on the same element. Leaving an edited field saves it between the two, and a
@@ -551,7 +548,8 @@ function renderStep3SummaryCards() {
 
 function renderIdleCtaCard() {
     // After a failed cleanup only while the image is still mounted: the next build clears mere leftovers by itself.
-    const buildDisabled = state.cleaning || (state.cleanupStatus && state.cleanupStatus.kind === 'error') && state.mountActive || state.updateApplying;
+    const buildDisabled = state.cleaning || (state.cleanupStatus && state.cleanupStatus.kind === 'error') && state.mountActive || state.updateApplying
+        || state.validatingOutput || !!state.outputError;  // as on Step 1
     const buildMode = state.coreMode
         ? (state.fastBuild ? 'Core + Fast build' : 'Core')
         : (state.fastBuild ? 'Standard + Fast build' : 'Standard');
@@ -566,7 +564,7 @@ function renderIdleCtaCard() {
             onclick: () => {
                 if (buildDisabled) return;
                 // What the last build and its cleanup left. The launcher can still refuse this one, and then it is still there.
-                state.beforeBuild = { mountActive: state.mountActive, leftover: state.leftover, cleanupStatus: state.cleanupStatus };
+                state.beforeBuild = { mountActive: state.mountActive, leftover: state.leftover, partialIso: state.partialIso, cleanupStatus: state.cleanupStatus };
                 state.building = true;
                 state.buildError = null;
                 state.progress = null;
@@ -578,6 +576,7 @@ function renderIdleCtaCard() {
                 state.pendingCleanupAfterCancel = false;
                 state.mountActive = false;
                 state.leftover = false;
+                state.partialIso = '';
                 renderStep();
                 ps({
                     type: 'start-build',
@@ -732,6 +731,7 @@ function startCleanupFlow() {
 function backToBuild() {
     // The cleanup after a finished build is optional, and this is the user's no.
     if (state.completed) state.leftover = false;
+    state.partialIso = '';
     state.buildError = null;
     state.completed = null;
     state.openFolderError = '';
@@ -753,7 +753,7 @@ function cancelBuildAndCleanup() {
     state.cancelError = '';
     state.cleaning = true;
     state.pendingCleanupAfterCancel = true;
-    state.cleanupStatus = { kind: 'progress', message: 'Cancelling build…' };
+    state.cleanupStatus = { kind: 'progress', message: 'Canceling build…' };
     renderStep();
     ps({ type: 'cancel-build', payload: {} });
 }
@@ -772,6 +772,11 @@ function renderBuildWarnings() {
         el('p', null, warnings.length === 1 ? 'The build gave a warning:' : `The build gave ${warnings.length} warnings:`),
         el('ul', null, warnings.map(text => el('li', null, text)))
     );
+}
+
+function renderPartialIso() {
+    if (!state.partialIso) return null;
+    return el('p', { class: 'log-hint' }, 'An incomplete ISO is still there, and can take up several gigabytes. You can delete it: ', el('code', null, state.partialIso));
 }
 
 // Recipe-only block (no button, no status) used in the in-progress details
@@ -797,7 +802,7 @@ function renderCleanupRecipe() {
     );
 }
 
-// Cleanup section for the build-error / build-cancelled screen. Has a button
+// Cleanup section for the build-error / build-canceled screen. Has a button
 // that triggers startCleanupFlow (which navigates to Step 3 + dispatches the
 // PS script). Status is rendered in Step 3, not here — the user follows the
 // spinner there.
@@ -870,11 +875,11 @@ function renderProgressCard() {
         : (state.edition !== null ? `index ${state.edition}` : '—');
     const buildMode = state.coreMode
         ? (state.fastBuild
-            ? 'Core + Fast build (WinSxS wipe, /Compress:fast on selected edition, no recovery .esd — ~15–30 min faster, modestly larger ISO)'
-            : 'Core (WinSxS wipe + /Compress:max + /Compress:recovery — smallest ISO, slowest build)')
+            ? 'Core, fast build: about 15–30 minutes faster, a little larger ISO'
+            : 'Core: smallest ISO, slowest build')
         : state.fastBuild
-            ? 'Fast build (no recovery compression — output ISO typically 7–8 GB)'
-            : 'Standard (with recovery compression — output ISO roughly 2 GB smaller)';
+            ? 'Fast build: ISO usually 7–8 GB'
+            : 'Standard: ISO about 2 GB smaller';
     const resolved = reconcile();
     const appliedItems = state.catalog.items.filter(i => resolved[i.id].effective === 'apply');
 
@@ -1009,14 +1014,15 @@ function renderErrorCard() {
     const e = state.buildError;
     const cleanupBlock = renderCleanupBlock();
     const children = [
-        el('h2', null, e.wasCancelled ? 'Build cancelled' : 'Build failed'),
+        el('h2', null, e.wasCanceled ? 'Build canceled' : 'Build failed'),
     ];
-    if (!e.wasCancelled && e.message) {
+    if (!e.wasCanceled && e.message) {
         children.push(el('p', null, e.message));
     }
     if (e.logPath) {
         children.push(el('p', { class: 'log-hint' }, 'Full build log: ', el('code', null, e.logPath)));
     }
+    children.push(renderPartialIso());
     children.push(renderBuildWarnings());
     if (cleanupBlock) children.push(cleanupBlock);
     children.push(el('div', { class: 'row' },
@@ -1032,6 +1038,7 @@ function renderBuildStep() {
 
     let card4;
     let leftover = null;
+    let partialIso = null;
     if (state.building) {
         card4 = renderProgressCard();
     } else if (state.completed) {
@@ -1040,12 +1047,14 @@ function renderBuildStep() {
         card4 = renderErrorCard();
     } else {
         card4 = renderIdleCtaCard();
+        partialIso = renderPartialIso();  // "Cancel build & clean up" comes here, and not to the card of the canceled build
         // Still offered here while the last build's image is mounted, for a user who went back or whose cleanup failed.
         if (!state.cleaning) leftover = renderCleanupBlock();
     }
 
     return el('section', { class: 'build step3-stack' },
         banner,
+        partialIso,
         pathsCard,
         modeCard,
         customCard,
@@ -1272,19 +1281,12 @@ function renderSourceStep() {
 
     const errorBanner = el('div', { id: 'src-error', class: 'error-slot', role: 'alert' }, state.sourceError || null);
 
-    // Fast-build hint (mode-aware copy preserved verbatim from v1.0.8).
     const fastBuildHint = state.coreMode
-        ? 'In Core mode, swaps DISM /Export-Image /Compress:max for the much faster ' +
-          '/Compress:fast (XPRESS) in Phase 20, and skips the /Compress:recovery esd ' +
-          'export in Phase 22 entirely. Phase 20 still narrows install.wim to your ' +
-          'selected edition (no edition prompt at install time). Saves roughly 15–30 ' +
-          'minutes per Core build; output ISO is modestly larger. Recommended for VM ' +
-          'testing and iterative Core builds.'
-        : 'Skips DISM /Cleanup-Image and /Export-Image /Compress:recovery. ' +
-          'Saves 25–40 minutes per build. With fast build the output ISO is typically ' +
-          '7–8 GB; leaving fast build off enables recovery compression and shrinks the ' +
-          'ISO by roughly 2 GB. Both produce functionally identical installs. Recommended ' +
-          'for VM testing or iterative builds where ISO size doesn\'t matter.';
+        ? 'Builds about 15–30 minutes faster. The finished ISO is a little larger and still holds ' +
+          'only the edition you chose. Good for testing in a virtual machine.'
+        : 'Builds about 25–40 minutes faster. The finished ISO is about 2 GB larger, usually 7–8 GB. ' +
+          'The Windows you install works the same. Good for testing in a virtual machine. ' +
+          'Fast build changes only the edition you choose: every other edition in the ISO keeps all its apps.';
 
     // Core drawer (renders only when coreMode is on; expands inside right column).
     const coreDrawer = state.coreMode
@@ -1293,6 +1295,9 @@ function renderSourceStep() {
                 'tiny11 Core builds a smaller image, but the output is not serviceable: ' +
                 'no Windows Updates, adding languages, or enabling Windows features after install. ' +
                 'Suitable for VM testing or temporary dev environments — not a daily-driver.'),
+            el('p', { class: 'hint' },
+                'A scheduled task in the installed Windows keeps Windows Update disabled. It runs every minute as SYSTEM, ' +
+                'and is installed even when "Install post-boot cleanup task" is unchecked.'),
             el('label', { class: 'checkbox-label' },
                 el('input', {
                     id: 'enable-net35', type: 'checkbox',
@@ -1463,7 +1468,7 @@ function renderSourceStep() {
                 checked: state.coreMode,
                 onchange: e => {
                     state.coreMode = e.target.checked;
-                    syncOutputFilenameToMode();
+                    autofillOutputPath();
                     renderStep();
                 }
             }),
@@ -1515,7 +1520,7 @@ onPs(msg => {
         state.outputExists = p.exists === true;
         renderStep();
     } else if (msg.type === 'browse-result') {
-        if (!p.path) return; // user cancelled the dialog
+        if (!p.path) return; // user canceled the dialog
         if (p.context === 'source') setSource(p.path);
         else if (p.context === 'scratch') {
             state.scratchDir = p.path;
@@ -1555,8 +1560,9 @@ onPs(msg => {
     }
 });
 
-// The result of a build names the work folders that are still there, if any.
+// The result of a build names the work folders that are still there, if any, and the part of an ISO.
 function noteLeftover(result) {
+    state.partialIso = result.partialIso || '';
     state.leftover = !!result.leftover;
     if (!result.leftover) return;
     state.mountDir = result.leftover.mountDir;
@@ -1614,7 +1620,7 @@ onPs(msg => {
         // stay visible and Card 4 transforms into the error view in place.
         state.buildError = {
             message: p.message || '',
-            wasCancelled: ((p.message || '') + '').toLowerCase().includes('cancelled by user'),
+            wasCanceled: ((p.message || '') + '').toLowerCase().includes('canceled by user'),
             logPath: p.logPath || null,
         };
         state.step = 'build';
@@ -1672,6 +1678,10 @@ onPs(msg => {
         } else if (state.validating && request === 'validate-iso') {
             stopValidationSpinner();
             state.sourceError = message;
+            renderStep();
+        } else if (request === 'validate-output') {
+            // No answer will come, and waiting for it would keep Next and Build ISO disabled.
+            state.validatingOutput = false;
             renderStep();
         } else if (request === 'save-profile' || request === 'load-profile') {
             const verb = request === 'save-profile' ? 'saved' : 'loaded';

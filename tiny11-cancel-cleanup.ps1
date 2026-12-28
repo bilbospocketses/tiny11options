@@ -1,6 +1,6 @@
 # tiny11-cancel-cleanup.ps1 -- Invoked by launcher/Gui/Handlers/CleanupHandlers.cs
 # when the user clicks "Cancel build & clean up" or the cleanup button on the
-# Build cancelled / Build failed screen. Runs the recovery commands documented
+# Build canceled / Build failed screen. Runs the recovery commands documented
 # in renderCleanupBlock (ui/app.js) against the mount/source directories where
 # install.wim was being modified at cancel/failure time.
 #
@@ -26,8 +26,8 @@
 #      reference for a clean DISM unmount.
 #   6. Only after MountDir is confirmed removed: remove SourceDir.
 #
-# Steps 1-3 are best-effort: DISM fails when nothing is mounted, and reg.exe
-# returns non-zero for every "nothing to unload" key. What counts is step 4.
+# Steps 1-3 are best-effort: DISM fails when nothing is mounted, and a hive can
+# be in use. What counts is step 4.
 #
 # Emits JSON markers on STDOUT for line-by-line parsing in CleanupHandlers
 # (same forwarder pattern used by BuildHandlers):
@@ -99,14 +99,13 @@ try {
 
     # Step 1 -- Unload any pipeline-loaded registry hives. The build pipeline
     # `reg load`-s these into HKLM\z* via Mount-Tiny11AllHives (src/Tiny11.Hives.psm1).
-    # If the build was cancelled before Dismount-Tiny11AllHives ran, the host
+    # If the build was canceled before Dismount-Tiny11AllHives ran, the host
     # System process holds NTUSER.DAT / SOFTWARE / SYSTEM / DEFAULT / COMPONENTS
     # open inside MountDir and Remove-Item silently fails on those files.
     Write-Marker 'cleanup-progress' @{ step = 'Unloading host registry hives (zCOMPONENTS / zDEFAULT / zNTUSER / zSOFTWARE / zSYSTEM)'; percent = 5 }
-    foreach ($mountKey in @('zCOMPONENTS','zDEFAULT','zNTUSER','zSOFTWARE','zSYSTEM')) {
-        $null = Invoke-Tiny11RegExe 'unload' "HKLM\$mountKey"
-        # Non-fatal: hive may not be loaded. reg.exe returns non-zero for "not loaded".
-    }
+    # Only what is loaded, with three tries each, as in the builds. A hive that stays is no error yet:
+    # what counts is whether DISM lets go of the image, and step 4 says it then.
+    $hivesLeft = @(Dismount-Tiny11AllHives 3>&1 | ForEach-Object { "$("$_".TrimEnd('.', ' ')). " }) -join ''
 
     # Step 2 -- Unmount the image. Needs install.wim still present in SourceDir.
     Write-Marker 'cleanup-progress' @{ step = "DISM /Unmount-Image /Discard on $MountDir"; percent = 15 }
@@ -125,7 +124,7 @@ try {
         Start-Sleep -Seconds 2
         $null = Invoke-Tiny11HostTool -Name 'dism.exe' -Arguments @('/Cleanup-Mountpoints')
         if (Test-Tiny11ImageMounted -Path $MountDir) {
-            throw "Cleanup partial -- an image is still mounted at '$MountDir' (DISM /Unmount-Image exit $($unmount.ExitCode): $(($unmount.Output | Where-Object { $_.Trim() }) -join ' ')). $rebootRequired"
+            throw "Cleanup partial -- an image is still mounted at '$MountDir' (DISM /Unmount-Image exit $($unmount.ExitCode): $(($unmount.Output | Where-Object { $_.Trim() }) -join ' ')). $hivesLeft$rebootRequired"
         }
     }
 

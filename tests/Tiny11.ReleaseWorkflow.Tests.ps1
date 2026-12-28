@@ -58,6 +58,7 @@ Describe "release.yml conditional-signing guard" {
         # Going through env keeps the surface consistent + avoids template-eval
         # surprises when secrets are absent.
         $signSteps = @($script:steps | Where-Object { $_ -match 'Trusted Signing' })
+        $signSteps.Count | Should -BeGreaterThan 0 -Because 'without a step this test checks nothing'
         foreach ($step in $signSteps) {
             $step | Should -Not -Match '\$\{\{ secrets\.AZURE_'
             $step | Should -Not -Match '\$\{\{ secrets\.TRUSTED_SIGNING_'
@@ -121,7 +122,9 @@ Describe 'release.yml checks (CI-04, CI-05, CI-07)' {
 
     It 'passes the tag name through the environment, never into the script text' {
         # A tag name is input. Pasted into a script, it could run as code.
-        $script:content | Should -Not -Match '\$\{\{ github\.ref_name \}\}'
+        $script:content | Should -Match '\$env:GITHUB_REF_NAME'
+        # The token is the only value of the github context the workflow needs in an expression.
+        @([regex]::Matches($script:content, '\$\{\{\s*github\.[^}]*\}\}').Value | Sort-Object -Unique) | Should -Be @('${{ github.token }}')
     }
 }
 
@@ -144,7 +147,7 @@ Describe 'assert-release-tag.ps1' {
     }
     BeforeEach { Set-Version '1.2.3' '1.2.3.0' }
 
-    It 'accepts <Tag>' -ForEach @(@{ Tag = 'v1.2.3' }, @{ Tag = 'v1.2.3-smoketest' }) {
+    It 'accepts <Tag>' -ForEach @(@{ Tag = 'v1.2.3' }, @{ Tag = 'v1.2.3-smoketest' }, @{ Tag = 'v1.2.3-beta.1' }) {
         $r = Invoke-ReleaseScript -Name 'assert-release-tag.ps1' -Arguments '-Tag', $Tag, '-RepoRoot', $script:repo
         $r.Output | Should -Match 'matches'
         $r.ExitCode | Should -Be 0
@@ -154,6 +157,20 @@ Describe 'assert-release-tag.ps1' {
         $r = Invoke-ReleaseScript -Name 'assert-release-tag.ps1' -Arguments '-Tag', $Tag, '-RepoRoot', $script:repo
         $r.ExitCode | Should -Be 1
         $r.Output | Should -Match '1\.2\.3'
+    }
+
+    It 'refuses <Tag>, which git allows as a tag but a script could run or misread' -ForEach @(
+        @{ Tag = 'v1$(id)' }, @{ Tag = 'v1.2.3-$(id)' }, @{ Tag = "v1.2.3-a'b" }, @{ Tag = 'v1.2.3-a"b' }, @{ Tag = 'v1.2.3-a;b' }, @{ Tag = 'v1.2.3-a`b' }
+    ) {
+        $r = Invoke-ReleaseScript -Name 'assert-release-tag.ps1' -Arguments '-Tag', $Tag, '-RepoRoot', $script:repo
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match ([regex]::Escape("Tag '$Tag' does not match"))
+    }
+
+    It 'refuses an empty tag' {
+        $r = Invoke-ReleaseScript -Name 'assert-release-tag.ps1' -Arguments '-Tag', '', '-RepoRoot', $script:repo
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match "'Tag'"
     }
 
     It 'refuses a manifest that was not bumped with the project' {
@@ -181,12 +198,30 @@ Describe 'assert-release-tag.ps1' {
 }
 
 Describe 'assert-release-assets.ps1' {
+    BeforeAll {
+        $script:licenseFiles = 'lib/app/LICENSE', 'lib/app/THIRD-PARTY-NOTICES.md'
+        function New-FullPackage {
+            param([string[]]$Files, [string]$Text = 'x')
+            $package = Join-Path $script:dist 'tiny11options-1.2.3-full.nupkg'
+            Remove-Item -LiteralPath $package -ErrorAction SilentlyContinue
+            $zip = [System.IO.Compression.ZipFile]::Open($package, 'Create')
+            try {
+                foreach ($file in $Files) {
+                    $writer = [System.IO.StreamWriter]::new($zip.CreateEntry($file).Open())
+                    $writer.Write($Text)
+                    $writer.Dispose()
+                }
+            } finally { $zip.Dispose() }
+        }
+    }
+
     BeforeEach {
         $script:dist = Join-Path $script:work ([guid]::NewGuid().ToString())
         New-Item -ItemType Directory -Path $script:dist -Force | Out-Null
-        foreach ($f in 'tiny11options-1.2.3-full.nupkg', 'tiny11options-win-Setup.exe', 'RELEASES', 'releases.win.json', 'tiny11options-win-Portable.zip') {
+        foreach ($f in 'tiny11options-win-Setup.exe', 'RELEASES', 'releases.win.json', 'tiny11options-win-Portable.zip') {
             Set-Content -LiteralPath (Join-Path $script:dist $f) -Value 'x'
         }
+        New-FullPackage -Files (@('lib/app/tiny11options.exe') + $script:licenseFiles)
     }
 
     It 'accepts one of each' {
@@ -205,6 +240,19 @@ Describe 'assert-release-assets.ps1' {
         (Invoke-ReleaseScript -Name 'assert-release-assets.ps1' -Arguments '-Path', $script:dist).ExitCode | Should -Be 1
         Set-Content -LiteralPath (Join-Path $script:dist 'releases.win.json') -Value 'x'
         Set-Content -LiteralPath (Join-Path $script:dist 'tiny11options-1.2.2-full.nupkg') -Value 'x'
+        (Invoke-ReleaseScript -Name 'assert-release-assets.ps1' -Arguments '-Path', $script:dist).ExitCode | Should -Be 1
+    }
+
+    It 'refuses a package without <_>, and names it' -ForEach 'lib/app/LICENSE', 'lib/app/THIRD-PARTY-NOTICES.md' {
+        $missing = $_
+        New-FullPackage -Files (@('lib/app/tiny11options.exe') + @($script:licenseFiles | Where-Object { $_ -ne $missing }))
+        $r = Invoke-ReleaseScript -Name 'assert-release-assets.ps1' -Arguments '-Path', $script:dist
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match ([regex]::Escape($missing))
+    }
+
+    It 'refuses a package whose license files are empty' {
+        New-FullPackage -Files (@('lib/app/tiny11options.exe') + $script:licenseFiles) -Text ''
         (Invoke-ReleaseScript -Name 'assert-release-assets.ps1' -Arguments '-Path', $script:dist).ExitCode | Should -Be 1
     }
 }

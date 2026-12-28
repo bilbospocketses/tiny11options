@@ -724,7 +724,9 @@ function Invoke-Tiny11CoreNet35Enable {
 
 # The copied source can have an answer file, above all when it is an ISO this app made in Standard
 # mode. When that names an edition by a number other than 1, it cannot fit: a Core ISO has one
-# edition, number 1. Every other answer file stays as it is, a user's own included.
+# edition, number 1. The file that this app wrote up to 1.0.31 goes too: it has no command for the
+# first sign-in, and Windows Setup puts it in the place of Core's own Windows\Panther\unattend.xml.
+# Every other answer file stays as it is, a user's own included.
 # $SourceDir is the copy that becomes the ISO, never the source itself.
 function Remove-UnfitAnswerFile {
     [CmdletBinding()]
@@ -736,17 +738,34 @@ function Remove-UnfitAnswerFile {
         $xml.XmlResolver = $null     # nothing outside the file is read
         $stream = [System.IO.File]::OpenRead($path)
         try { $xml.Load($stream) } finally { $stream.Dispose() }
-        $numbers = @(foreach ($m in $xml.SelectNodes("//*[local-name()='InstallFrom']/*[local-name()='MetaData']")) {
-            $key = $m.SelectSingleNode("*[local-name()='Key']"); $value = $m.SelectSingleNode("*[local-name()='Value']")
-            if ($key -and $value -and $key.InnerText.Trim() -eq '/IMAGE/INDEX') { $value.InnerText.Trim() }
+        # Only numbers in the image file of this ISO count. Without a Path, that is the one an OSImage
+        # means; a DataImage always has a Path. A Path can name another file, or the one of this ISO:
+        # with any drive letter, or relative to the folder Setup runs in, which is \sources.
+        $ofThisIso = '^(([a-z]:)?[\\/])?(\.\.?[\\/])*sources[\\/]install\.(wim|esd|swm)$|^(\.[\\/])?install\.(wim|esd|swm)$'
+        $numbers = @(foreach ($from in $xml.SelectNodes("//*[local-name()='InstallFrom']")) {
+            $node = $from.SelectSingleNode("*[local-name()='Path']")
+            $file = if ($node) { $node.InnerText.Trim() }
+            $isThisIso = if ($file) { $file -match $ofThisIso } else { $from.ParentNode.LocalName -eq 'OSImage' }
+            if (-not $isThisIso) { continue }
+            foreach ($m in $from.SelectNodes("*[local-name()='MetaData']")) {
+                $key = $m.SelectSingleNode("*[local-name()='Key']"); $value = $m.SelectSingleNode("*[local-name()='Value']")
+                if ($key -and $value -and $key.InnerText.Trim() -eq '/IMAGE/INDEX') { $value.InnerText.Trim() }
+            }
         })
+        $settings = @(foreach ($e in $xml.SelectNodes('//*[not(*)]')) { "$($e.LocalName)=$($e.InnerText.Trim())" }) -join ' '
     } catch {
         Write-CoreWarning "The autounattend.xml of the source could not be read ($($_.Exception.GetBaseException().Message.TrimEnd('.'))). It is in the ISO as it was, and Windows Setup may stop at it."
         return
     }
     $other = @($numbers | Where-Object { $_ -match '^\d+$' -and $_ -notmatch '^0*1$' } | Select-Object -Unique)
-    if (-not $other.Count) { return }
+    # Every setting of that file, in its order, and nothing else: one that somebody changed is theirs.
+    $isOld = $settings -cmatch '^HideOnlineAccountScreens=\w+ ConfigureChatAutoInstall=\w+ WillShowUI=OnError Compact=\w+ WillShowUI=OnError Key=/IMAGE/INDEX Value=\d+ Key=$'
+    if (-not $other.Count -and -not $isOld) { return }
     Remove-Item -LiteralPath $path -Force     # files from an ISO are read-only
+    if (-not $other.Count) {
+        Write-CoreWarning 'The source has an autounattend.xml that version 1.0.31 or older of this app wrote. With it, the first-start script of this ISO would not run on a PC that came with Windows, so the file was left out. The source itself was not changed.'
+        return
+    }
     Write-CoreWarning "The source has an autounattend.xml that asks Windows Setup for edition number $($other -join ' and '). This ISO has only number 1, so the file was left out. The source itself was not changed."
 }
 
@@ -773,7 +792,8 @@ function Invoke-Tiny11CoreImageExport {
         "/SourceImageFile:$SourceImageFile",
         "/SourceIndex:$SourceIndex",
         "/DestinationImageFile:$DestinationImageFile",
-        "/Compress:$Compress"
+        "/Compress:$Compress",
+        '/CheckIntegrity'
     )
     if ($result.ExitCode -ne 0) {
         throw "DISM /Export-Image $SourceImageFile -> $DestinationImageFile (Compress:$Compress) failed (exit $($result.ExitCode)): $($result.Output)"
@@ -1012,15 +1032,21 @@ foreach ($svc in $serviceTargets.Keys) {
 # unregistered through the Task Scheduler. Get-ScheduledTask loads a module, which takes too long
 # for every minute, so the registry says first whether there is anything to do.
 $taskTree = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree'
+$taskDefinitions = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks'
 function Get-RegisteredTask {
     # The full names of the tasks at or below a folder; throws when the registry cannot be read.
     # A task has the value Id and a folder has none, so a folder key that stays behind empty, as
-    # it does after its last task is unregistered, counts as nothing.
+    # it does after its last task is unregistered, counts as nothing. So does a name whose Id has
+    # no definition: it cannot start, and the Task Scheduler does not list it. Test-Path
+    # says yes for a definition whose reading is refused, so such a task still counts.
     param([string]$Folder)
     $key = "$taskTree\$Folder"
     if (-not (Test-Path -LiteralPath $key)) { return }
     foreach ($item in Get-ChildItem -LiteralPath $key -Recurse -ErrorAction Stop) {
-        if ($item.GetValue('Id')) { '\' + ($item.Name -split '\\TaskCache\\Tree\\', 2)[1] }
+        $id = $item.GetValue('Id')
+        if ($id -and (Test-Path -LiteralPath "$taskDefinitions\$id")) {
+            '\' + ($item.Name -split '\\TaskCache\\Tree\\', 2)[1]
+        }
     }
 }
 $taskFolders = @(
@@ -1531,6 +1557,7 @@ function Invoke-Tiny11CoreBuildPipeline {
     # Before anything is written: stops when one of the two folders is someone else's, and
     # clears what an earlier build of ours left in them.
     Assert-Tiny11IsoOutsideWorkDir -Source $Source -OutputPath $OutputIso -WorkDir $sourceDir, $mountDir
+    Assert-Tiny11OutputSpace -Source $Source -OutputPath $OutputIso -TreeDir $sourceDir
     Initialize-Tiny11WorkDir -Path $mountDir, $sourceDir
 
     # Again, now that the folders are there: only then does Windows say that a path with another
@@ -1549,6 +1576,7 @@ function Invoke-Tiny11CoreBuildPipeline {
     & $ProgressCallback @{ phase='preflight'; step='Mounting source ISO'; percent=2 }
     $sourceMount = Mount-Tiny11Source -InputPath $Source
     try {
+        $null = Get-Tiny11SourceImage -DriveLetter $sourceMount.DriveLetter     # stops at a source that no build can work on
         & $ProgressCallback @{ phase='preflight'; step='Copying Windows image to scratch'; percent=5 }
         Copy-Item -Path "$($sourceMount.DriveLetter):\*" -Destination $sourceDir -Recurse -Force
     } finally {
@@ -1625,7 +1653,8 @@ function Invoke-Tiny11CoreBuildPipeline {
         # The apps of the catalog, here and not with its other actions in phase 9: before any hive of
         # the image is loaded, see Invoke-Tiny11AppRemoval. Then Core's own list.
         if ($Catalog -and $ResolvedSelections) {
-            Invoke-Tiny11AppRemoval -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $mountDir -ProgressCallback $ProgressCallback -PercentFrom 15 -PercentTo 18
+            Invoke-Tiny11AppRemoval -Catalog $Catalog -ResolvedSelections $ResolvedSelections -ScratchDir $mountDir -ProgressCallback $ProgressCallback -PercentFrom 15 -PercentTo 18 `
+                -WayOut 'Try the build again. To keep the app, build in Standard mode: a Core build always removes it.'
         }
         $appxPrefixes = Get-Tiny11CoreAppxPrefixes
         # A failed listing must stop the build: as an empty list it would remove nothing, and

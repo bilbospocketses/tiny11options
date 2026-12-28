@@ -15,7 +15,8 @@ $RepoRoot = Split-Path -Parent $PSCommandPath
 Import-Module (Join-Path $RepoRoot 'src\Tiny11.Iso.psm1') -Force
 
 try {
-    if (-not (Test-Path -LiteralPath $IsoPath)) { throw "ISO not found: $IsoPath" }
+    # E, E: and E:\ are a drive. As a path, "E" would be a file of that name.
+    if ($IsoPath -notmatch '^[a-zA-Z](:\\?)?$' -and -not (Test-Path -LiteralPath $IsoPath)) { throw "ISO not found: $IsoPath" }
 
     $mountResult = Mount-Tiny11Source -InputPath $IsoPath
     try {

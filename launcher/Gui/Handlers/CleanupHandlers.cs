@@ -9,7 +9,7 @@ using Tiny11Options.Launcher.Subprocess;
 
 namespace Tiny11Options.Launcher.Gui.Handlers;
 
-// Handles the "Run cleanup automatically" button on the Build cancelled /
+// Handles the "Run cleanup automatically" button on the Build canceled /
 // Build failed UI. Spawns powershell.exe against tiny11-cancel-cleanup.ps1
 // with -MountDir and -SourceDir from the JS payload (which JS got from the
 // mount-state build-progress marker the pipeline emits at install.wim mount).

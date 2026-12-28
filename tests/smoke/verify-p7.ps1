@@ -170,7 +170,11 @@ if (-not $SkipTrigger) {
     # LastRunTime is whole seconds: back the mark off 1s so this run's own start time counts.
     $triggeredAt = (Get-Date).AddSeconds(-1)
     try { Start-ScheduledTask -TaskPath $TaskPath -TaskName $TaskName -ErrorAction Stop; $started = $true }
-    catch { Write-Host "  WARN: could not start the task ($($_.Exception.Message)); checking current state." -ForegroundColor Yellow }
+    catch {
+        # Without a run of its own, everything below could pass on what an earlier run left.
+        $failures.Add("trigger : could not start task '$TaskPath$TaskName' ($($_.Exception.Message))")
+        Write-Host "  FAIL: could not start the task ($($_.Exception.Message)); checking current state anyway." -ForegroundColor Red
+    }
     if ($started) {
         # Poll for the event (this run started AND left Running/Queued), never a fixed sleep.
         $deadline = (Get-Date).AddSeconds($TriggerTimeoutSeconds)

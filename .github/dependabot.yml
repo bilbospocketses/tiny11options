@@ -4,7 +4,7 @@
 # (enabled via repo Settings -> Code security and analysis). This file covers
 # routine non-security version bumps.
 #
-# Two ecosystems wired:
+# Three ecosystems wired:
 #   - nuget: covers the .NET 10 dep graph (Velopack, Microsoft.Web.WebView2,
 #     xUnit, Microsoft.NET.Test.Sdk, etc.)
 #     across launcher/tiny11options.Launcher.csproj and
@@ -14,6 +14,8 @@
 #     .github/workflows/. Upstream actions tag new versions periodically;
 #     without this Dependabot would never bump our pins and we would drift on
 #     security fixes shipped in the actions themselves.
+#   - dotnet-sdk: maintains the SDK version in global.json. The app is published
+#     self-contained, so that version decides which .NET runtime users get.
 #
 # Weekly Monday 09:00 ET cadence keeps PR noise manageable for a solo-owned
 # repo. PowerShell modules + Pester pinning are handled out-of-band by the
@@ -43,6 +45,21 @@ updates:
         update-types:
           - "minor"
           - "patch"
+
+  - package-ecosystem: dotnet-sdk
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "09:00"
+      timezone: America/New_York
+    commit-message:
+      prefix: "chore(deps)"
+    # A new major version of .NET is a change of its own, with the target framework.
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
 
   - package-ecosystem: github-actions
     directory: /

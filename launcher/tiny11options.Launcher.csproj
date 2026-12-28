@@ -114,8 +114,51 @@
          SINGLE SOURCE OF TRUTH for the WebView2 version: src/Tiny11.WebView2.psm1
          resolves the SDK path from it (Get-Tiny11WebView2Version), so a routine
          Dependabot bump flows through with no second edit. -->
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4443.33" GeneratePathProperty="true" />
     <PackageReference Include="Velopack" Version="1.2.161" />
   </ItemGroup>
+
+  <!-- THIRD-PARTY-NOTICES.md must name every package whose files go into the app, also one that
+       another package brings along. A new one fails the build here, not first at a release. -->
+  <Target Name="CheckThirdPartyNotices" AfterTargets="ResolvePackageAssets">
+    <PropertyGroup>
+      <_NoticesText>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../THIRD-PARTY-NOTICES.md'))</_NoticesText>
+      <!-- Keeps of each table row "| [Name](link) | ..." the name, and nothing of any other line. -->
+      <_NamedPackages>$([MSBuild]::Unescape($([System.Text.RegularExpressions.Regex]::Replace($(_NoticesText), '(?m)^\| \[([^\]]+)\].*$|^.*$', '$1;'))))</_NamedPackages>
+    </PropertyGroup>
+    <ItemGroup>
+      <_NamedPackage Include="$(_NamedPackages)" />
+      <_ShippedFile Include="@(RuntimeCopyLocalItems);@(NativeCopyLocalItems);@(ResourceCopyLocalItems);@(RuntimeTargetsCopyLocalItems)" />
+      <_ShippedPackage Include="%(_ShippedFile.NuGetPackageId)" />
+      <_UnnamedPackage Include="@(_ShippedPackage)" Exclude="@(_NamedPackage)" />
+    </ItemGroup>
+    <Error Condition="'@(_UnnamedPackage)' != ''" Text="THIRD-PARTY-NOTICES.md does not name: @(_UnnamedPackage, ', '). Add each with its license." />
+  </Target>
+
+  <!-- The license files go beside the exe, where vpk packs them. The versions and Microsoft's own
+       notices come from the packages of this build, so an update of a package cannot leave old ones. -->
+  <Target Name="AddLicenseFiles" AfterTargets="Publish">
+    <PropertyGroup>
+      <_Notices>$(PublishDir)THIRD-PARTY-NOTICES.md</_Notices>
+      <_RuntimePack>@(ResolvedRuntimePack->WithMetadataValue('FrameworkName', 'Microsoft.NETCore.App')->'%(PackageDirectory)')</_RuntimePack>
+      <_Fence>%0a```%0a</_Fence>
+      <_FenceText>%0a%0a```text%0a</_FenceText>
+      <_RuntimeNotices>$([System.IO.File]::ReadAllText('$(_RuntimePack)/THIRD-PARTY-NOTICES.TXT').Trim())</_RuntimeNotices>
+      <_WebViewNotices>$([System.IO.File]::ReadAllText('$(PkgMicrosoft_Web_WebView2)/NOTICE.txt').Trim())</_WebViewNotices>
+    </PropertyGroup>
+    <ItemGroup>
+      <!-- The SDK also lists packages of which nothing is in the app: keep the named ones. -->
+      <_Part Include="@(ResolvedRuntimePack->'%(NuGetPackageId)')" Version="%(NuGetPackageVersion)" />
+      <_Part Include="@(PackageReference)" />
+      <_NotInTheApp Include="@(_Part)" Exclude="@(_NamedPackage)" />
+      <_Part Remove="@(_NotInTheApp)" />
+      <_NoticeLine Include="%0a## Versions in this build%0a" />
+      <_NoticeLine Include="@(_Part->'- %(Identity) %(Version)')" />
+      <_NoticeLine Include="%0a## Notices of the .NET runtime$(_FenceText)$([MSBuild]::Escape($(_RuntimeNotices)))$(_Fence)" />
+      <_NoticeLine Include="## Notices of Microsoft.Web.WebView2$(_FenceText)$([MSBuild]::Escape($(_WebViewNotices)))$(_Fence)" />
+    </ItemGroup>
+    <Copy SourceFiles="$(MSBuildProjectDirectory)/../LICENSE;$(MSBuildProjectDirectory)/../THIRD-PARTY-NOTICES.md" DestinationFolder="$(PublishDir)" />
+    <WriteLinesToFile File="$(_Notices)" Lines="@(_NoticeLine)" Encoding="utf-8" />
+  </Target>
 
 </Project>

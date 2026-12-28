@@ -1,9 +1,9 @@
 Set-StrictMode -Version Latest
+Import-Module "$PSScriptRoot/Tiny11.Selections.psm1"    # Write-Tiny11WholeFile
 
-# Minimum sizes must match the XAML MinWidth/MinHeight below; clamping prevents loading a
-# stale settings.json from a previous build whose minimums were smaller.
-$script:MinWindowWidth  = 1000
-$script:MinWindowHeight = 750
+# As in the XAML below, in launcher/MainWindow.xaml and in launcher/Gui/Settings/UserSettings.cs.
+$script:MinWindowWidth  = 640
+$script:MinWindowHeight = 480
 
 function Get-Tiny11UserSettingsPath {
     Join-Path $env:LOCALAPPDATA 'tiny11options\settings.json'
@@ -28,7 +28,7 @@ function Save-Tiny11UserSettings {
     $dir  = Split-Path -Parent $path
     if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $json = $Settings | ConvertTo-Json -Depth 4
-    [System.IO.File]::WriteAllText($path, $json, [System.Text.UTF8Encoding]::new($false))
+    Write-Tiny11WholeFile -Path $path -Text $json
 }
 
 function Get-Tiny11WebView2Version {
@@ -104,6 +104,19 @@ function Set-Tiny11WizardWindow { param($Window, $WebView) $script:wizardWindow 
 function Get-Tiny11WizardWindow  { $script:wizardWindow }
 function Get-Tiny11WizardWebView { $script:wizardWebView }
 
+function Get-WindowSize {
+    param([Parameter(Mandatory)]$Settings, [Parameter(Mandatory)][double]$ScreenWidth, [Parameter(Mandatory)][double]$ScreenHeight)
+    # The saved size, or 1200 x 900: no larger than the screen it opens on, so that the title bar and the buttons at the
+    # bottom are on it, and no smaller than the minimum.
+    $width = 1200; $height = 900
+    if ($Settings.PSObject.Properties['windowWidth'] -and $Settings.windowWidth) { $width = [double]$Settings.windowWidth }
+    if ($Settings.PSObject.Properties['windowHeight'] -and $Settings.windowHeight) { $height = [double]$Settings.windowHeight }
+    [pscustomobject]@{
+        Width  = [Math]::Max($script:MinWindowWidth, [Math]::Min($width, $ScreenWidth))
+        Height = [Math]::Max($script:MinWindowHeight, [Math]::Min($height, $ScreenHeight))
+    }
+}
+
 function Show-Tiny11Wizard {
     [CmdletBinding()]
     param(
@@ -130,7 +143,7 @@ function Show-Tiny11Wizard {
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         Title="tiny11options" Width="1200" Height="900"
         WindowStartupLocation="CenterScreen"
-        MinWidth="1000" MinHeight="750">
+        MinWidth="640" MinHeight="480">
     <Grid>
         <wv2:WebView2 x:Name="WV"/>
     </Grid>
@@ -142,15 +155,10 @@ function Show-Tiny11Wizard {
     $wv = $window.FindName('WV')
     Set-Tiny11WizardWindow $window $wv
 
-    # Restore previous window size if persisted. Clamp at MinWidth/MinHeight so an old/manual
-    # settings file can't open the window smaller than today's minimums.
-    $userSettings = Get-Tiny11UserSettings
-    if ($userSettings.PSObject.Properties['windowWidth']  -and $userSettings.windowWidth) {
-        $window.Width  = [Math]::Max($script:MinWindowWidth,  [double]$userSettings.windowWidth)
-    }
-    if ($userSettings.PSObject.Properties['windowHeight'] -and $userSettings.windowHeight) {
-        $window.Height = [Math]::Max($script:MinWindowHeight, [double]$userSettings.windowHeight)
-    }
+    $screen = [System.Windows.SystemParameters]::WorkArea
+    $size = Get-WindowSize -Settings (Get-Tiny11UserSettings) -ScreenWidth $screen.Width -ScreenHeight $screen.Height
+    $window.Width = $size.Width
+    $window.Height = $size.Height
 
     # Persist user-resized dimensions on close. WPF reports the restore size in Width/Height
     # even when the window is maximized, so this captures the user's intended size.

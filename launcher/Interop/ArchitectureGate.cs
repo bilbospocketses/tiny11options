@@ -52,8 +52,9 @@ internal static class ArchitectureGate
             "    pwsh -NoProfile -File tiny11maker.ps1 -NonInteractive -Source <iso> -Edition '<edition>' " +
             "-OutputPath <iso-out>\n\n" +
             "Run the command from cmd.exe or Windows PowerShell 5.1, NOT from pwsh,\n" +
-            "to avoid the pwsh-from-pwsh product-key-validation issue on Win11 25H2.\n\n" +
-            "Native arm64 launcher support is tracked as a deferred v1.0.3+ item.";
+            "to avoid the pwsh-from-pwsh product-key-validation issue on Win11 25H2.\n" +
+            "Start that terminal with \"Run as administrator\".\n\n" +
+            "Native arm64 launcher support is tracked as a deferred item.";
     }
 
     /// <summary>Convenience: gate against the current host. Returns null when supported.</summary>

@@ -49,9 +49,9 @@ function Get-Tiny11Catalog {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Path)
 
-    if (-not (Test-Path $Path)) { throw "Catalog file not found: $Path" }
+    if (-not (Test-Path -LiteralPath $Path)) { throw "Catalog file not found: $Path" }
 
-    $raw = Get-Content -Path $Path -Raw -Encoding UTF8
+    $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
     try { $obj = $raw | ConvertFrom-Json } catch { throw "Catalog JSON parse error: $_" }
 
     if (-not $obj.PSObject.Properties.Name.Contains('version')) {
@@ -99,7 +99,7 @@ function Get-Tiny11Catalog {
         Version    = $obj.version
         Categories = @($obj.categories)
         Items      = @($obj.items)
-        Path       = (Resolve-Path $Path).Path
+        Path       = (Resolve-Path -LiteralPath $Path).Path
     }
 }
 

@@ -44,6 +44,22 @@ public class BuildHandlers : IBridgeHandler
         return result;
     }
 
+    // While a build writes the ISO, it has this name (Invoke-Tiny11Oscdimg in src/Tiny11.Worker.psm1).
+    private string _partialIso = "";
+    private DateTime _buildStarted;
+
+    // Stopping the process skips the deletion of that file. Only one that this build has written: a complete ISO that
+    // could not get its name is kept under it too, until the next build writes its own.
+    private JsonObject WithPartialIso(JsonObject result)
+    {
+        try
+        {
+            if (File.Exists(_partialIso) && File.GetLastWriteTimeUtc(_partialIso) >= _buildStarted) result["partialIso"] = _partialIso;
+        }
+        catch { /* the word that the build was canceled matters more */ }
+        return result;
+    }
+
     public IEnumerable<string> HandledTypes => new[] { "start-build", "cancel-build" };
 
     internal TimeSpan StopPatience { get; set; } = TimeSpan.FromSeconds(15);
@@ -86,6 +102,14 @@ public class BuildHandlers : IBridgeHandler
     // Closed in FinishBuildAsync. _logLock serializes the writer threads.
     private StreamWriter? _activeLogWriter;
     private readonly object _logLock = new();
+    private string? _logPath;  // of the running build's log, when it has one
+
+    // The page shows it with the error. Core names a log of its own.
+    private JsonObject WithLogPath(JsonObject error)
+    {
+        if (_logPath is not null) error["logPath"] ??= _logPath;
+        return error;
+    }
 
     /// The tests put a full drive here.
     internal Func<string, FileMode, Stream> OpenLogFile { get; set; } =
@@ -130,7 +154,7 @@ public class BuildHandlers : IBridgeHandler
             return Error(conflict);
         PathValidationHandlers.CreateDefaultOutputFolder(outputIso);
 
-        // Reset per-run flags BEFORE spawning the build process so a prior cancelled
+        // Reset per-run flags BEFORE spawning the build process so a prior canceled
         // run's flag state doesn't bleed into this one. Without the reset,
         // _terminalMarkerSeen=true (set by a prior cancel) would persist and
         // FinishBuildAsync would silently skip on a legitimate post-reset crash.
@@ -145,6 +169,8 @@ public class BuildHandlers : IBridgeHandler
         var installPostBootCleanup = payload?["installPostBootCleanup"]?.GetValue<bool>() ?? true;
         var coreMode = payload?["coreMode"]?.GetValue<bool>() ?? false;
         _workFolders = PathValidationHandlers.BuildFolders(scratchDir, coreMode);
+        _partialIso = outputIso + ".partial";
+        _buildStarted = DateTime.UtcNow;
         var enableNet35 = payload?["enableNet35"]?.GetValue<bool>() ?? false;
         // A13 (v1.0.3): Step 1 "Log build output" checkbox + indented "Append to
         // existing log" checkbox. Default is logging ON / append OFF in the UI;
@@ -199,6 +225,7 @@ public class BuildHandlers : IBridgeHandler
         // Defensive: dispose any leaked writer from a prior failed start
         // before opening a fresh one.
         CloseActiveLog(null);
+        _logPath = null;
         if (logBuildOutput)
         {
             var logPath = BuildLogPathResolver.Resolve(scratchDir);
@@ -215,6 +242,7 @@ public class BuildHandlers : IBridgeHandler
                 if (!string.IsNullOrWhiteSpace(scratchDir))
                     _activeLogWriter.WriteLine($"     scratch={scratchDir}");
                 _activeLogWriter.WriteLine($"     mode={(coreMode ? "Core" : "Standard")}, fastBuild={fastBuild}, postBootCleanup={installPostBootCleanup}, appendLog={appendLog}");
+                _logPath = logPath;
             }
             catch (Exception ex)
             {
@@ -297,7 +325,7 @@ public class BuildHandlers : IBridgeHandler
         return new Bridge.BridgeMessage { Type = "build-error", Payload = Canceled() };
     }
 
-    private JsonObject Canceled() => WithLeftover(new JsonObject { ["message"] = "Build cancelled by user." });  // spelling: allow
+    private JsonObject Canceled() => WithPartialIso(WithLeftover(new JsonObject { ["message"] = "Build canceled by user." }));
 
     private async Task FinishBuildAsync(IChildProcess build, string? configPath)
     {
@@ -321,7 +349,7 @@ public class BuildHandlers : IBridgeHandler
             {
                 Type = "build-error",
                 // After a cancel that took too long, this is its late success.
-                Payload = _stopFailed ? Canceled() : WithLeftover(new JsonObject { ["message"] = message + _isoNote }),
+                Payload = _stopFailed ? Canceled() : WithLogPath(WithLeftover(new JsonObject { ["message"] = message + _isoNote })),
             });
         }
         catch (EndUnknownException ex)
@@ -329,7 +357,7 @@ public class BuildHandlers : IBridgeHandler
             _endUnknown = ex.Message;
             // First that the cancel failed, or the page would start the cleanup that was to follow it.
             TrySend(Bridge.BridgeMessage.HandlerError("cancel-build", ex.Message));
-            TrySend(new Bridge.BridgeMessage { Type = "build-error", Payload = WithLeftover(new JsonObject { ["message"] = ex.Message }) });
+            TrySend(new Bridge.BridgeMessage { Type = "build-error", Payload = WithLogPath(WithLeftover(new JsonObject { ["message"] = ex.Message })) });
         }
         catch { /* the page is gone; the rest still has to happen */ }
         finally
@@ -377,7 +405,7 @@ public class BuildHandlers : IBridgeHandler
                 // wrapper script writes a build-error to stdout milliseconds before
                 // our Kill arrives (e.g. the pipeline's own catch fired on a
                 // different abort path), the cancel handler has already sent its
-                // own "Build cancelled by user." build-error. Suppress this
+                // own "Build canceled by user." build-error. Suppress this
                 // stdout-sourced one so JS doesn't receive two back-to-back
                 // build-errors. Reviewer marked 🟡 not 🔴 because the later cancel
                 // message wins in JS rendering, so the behavior was correct but
@@ -406,6 +434,7 @@ public class BuildHandlers : IBridgeHandler
                 var payloadClone = node["payload"]?.DeepClone() as JsonObject;
                 // By now the pipeline's own cleanup has run, so what is still there stays there.
                 if (t is not "build-progress") payloadClone = WithLeftover(payloadClone ?? new JsonObject());
+                if (t is "build-error") payloadClone = WithLogPath(payloadClone!);
                 try { _bridge.SendToJs(new Bridge.BridgeMessage { Type = t, Payload = payloadClone }); }
                 catch { /* SendToJs must not crash the read loop */ }
             }
@@ -459,7 +488,7 @@ public class BuildHandlers : IBridgeHandler
     // A13: write a build-end footer and dispose the writer. Called from
     // FinishBuildAsync (single owner of the lifecycle).
     // Passing exitCode null indicates "ended without a known exit code"
-    // (e.g. cancelled before Process.Start succeeded).
+    // (e.g. canceled before Process.Start succeeded).
     private void CloseActiveLog(int? exitCode)
     {
         lock (_logLock)
@@ -470,7 +499,7 @@ public class BuildHandlers : IBridgeHandler
             try
             {
                 string status = _cancelRequested
-                    ? "cancelled by user"
+                    ? "canceled by user"
                     : exitCode is null
                         ? "ended (no exit code captured)"
                         : exitCode == 0

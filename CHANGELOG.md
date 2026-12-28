@@ -7,6 +7,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The installed app comes with its license and the notices of the software it contains,** as `LICENSE` and `THIRD-PARTY-NOTICES.md` in its folder.
+
+### Changed
+
+- **`tiny11Coremaker-from-config.ps1` and `tiny11maker-from-config.ps1` say what is wrong before they start,** when you run one by hand: without administrator rights, in a PowerShell 7 that PowerShell 7 started, or with both `-ImageIndex` and `-Edition`, where the edition was ignored. An unknown item ID in the config file is refused, as in a profile.
+- **Core exports its images with DISM's integrity check,** as Standard does.
+- **The app comes with a current .NET 10.** It carried 10.0.8 from May 2026, because the build was tied to a series of the .NET SDK that gets no more updates.
+- **The wizard and the README say that a Core build always installs a task that keeps Windows Update disabled.** It runs every minute as SYSTEM, also when you turn the post-boot cleanup task off. The README did not say so. It now also says that Core blocks 13 update programs and hides two pages of Settings, which logs the tasks write, and that a build needs internet access when the Windows ADK is not installed. What a build does is unchanged.
+- **Some texts of the wizard are plainer.** The hint under "Fast build" and the build mode under "Show build details" say how much time it saves and how large the ISO gets, without DISM's options. "Enable local accounts during OOBE (BypassNRO)" is now "Allow a local account during Windows setup".
+
+### Removed
+
+- **`tiny11Coremaker.ps1`.** It built nothing and only named what to use instead: the app, or `tiny11Coremaker-from-config.ps1` from the command line.
+
+### Fixed
+
+- **The window fits small screens.** On a 1920 × 1080 screen with Windows set to 150% or more it was taller than the screen, so the title bar or Back and Next could be out of reach. It can now be as small as 640 × 480, and the cards of step 2 stand in two columns when it is narrow.
+- **A source with more than one Windows image is refused.** With both an `install.wim` and an `install.esd`, as only a self-made source has them, the build changed one and called the ISO finished, but the other could go into it with all its apps. The app now says so when you choose the source, and no build copies anything from it. For an image that is split into `install.swm` parts, which was never supported, the message now says that.
+- **A build that fails or is canceled while it writes the ISO leaves the earlier ISO of that name as it was.** The new ISO was written straight over it, so a full drive could leave a broken file under the old name. The earlier one now stays until the new one is finished, so the output drive needs room for both. The build estimates that before it copies or deletes anything, and stops with the space it needs if there is too little. A complete new ISO that cannot get its name is kept as `<name>.iso.partial`, and the message names it. When you cancel while the ISO is written, an incomplete file of that name can stay, and the app names it then.
+- **`oscdimg.exe`, which writes the ISO, no longer gets a scratch path with `,` or `#` in it.** It reads both as separators, so the build could fail at its last step.
+- **A Standard build copies the whole source drive, whatever folder of it you looked into last.** Started from a Command Prompt where the current folder of drive E was `E:\sources`, it could copy only that folder, and then failed.
+- **The scripts find the item catalog when they are in a folder with `[` or `]` in its name.** They stopped at once with "Catalog file not found".
+- **The cleanup tries three times to unload a registry hive,** as the builds do. It tried once, so a virus scanner that had the file open for a moment could make it ask for a restart. When a hive stays loaded, the message names it.
+- **A failed Standard build says where its log is,** when "Log build output" is on. Only a failed Core build did.
+- **An existing scratch directory is checked for write access itself,** and not the folder above it. A drive or network share that does not exist, such as `Z:\`, is refused.
+- **Build ISO stays disabled while the output path is being checked or has an error.** It could be pressed beside the red message, and the build could then fail at its end.
+- **Running a newer `Setup.exe` over the installed app no longer resets its settings.** The window size, the theme and the place of your last profile were in the folder that Setup replaces. They are now in `%LOCALAPPDATA%\tiny11options-data`, which an uninstall leaves behind. An update from within the app takes them over. A newer `Setup.exe` run over version 1.0.32 or older still resets them that one time, because Setup deletes the old folder.
+- **A profile you save over an earlier one is never left half-written.** When the PC stopped or the drive was full in the middle, both the old and the new one were lost.
+- **The suggested output path no longer keeps the error of the path it replaces.** After you changed the scratch directory or Core mode, Next and Build ISO could stay disabled although the new path was fine.
+- **The Source field takes a drive letter without the colon.** `E` was looked up as a file and not found; only `E:` worked.
+- **A Core ISO made from an ISO of version 1.0.31 or older sets up its cleanup on PCs that came with Windows.** The older ISO has an answer file without the command that starts the setup script on such a PC, and Windows Setup uses that file instead of the one in the Core image. When it was made from the first edition, usually Home, Core took it over. The build now leaves it out and says so. An answer file that somebody changed stays as it is.
+- **Core keeps an `autounattend.xml` whose image number is for another image file,** such as a data image or an image on a server. 1.0.32 left out every answer file with a number other than 1.
+- **When an app cannot be removed, the message names it and says what you can do.** It gave only the words of DISM. When another program has a file of the image open for a moment, the build now tries that app once more before it stops.
+- **A selected app that is not in the image is no longer passed over in silence.** The log names all of them in one line, which is normal: the catalog has apps of many versions of Windows. When one seems to be there under a new name, as happened with "Cross Device", the build warns and names both.
+- **On a PC installed from a Core ISO, the task that keeps Windows Update disabled no longer reports failures that are none.** Its log could say "3 failed" every minute, because it counted names of update tasks whose definition was already gone. Such a name cannot start anything. Windows Update was off all the same. This is in ISOs built with the new version.
+- **The wizard and the README say what "Fast build" does with the other editions.** A Standard build with it changes only the edition you choose: every other edition in the ISO keeps all its apps. The wizard said that both ways give the same result.
+
+### For contributors
+
+- **The American-spelling gate in CI is at v1.1.1.** It was at v1.0.2.
+
 ## [1.0.32] - 2026-12-28
 
 Builds remove the apps you select. In our test, a Standard build made with 1.0.31 left them all in the ISO and still said it had finished; earlier versions probably do the same. Build such ISOs again with this version.

@@ -46,7 +46,6 @@ The Pester runner re-launches itself in a fresh `pwsh -NoProfile -NonInteractive
 ```
 tiny11options/
 ├── tiny11maker.ps1                  Command-line build (no window)
-├── tiny11Coremaker.ps1              Reference only: the script Core mode was made from; refuses to run
 ├── tiny11maker-from-config.ps1      What the wizard runs for a Standard build
 ├── tiny11Coremaker-from-config.ps1  What the wizard runs for a Core build; also the command line for Core
 ├── tiny11-iso-validate.ps1          ISO sanity check
