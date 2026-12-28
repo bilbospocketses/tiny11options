@@ -31,8 +31,7 @@ public class UserSettings
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                File.Copy(oldPath, path + ".tmp", overwrite: true);
-                File.Move(path + ".tmp", path);
+                WholeFile.Write(path, path + ".tmp", File.ReadAllText(oldPath));
             }
             // Read where they are. The next save, or the next start, puts them in the new place.
             catch { path = oldPath; }
@@ -65,11 +64,8 @@ public class UserSettings
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
 
         var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-        // Written beside the old file and then put in its place, so a crash cannot leave half a file, which would
-        // read as "no settings".
-        var temporary = path + ".tmp";
-        File.WriteAllText(temporary, json);
-        File.Move(temporary, path, overwrite: true);
+        // As a whole: half a file would read as "no settings".
+        WholeFile.Write(path, path + ".tmp", json);
     }
 
     /// Reduces the window size to the screen it opens on.

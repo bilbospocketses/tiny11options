@@ -5,8 +5,8 @@ using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
-using System.Threading;
 using Tiny11Options.Launcher.Gui;
+using Tiny11Options.Launcher.Gui.Settings;
 
 namespace Tiny11Options.Launcher.Extraction;
 
@@ -53,24 +53,7 @@ internal static class ResourceFiles
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             var temporary = $"{target}.{Guid.NewGuid():N}.tmp";
             File.WriteAllBytes(temporary, content);
-            Replace(temporary, target);
-        }
-    }
-
-    // Windows refuses to rename a file that is open, and a virus scanner opens a new script for a moment.
-    private static void Replace(string temporary, string target)
-    {
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                File.Move(temporary, target, overwrite: true);
-                return;
-            }
-            catch (Exception ex) when (attempt < 50 && (ex is IOException || ex is UnauthorizedAccessException))
-            {
-                Thread.Sleep(100);
-            }
+            WholeFile.Replace(temporary, target, attempts: 50);
         }
     }
 

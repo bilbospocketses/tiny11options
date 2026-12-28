@@ -55,7 +55,8 @@ public class ProfileHandlers : IBridgeHandler
         {
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            await File.WriteAllTextAsync(path, doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            var json = doc.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+            await Task.Run(() => WholeFile.Write(path, json));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

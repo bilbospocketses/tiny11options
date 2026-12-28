@@ -51,6 +51,40 @@ function Resolve-Tiny11Selections {
     $resolved
 }
 
+function Write-Tiny11WholeFile {
+    # Beside the old file, to the disk, and only then in its place: when the PC stops in the middle, the old one is still there.
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Text,
+        [System.Text.Encoding]$Encoding = [System.Text.UTF8Encoding]::new($false)
+    )
+    # .NET does not know PowerShell's current folder.
+    $target    = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $temporary = Join-Path ([System.IO.Path]::GetDirectoryName($target)) ".tiny11-$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $stream = [System.IO.FileStream]::new($temporary, [System.IO.FileMode]::CreateNew)
+        try {
+            foreach ($bytes in $Encoding.GetPreamble(), $Encoding.GetBytes($Text)) { $stream.Write($bytes, 0, $bytes.Length) }
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        # Windows refuses this while another program, such as a virus scanner, has the old file open for a moment.
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                if ([System.IO.File]::Exists($target)) { [System.IO.File]::Replace($temporary, $target, [NullString]::Value) }
+                else { [System.IO.File]::Move($temporary, $target) }
+                break
+            } catch {
+                if ($attempt -ge 10) { throw }
+                Start-Sleep -Milliseconds 100
+            }
+        }
+    } catch {
+        if ([System.IO.File]::Exists($temporary)) { [System.IO.File]::Delete($temporary) }
+        throw
+    }
+}
+
 function Export-Tiny11Selections {
     [CmdletBinding()]
     param(
@@ -66,7 +100,7 @@ function Export-Tiny11Selections {
     }
     $payload = [ordered]@{ version = 1; selections = $diverged }
     $json = $payload | ConvertTo-Json -Depth 5
-    Set-Content -LiteralPath $Path -Value $json -Encoding UTF8
+    Write-Tiny11WholeFile -Path $Path -Text "$json`r`n" -Encoding ([System.Text.UTF8Encoding]::new($true))
 }
 
 function Import-Tiny11Selections {
@@ -85,4 +119,4 @@ function Import-Tiny11Selections {
     New-Tiny11Selections -Catalog $Catalog -Overrides $overrides
 }
 
-Export-ModuleMember -Function New-Tiny11Selections, Resolve-Tiny11Selections, Export-Tiny11Selections, Import-Tiny11Selections
+Export-ModuleMember -Function New-Tiny11Selections, Resolve-Tiny11Selections, Export-Tiny11Selections, Import-Tiny11Selections, Write-Tiny11WholeFile

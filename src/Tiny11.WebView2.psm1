@@ -1,4 +1,5 @@
 Set-StrictMode -Version Latest
+Import-Module "$PSScriptRoot/Tiny11.Selections.psm1"    # Write-Tiny11WholeFile
 
 # Minimum sizes must match the XAML MinWidth/MinHeight below; clamping prevents loading a
 # stale settings.json from a previous build whose minimums were smaller.
@@ -28,7 +29,7 @@ function Save-Tiny11UserSettings {
     $dir  = Split-Path -Parent $path
     if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     $json = $Settings | ConvertTo-Json -Depth 4
-    [System.IO.File]::WriteAllText($path, $json, [System.Text.UTF8Encoding]::new($false))
+    Write-Tiny11WholeFile -Path $path -Text $json
 }
 
 function Get-Tiny11WebView2Version {
