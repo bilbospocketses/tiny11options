@@ -465,10 +465,11 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
     Context 'when the source has an answer file at its root' {
         BeforeAll {
             function Get-AnswerFile {
-                param([string]$MetaData)
+                param([string]$MetaData, [string]$DataImage)
                 $from = if ($MetaData) { "<InstallFrom>$MetaData</InstallFrom>" }
+                $data = if ($DataImage) { "<DataImage><InstallFrom>$DataImage</InstallFrom></DataImage>" }
                 # Line ends and spaces as no program would write them again: the file has to stay byte for byte.
-                "<?xml version=`"1.0`" encoding=`"utf-8`"?>`r`n<unattend  xmlns='urn:schemas-microsoft-com:unattend'>`n<settings pass=`"windowsPE`"><component name=`"Microsoft-Windows-Setup`" processorArchitecture=`"amd64`"><ImageInstall><OSImage>$from</OSImage></ImageInstall></component></settings></unattend>`n`n"
+                "<?xml version=`"1.0`" encoding=`"utf-8`"?>`r`n<unattend  xmlns='urn:schemas-microsoft-com:unattend'>`n<settings pass=`"windowsPE`"><component name=`"Microsoft-Windows-Setup`" processorArchitecture=`"amd64`"><ImageInstall><OSImage>$from</OSImage>$data</ImageInstall></component></settings></unattend>`n`n"
             }
             function Get-Bytes { param([string]$Path) [Convert]::ToBase64String([System.IO.File]::ReadAllBytes($Path)) }
             # What every version up to 1.0.31 wrote into the ISO of a Standard build, here for the first edition.
@@ -552,6 +553,28 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
             }
         ) {
             Invoke-SimWithAnswer -Fast $Fast -Text (Get-AnswerFile $MetaData)
+            $script:sim.inIso | Should -BeExactly $script:before
+            Get-Said | Should -BeNullOrEmpty
+        }
+        It 'leaves it out when the number is for the image file of this ISO: <What>' -ForEach @(
+            @{ What = 'beside a data image with a number of its own'; Path = ''; Data = '<Path>\\nas\images\data.wim</Path><MetaData><Key>/IMAGE/INDEX</Key><Value>2</Value></MetaData>' }
+            @{ What = 'also one that a data image asks for'; Path = '<Path>D:\images\w11.wim</Path>'; Data = '<Path>D:\sources\install.wim</Path><MetaData><Key>/IMAGE/INDEX</Key><Value>6</Value></MetaData>' }
+            foreach ($p in 'D:\sources\install.wim', 'e:/Sources/Install.WIM', '\sources\install.esd', 'sources\install.wim', '..\sources\install.swm', '.\install.wim', 'install.wim') { @{ What = $p; Path = "<Path>$p</Path>"; Data = '' } }
+        ) {
+            Invoke-SimWithAnswer -Fast $true -Text (Get-AnswerFile "$Path<MetaData><Key>/IMAGE/INDEX</Key><Value>6</Value></MetaData>" -DataImage $Data)
+            $script:sim.inIso | Should -Be 'no file'
+            Get-Said | Should -BeLike '*asks Windows Setup for edition number 6. This ISO*'
+        }
+        It 'keeps it byte for byte, without a word, when the number is for another image file: <What>' -ForEach @(
+            @{ What = 'a data image'; Text = { Get-AnswerFile '' -DataImage '<Path>\\nas\images\data.wim</Path><MetaData><Key>/IMAGE/INDEX</Key><Value>2</Value></MetaData>' } }
+            @{ What = 'a data image that does not say which'; Text = { Get-AnswerFile '' -DataImage '<MetaData><Key>/IMAGE/INDEX</Key><Value>2</Value></MetaData>' } }
+            foreach ($p in '\\nas\images\w11.wim', '\\nas\w11\sources\install.wim', 'E:\images\w11.wim', 'E:\w11\sources\install.wim', 'E:\install.wim', 'w11.wim') {
+                @{ What = $p; Text = { Get-AnswerFile "<Path>$What</Path><MetaData><Key>/IMAGE/INDEX</Key><Value>6</Value></MetaData>" } }
+            }
+        ) {
+            $text = & $Text
+            $text | Should -Match '/IMAGE/INDEX</Key><Value>[26]<'
+            Invoke-SimWithAnswer -Fast $true -Text $text
             $script:sim.inIso | Should -BeExactly $script:before
             Get-Said | Should -BeNullOrEmpty
         }

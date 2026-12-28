@@ -738,9 +738,19 @@ function Remove-UnfitAnswerFile {
         $xml.XmlResolver = $null     # nothing outside the file is read
         $stream = [System.IO.File]::OpenRead($path)
         try { $xml.Load($stream) } finally { $stream.Dispose() }
-        $numbers = @(foreach ($m in $xml.SelectNodes("//*[local-name()='InstallFrom']/*[local-name()='MetaData']")) {
-            $key = $m.SelectSingleNode("*[local-name()='Key']"); $value = $m.SelectSingleNode("*[local-name()='Value']")
-            if ($key -and $value -and $key.InnerText.Trim() -eq '/IMAGE/INDEX') { $value.InnerText.Trim() }
+        # Only numbers in the image file of this ISO count. Without a Path, that is the one an OSImage
+        # means; a DataImage always has a Path. A Path can name another file, or the one of this ISO:
+        # with any drive letter, or relative to the folder Setup runs in, which is \sources.
+        $ofThisIso = '^(([a-z]:)?[\\/])?(\.\.?[\\/])*sources[\\/]install\.(wim|esd|swm)$|^(\.[\\/])?install\.(wim|esd|swm)$'
+        $numbers = @(foreach ($from in $xml.SelectNodes("//*[local-name()='InstallFrom']")) {
+            $node = $from.SelectSingleNode("*[local-name()='Path']")
+            $file = if ($node) { $node.InnerText.Trim() }
+            $isThisIso = if ($file) { $file -match $ofThisIso } else { $from.ParentNode.LocalName -eq 'OSImage' }
+            if (-not $isThisIso) { continue }
+            foreach ($m in $from.SelectNodes("*[local-name()='MetaData']")) {
+                $key = $m.SelectSingleNode("*[local-name()='Key']"); $value = $m.SelectSingleNode("*[local-name()='Value']")
+                if ($key -and $value -and $key.InnerText.Trim() -eq '/IMAGE/INDEX') { $value.InnerText.Trim() }
+            }
         })
         $settings = @(foreach ($e in $xml.SelectNodes('//*[not(*)]')) { "$($e.LocalName)=$($e.InnerText.Trim())" }) -join ' '
     } catch {
