@@ -371,7 +371,7 @@ function Invoke-Tiny11Oscdimg {
     $partial = "$OutputPath.partial"
     $keep = $false
     try {
-        # Left by a build that was ended from outside. Deleted and not written over: if it is a link,
+        # Left by a build that was ended from outside, or could not give it the name. Deleted and not written over: if it is a link,
         # only the link goes, and what it leads to, the source ISO for example, stays as it is.
         [System.IO.File]::Delete($partial)
         # By a short path: in -bootdata, "," and "#" separate the parts, and a folder can have them in its name.
@@ -387,12 +387,12 @@ function Invoke-Tiny11Oscdimg {
         }
         if ($run.ExitCode -ne 0) { throw "oscdimg failed (exit $($run.ExitCode)). ISO not created at $OutputPath. $($run.Text)" }
         if (-not (Test-Path -LiteralPath $partial)) { throw "oscdimg reported success but there is no ISO at $partial." }
+        # It is complete, the work of the whole build, so from here on it stays, whatever happens.
+        $keep = $true
         $problem = Move-FinishedIso -Path $partial -Destination $OutputPath
         if ($problem) {
-            # Without an earlier ISO, this one is all there is.
-            $keep = -not (Test-Path -LiteralPath $OutputPath)
-            $where = if ($keep) { "It is finished, and its name is '$partial': give it the name you want." } else { 'The earlier ISO there was left as it was.' }
-            throw "The new ISO could not get its name '$OutputPath': $problem $where"
+            $earlier = if (Test-Path -LiteralPath $OutputPath) { ' The earlier ISO was left as it was.' }
+            throw "The new ISO is complete, but it could not get its name '$OutputPath': $($problem.TrimEnd('.')). It was kept as '$partial'. You can rename it by hand; the next build to that output path deletes it.$earlier"
         }
     } finally {
         # First the work, then the words, as in the pipelines. A virus scanner can have the file open for a moment.

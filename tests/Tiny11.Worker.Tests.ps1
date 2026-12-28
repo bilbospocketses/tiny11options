@@ -241,16 +241,36 @@ Describe 'Invoke-Tiny11Oscdimg' {
             Invoke-Tiny11Oscdimg -OscdimgPath $script:good -SourceDir 'S' -OutputPath $script:out
             Get-Iso | Should -Be 'tiny11.iso=the new ISO'
         }
-        It 'leaves it as it was when the new one cannot get the name at all' {
+        It 'leaves it as it was, and keeps the finished new one beside it, when that cannot get the name at all' {
             Mock -ModuleName Tiny11.Worker Move-Tiny11FileOver { throw 'Access is denied.' }
-            { Invoke-Tiny11Oscdimg -OscdimgPath $script:good -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage '*could not get its name*Access is denied.*The earlier ISO there was left as it was.'
+            { Invoke-Tiny11Oscdimg -OscdimgPath $script:good -SourceDir 'S' -OutputPath $script:out } |
+                Should -Throw -ExpectedMessage "The new ISO is complete, but it could not get its name '$($script:out)': Access is denied. It was kept as '$($script:out).partial'. You can rename it by hand; the next build to that output path deletes it. The earlier ISO was left as it was."
             Should -Invoke -ModuleName Tiny11.Worker Move-Tiny11FileOver -Times 3 -Exactly
+            Get-Iso | Should -Be 'tiny11.iso=the earlier ISO; tiny11.iso.partial=the new ISO'
+            # The next build, as the message says.
+            { Invoke-Tiny11Oscdimg -OscdimgPath $script:half -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage '*exit 5*'
             Get-Iso | Should -Be 'tiny11.iso=the earlier ISO'
+        }
+        It 'keeps the finished new one on Ctrl+C while it gets its name' {
+            $reached = [System.Threading.ManualResetEventSlim]::new()
+            $ps = [powershell]::Create()
+            try {
+                $null = $ps.AddScript({
+                    param($reached, $module, $good, $out)
+                    Import-Module $module -Force -DisableNameChecking
+                    & (Get-Module Tiny11.Worker) { param($Event) $script:reached = $Event; function script:Move-FinishedIso { param($Path, $Destination) $script:reached.Set(); Microsoft.PowerShell.Utility\Start-Sleep -Seconds 600 } } $reached
+                    Invoke-Tiny11Oscdimg -OscdimgPath $good -SourceDir 'S' -OutputPath $out
+                }).AddArgument($reached).AddArgument((Join-Path $PSScriptRoot '../src/Tiny11.Worker.psm1')).AddArgument($script:good).AddArgument($script:out).AddCommand('Out-Default')
+                $running = $ps.BeginInvoke()
+                while (-not $reached.Wait(100)) { if ($running.IsCompleted) { throw "It never got to the name: $($ps.Streams.Error)" } }
+                $ps.Stop()     # returns when the finally block is done
+            } finally { $ps.Dispose() }
+            Get-Iso | Should -Be 'tiny11.iso=the earlier ISO; tiny11.iso.partial=the new ISO'
         }
         It 'does not delete the new one when it is all there is' {
             # Without an earlier one, or when that is gone after a failed move, the finished ISO must not go too.
             Mock -ModuleName Tiny11.Worker Move-FinishedIso { [System.IO.File]::Delete($Destination); 'Access is denied.' }
-            { Invoke-Tiny11Oscdimg -OscdimgPath $script:good -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage "*It is finished, and its name is '$($script:out).partial'*"
+            { Invoke-Tiny11Oscdimg -OscdimgPath $script:good -SourceDir 'S' -OutputPath $script:out } | Should -Throw -ExpectedMessage "*It was kept as '$($script:out).partial'. You can rename it by hand; the next build to that output path deletes it."
             Get-Iso | Should -Be 'tiny11.iso.partial=the new ISO'
         }
     }
