@@ -1032,15 +1032,21 @@ foreach ($svc in $serviceTargets.Keys) {
 # unregistered through the Task Scheduler. Get-ScheduledTask loads a module, which takes too long
 # for every minute, so the registry says first whether there is anything to do.
 $taskTree = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree'
+$taskDefinitions = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks'
 function Get-RegisteredTask {
     # The full names of the tasks at or below a folder; throws when the registry cannot be read.
     # A task has the value Id and a folder has none, so a folder key that stays behind empty, as
-    # it does after its last task is unregistered, counts as nothing.
+    # it does after its last task is unregistered, counts as nothing. So does a name whose Id has
+    # no definition: it cannot start, and the Task Scheduler does not list it. -ErrorAction Stop:
+    # a definition that cannot be read is no missing one.
     param([string]$Folder)
     $key = "$taskTree\$Folder"
     if (-not (Test-Path -LiteralPath $key)) { return }
     foreach ($item in Get-ChildItem -LiteralPath $key -Recurse -ErrorAction Stop) {
-        if ($item.GetValue('Id')) { '\' + ($item.Name -split '\\TaskCache\\Tree\\', 2)[1] }
+        $id = $item.GetValue('Id')
+        if ($id -and (Test-Path -LiteralPath "$taskDefinitions\$id" -ErrorAction Stop)) {
+            '\' + ($item.Name -split '\\TaskCache\\Tree\\', 2)[1]
+        }
     }
 }
 $taskFolders = @(

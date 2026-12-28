@@ -87,30 +87,38 @@ Describe 'tiny11-wu-enforce.ps1, run in its own process' {
         # Registry, services, processes and the Task Scheduler are stand-ins; the log and the files
         # under System32\Tasks are real. $env:T11_START is the Start value the fake services report.
         # The registered tasks are the lines of tasks.txt, so they last from one run to the next;
-        # folders.txt names task folders that have a key without a task. $env:T11_TASKS makes the
-        # Task Scheduler misbehave. calls.txt gets a line for every call to it.
+        # folders.txt names task folders that have a key without a task, names.txt tasks whose
+        # definition is gone. $env:T11_TASKS makes the Task Scheduler or the registry misbehave.
+        # calls.txt gets a line for every call to the Task Scheduler.
         $script:standIns = @'
 $tree = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\'
+$definitions = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\'
 function Read-Fake { param($File) @(Microsoft.PowerShell.Management\Get-Content -LiteralPath "$env:SystemRoot/$File" -ErrorAction SilentlyContinue) }
 function New-FakeError { param($Text, $Category) [System.Management.Automation.ErrorRecord]::new([System.Exception]::new($Text), 'fake', $Category, $null) }
 function Test-Path {
-    param($LiteralPath)
+    param($LiteralPath, $ErrorAction = 'Continue')
     if ($LiteralPath.StartsWith($tree)) {
         $folder = $LiteralPath.Substring($tree.Length)
-        return [bool]@(@(Read-Fake folders.txt) + @(Read-Fake tasks.txt) | Where-Object { $_ -eq $folder -or $_.StartsWith("$folder\") }).Count
+        return [bool]@(@(Read-Fake folders.txt) + @(Read-Fake tasks.txt) + @(Read-Fake names.txt) | Where-Object { $_ -eq $folder -or $_.StartsWith("$folder\") }).Count
+    }
+    if ($LiteralPath.StartsWith($definitions)) {
+        # As the real one: a key it may not read is an error that does not stop, and then "no".
+        if ($env:T11_TASKS -eq 'definition-error') { Write-Error 'Requested registry access is not allowed.' -ErrorAction $ErrorAction; return $false }
+        return $LiteralPath.Substring($definitions.Length) -eq '{0a1b}'
     }
     if ($LiteralPath -like 'HKLM:*') { return $true }
     Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
 }
 function Get-ChildItem {
-    # The keys below a task folder, as the registry has them: only a task has the value Id.
+    # The keys below a task folder, as the registry has them: a folder has no value Id.
     param($LiteralPath, [switch]$Recurse, $ErrorAction)
     if ($env:T11_TASKS -eq 'registry-error') { throw 'Requested registry access is not allowed.' }
     $folder = $LiteralPath.Substring($tree.Length)
-    foreach ($kind in 'folders.txt', 'tasks.txt') {
+    $ids = [ordered]@{ 'folders.txt' = $null; 'tasks.txt' = '{0a1b}'; 'names.txt' = '{2c3d}' }
+    foreach ($kind in $ids.Keys) {
         foreach ($path in Read-Fake $kind) {
             if (-not $path.StartsWith("$folder\")) { continue }
-            $key = [pscustomobject]@{ Name = 'HKEY_LOCAL_MACHINE' + $tree.Substring(5) + $path; Id = $(if ($kind -eq 'tasks.txt') { '{0a1b}' }) }
+            $key = [pscustomobject]@{ Name = 'HKEY_LOCAL_MACHINE' + $tree.Substring(5) + $path; Id = $ids[$kind] }
             $key | Add-Member -MemberType ScriptMethod -Name GetValue -Value { param($Name) $this.$Name } -PassThru
         }
     }
@@ -143,15 +151,16 @@ function Get-Service { }
 function Get-Process { }
 '@
         function Invoke-Enforce {
-            # -Tasks and -EmptyFolders: what the registry holds. -TaskFiles: files under System32\Tasks.
+            # -Tasks, -EmptyFolders and -NamesOnly: what the registry holds. -TaskFiles: files under System32\Tasks.
             # -NewLog: the log is moved away before the last run, as its rotation does. -Scheduler: see $env:T11_TASKS above.
-            param([string]$Start, [string]$Deny, [int]$Times = 1, [string[]]$Tasks, [string[]]$EmptyFolders, [string[]]$TaskFiles, [string]$Scheduler, [switch]$NewLog)
+            param([string]$Start, [string]$Deny, [int]$Times = 1, [string[]]$Tasks, [string[]]$EmptyFolders, [string[]]$NamesOnly, [string[]]$TaskFiles, [string]$Scheduler, [switch]$NewLog)
             $root = Join-Path ([System.IO.Path]::GetTempPath()) "wu-enforce-$([guid]::NewGuid())"
             New-Item -ItemType Directory -Path $root -Force | Out-Null
             $file = Join-Path $root 'run.ps1'
             [System.IO.File]::WriteAllText($file, $script:standIns + "`n" + (New-Tiny11CoreWuEnforceScript), [System.Text.UTF8Encoding]::new($true))
             if ($Tasks)        { [System.IO.File]::WriteAllLines("$root/tasks.txt", $Tasks) }
             if ($EmptyFolders) { [System.IO.File]::WriteAllLines("$root/folders.txt", $EmptyFolders) }
+            if ($NamesOnly)    { [System.IO.File]::WriteAllLines("$root/names.txt", $NamesOnly) }
             foreach ($f in $TaskFiles) { New-Item -ItemType File -Force -Path (Join-Path $root "System32/Tasks/$($f.Replace('\', '/'))") -Value '<Task/>' | Out-Null }
             $log = Join-Path $root 'Windows/Logs/tiny11-wu-enforce.log'
             $oldDrive = $env:SystemDrive; $oldRoot = $env:SystemRoot
@@ -241,12 +250,31 @@ function Get-Process { }
             @($r.Log -match 'task-folder Microsoft\\Windows\\UpdateOrchestrator REMOVED').Count | Should -Be 1
         }
 
+        It 'counts a name whose definition is gone as no task, and deletes its file' {
+            # A Windows installed from a Core ISO kept three such names. The Task Scheduler does
+            # not list them, so each was reported as a failure every minute.
+            $r = Invoke-Enforce -Times 2 -NamesOnly $script:scan, 'Microsoft\Windows\WindowsUpdate\sihboot' -TaskFiles $script:scan
+            $r.Calls | Should -BeNullOrEmpty
+            $r.TaskFiles | Should -BeNullOrEmpty
+            $r.Log[-1] | Should -Match '21 already correct, 0 corrected, 0 failed'
+            $r.ExitCodes | Should -Be @(0, 0)
+        }
+
+        It 'still unregisters a task that stands beside such a name' {
+            $r = Invoke-Enforce -Times 2 -Tasks $script:deep -NamesOnly $script:scan
+            $r.Tasks | Should -BeNullOrEmpty
+            @($r.Log -match 'Sub\\Deep Task UNREGISTERED').Count | Should -Be 1
+            $r.Log[-1] | Should -Match '21 already correct, 0 corrected, 0 failed'
+            $r.ExitCodes | Should -Be @(0, 0)
+        }
+
         It 'counts a task as failed that <Name>, and leaves its file' -ForEach @(
             @{ Name = 'the Task Scheduler refuses to unregister'; Scheduler = 'refuse'; Text = 'unregister FAILED: Access is denied' }
             @{ Name = 'is still registered after it was unregistered'; Scheduler = 'no-effect'; Text = 'is still registered' }
             @{ Name = 'is registered but not listed'; Scheduler = 'unlisted'; Text = 'is still registered.*No MSFT_ScheduledTask objects found' }
             @{ Name = 'cannot be queried'; Scheduler = 'query-error'; Text = 'FAILED: The RPC server is unavailable' }
             @{ Name = 'cannot be read from the registry'; Scheduler = 'registry-error'; Text = 'FAILED: Requested registry access is not allowed' }
+            @{ Name = 'has a definition that cannot be read'; Scheduler = 'definition-error'; Text = 'FAILED: .*Requested registry access is not allowed' }
         ) {
             $r = Invoke-Enforce -Tasks $script:scan -TaskFiles $script:scan -Scheduler $Scheduler
             @($r.Log -match $Text).Count | Should -Be 1
@@ -287,8 +315,19 @@ function Get-Process { }
     }
 }
 
-# This one needs Windows; on any other system it fails, naming the missing program.
+# These two need Windows; on any other system they fail, naming the missing program.
 Describe 'The task section of tiny11-wu-enforce.ps1, with Windows PowerShell 5.1 and the real Task Scheduler' {
+    It 'relies on Test-Path to stop at a registry key it may not read, and not to call it absent' {
+        # Only SYSTEM may read this key. Without -ErrorAction Stop, Test-Path says "no" for it.
+        $powershell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        $powershell | Should -Exist
+        $file = Join-Path $TestDrive 'unreadable.ps1'
+        Set-Content -LiteralPath $file -Encoding utf8BOM -Value @'
+try { "answer: $(Test-Path -LiteralPath 'HKLM:\SAM\SAM\Domains' -ErrorAction Stop)" } catch { 'stopped' }
+'@
+        & $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $file | Should -Be 'stopped'
+    }
+
     It 'unregisters a task in a folder below, and finds nothing to do in the next run' {
         $powershell = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
         $powershell | Should -Exist
