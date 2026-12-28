@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **`tiny11Coremaker-from-config.ps1` and `tiny11maker-from-config.ps1` say what is wrong before they start,** when you run one by hand: without administrator rights, in a PowerShell 7 that PowerShell 7 started, or with both `-ImageIndex` and `-Edition`, where the edition was ignored. An unknown item ID in the config file is refused, as in a profile.
 - **Core exports its images with DISM's integrity check,** as Standard does.
+- **The wizard and the README say that a Core build always installs a task that keeps Windows Update disabled.** It runs every minute as SYSTEM, also when you turn the post-boot cleanup task off. The README did not say so. It now also says that Core blocks 13 update programs and hides two pages of Settings, which logs the tasks write, and that a build needs internet access when the Windows ADK is not installed. What a build does is unchanged.
 
 ### Fixed
 

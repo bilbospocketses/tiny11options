@@ -123,7 +123,7 @@ These are the wrapper-script arguments — accepted by both `tiny11options.exe -
 - **`-OutputPath`** — output ISO path. Optional. **When invoking `tiny11maker.ps1` directly:** defaults to `<scratchDir>\tiny11.iso` (script-internal fallback). **When invoking via `tiny11options.exe`:** the default is `<Documents>\tiny11_outputs\tiny11.iso`, in the wizard and in a headless run (the wizard names it `tiny11core.iso` in Core mode). With a scratch folder of your own, the wizard suggests the ISO beside that folder, and a headless run writes `tiny11.iso` into it. A build from the command line creates a missing output folder; the wizard creates only `<Documents>\tiny11_outputs` and refuses any other that is missing. An existing ISO of that name stays until the new one is finished, and is then replaced. That needs free space of about the size of the source, or twice that when the scratch folder is on the same drive; with less, the build stops before it copies or deletes anything. A path inside one of the build's work folders is refused, and so is the source ISO itself.
 - **`-NonInteractive`** — a scripted build: the script never asks for administrator rights, and stops with an error when it does not have them. `tiny11options.exe` adds it to every headless run. Without it, `tiny11maker.ps1` restarts itself as administrator, in a new window.
 - **`-FastBuild`** — skip the post-build recovery-image compression pass (about 25–40 minutes faster; the ISO is about 2 GB larger). It changes only the edition you choose: every other edition in the ISO keeps all its apps. Without it, the ISO holds only that edition.
-- **`-NoPostBootCleanup`** — opt out of installing the [post-boot cleanup task](#post-boot-cleanup-task-v101). Default behavior installs the task; this switch suppresses it. Without the task, nothing removes what Windows adds later, the telemetry tasks included (see [What the task does that the build cannot](#what-the-task-does-that-the-build-cannot)).
+- **`-NoPostBootCleanup`** — opt out of installing the [post-boot cleanup task](#post-boot-cleanup-task-v101). Default behavior installs the task; this switch suppresses it. Without the task, nothing removes what Windows adds later, the telemetry tasks included (see [What the task does that the build cannot](#what-the-task-does-that-the-build-cannot)). In a Core build the switch leaves out only this task: `Keep WU Disabled`, Core's own task, is [always installed](#tiny11-core-smaller-non-serviceable).
 
 The authoritative reference is the script itself:
 
@@ -149,7 +149,7 @@ Two flags consumed by `tiny11options.exe` itself, NOT forwarded to `tiny11maker.
 
   **Position-independent**: `--append` can appear ANYWHERE in your argument list — before `--log`, after `--log`, sandwiched between wrapper params, at the very end — it just needs `--log` to also be present somewhere on the same line. Using `--append` without `--log` is a parse error (exit 12 — "you can't append to nothing").
 
-A headless build prints its output and errors to the terminal you started it from. Started from a program without a console, it opens a console of its own. For a file, pass `--log`; without it, nothing is saved. The Step 1 GUI checkbox ("Log build output", on by default) does NOT carry over to headless invocations; the two paths are independent. With that box checked, the wizard writes `tiny11build.log` in the scratch folder. When a build fails, the "Build failed" card shows the path of its log; for Core, that is usually Core's own `tiny11-core-build.log`, in the same folder.
+A headless build prints its output and errors to the terminal you started it from. Started from a program without a console, it opens a console of its own. For a file, pass `--log`; without it, nothing is saved. The Step 1 GUI checkbox ("Log build output", on by default) does NOT carry over to headless invocations; the two paths are independent. With that box checked, the wizard writes `tiny11build.log` in the scratch folder. When a build fails, the "Build failed" card shows the path of its log; for Core, that is usually Core's own `tiny11-core-build.log`, in the same folder. The cleanup leaves both logs there.
 
 Example with `--log`:
 
@@ -193,10 +193,10 @@ The post-boot cleanup task re-removes only the items you chose to remove at buil
 The task:
 
 - Is **tailored per build** -- your selections at Step 2 of the launcher determine exactly what gets re-removed. Items you chose to keep are never touched.
-- Is **idempotent** -- already-correct state is a fast read-and-skip; only restaged items get the work done. Logged to `C:\Windows\Logs\tiny11-cleanup.log` (two files of 5000 lines, about the last 25 to 50 runs: one to three weeks for most PCs).
+- Is **idempotent** -- already-correct state is a fast read-and-skip; only restaged items get the work done. Logged to `C:\Windows\Logs\tiny11-cleanup.log` (two files of 5000 lines, about the last 25 to 50 runs: one to three weeks for most PCs). In the same folder, the script that sets up the task writes `tiny11-cleanup-setup.log` (`tiny11-postboot.log` in Core), and Core's `Keep WU Disabled` task writes `tiny11-wu-enforce.log`.
 - Runs as **SYSTEM** at boot, at sign-in, daily and on every WU EventID 19. Default execution time limit 30 minutes. One run at a time; a run that could not do something says `FAILED` in the log and ends with result `0x1` in Task Scheduler.
 - Corrects per-user settings only for **signed-in users** and for profiles created later. A signed-out user is corrected at their next sign-in, which is why the task also runs then.
-- Is **opt-out**. Uncheck "Install post-boot cleanup task" in Step 1 of the launcher, or pass `-NoPostBootCleanup` on the CLI.
+- Is **opt-out**. Uncheck "Install post-boot cleanup task" in Step 1 of the launcher, or pass `-NoPostBootCleanup` on the CLI. In Core mode, `Keep WU Disabled` is a second task, and it is [installed either way](#tiny11-core-smaller-non-serviceable).
 
 **`tweak-disable-sponsored-apps` does more than stop sponsored apps.** It is on by default, and the cleanup task applies it again for as long as Windows is installed. It also:
 
@@ -261,7 +261,11 @@ Significantly more aggressive image reduction. In addition to standard tiny11's 
 - Removes the entire WinSxS component store (preserving only ~30 retained subdirs needed for boot)
 - Disables Windows Defender (services set to disabled)
 - Disables Windows Update (services + policies + RunOnce)
-- Removes additional system packages: Internet Explorer remnants, Media Player, WordPad, TabletPCMath, StepsRecorder, language features (Handwriting/OCR/Speech/TextToSpeech), Wallpaper-Content-Extended, Defender-Client
+- Keeps it disabled with a scheduled task of its own, `Keep WU Disabled`. **The task runs every minute as SYSTEM for as long as Windows is installed, and it is installed even when you turn the post-boot cleanup task off.** It disables the update services again, removes the update tasks again and ends update programs that are running
+- Blocks 13 programs that belong to updating, such as `UsoClient.exe`, `SihClient.exe` and `UpdateAssistant.exe`: Windows starts `systray.exe` in their place
+- Hides the Windows Update and Windows Security pages in Settings
+- Removes `Windows\System32\Microsoft-Edge-Webview`, as `remove-edge-webview` does in a Standard build (see [WebView2 boundary](#webview2-boundary))
+- Removes additional system packages: Internet Explorer remnants, Media Player, WordPad, TabletPCMath, StepsRecorder, language features (Handwriting/OCR/Speech/TextToSpeech), Wallpaper-Content-Extended, Defender-Client, Kernel-LA57 (5-level paging; x64 images only)
 - Replaces winre.wim with an empty file
 - Optionally enables .NET 3.5 at build time (the only feature you can opt into — cannot be added post-install)
 
@@ -283,7 +287,7 @@ A PC can run one build at a time, whichever way it was started: a second one sto
 
 **Canceling in the wizard.** "Cancel build" stops the build and everything it started. "Cancel build & clean up" also deletes the work folders, and first discards the Windows image if one is mounted. Both work from the start of the build; if nothing has been copied yet, there is nothing to delete, and the second one only cancels. After a plain cancel or a failed build that left work folders behind, the same cleanup is offered as "Run cleanup automatically", with the commands to do it by hand below it. Those commands change nothing while a build or another cleanup runs, and nothing in a folder that the app did not create.
 
-If you skip the cleanup, the files stay, often several GB. The next build with the same scratch folder clears them, but the app suggests a new scratch folder each time it starts.
+If you skip the cleanup, the files stay, often several GB. The next build with the same scratch folder clears them, but the app suggests a new scratch folder each time it starts. The Windows image can also stay mounted, and registry hives of it can stay loaded on your PC. The next build unloads the hives, whatever its scratch folder is, and so does a restart.
 
 **A file such as `tiny11.iso.partial` in the output folder** can be one of two things. A build that is canceled or ended while it writes the ISO can leave an incomplete one, which you can delete. When a new ISO is complete but cannot get its name, for example because another program has the earlier ISO open, the build fails, keeps the new ISO under this name and says so: rename it by hand. No cleanup deletes the file, but the next build to the same output path does.
 
@@ -345,9 +349,9 @@ Four profiles are provided in [`config/examples/`](config/examples/):
 | `tiny11-classic.json` | Mirrors the upstream tiny11builder removal list — the closest analog to "what tiny11builder produces" |
 | `keep-edge.json` | Like classic, but keeps Microsoft Edge (still removes everything else) |
 | `keep-edge-and-clipchamp.json` | Demonstrates pinning multiple keep-list items at once (used by smoke testing) |
-| `minimal-removal.json` | Conservative — removes only obvious bloat (Xbox, Solitaire, Teams chat icon), keeps everything else |
+| `minimal-removal.json` | Conservative — removes only obvious bloat (Xbox, Solitaire, Teams chat icon) and compresses the system files, keeps everything else |
 
-A profile JSON has shape `{ "version": 1, "selections": { "<item-id>": "apply"|"skip", ... } }` and only needs to list items that diverge from the catalog defaults. The `minimal-removal.json` profile leverages this asymmetrically: it lists ~64 items as `skip` (to override the default-apply for items you want to KEEP) and omits the ~10 items it wants to remove (Xbox category + chat-icon tweak) so they take the catalog's default `apply` state. An ID the catalog does not have is an error, in the wizard and with `-Config`: ignoring a typing mistake would remove an item you meant to keep.
+A profile JSON has shape `{ "version": 1, "selections": { "<item-id>": "apply"|"skip", ... } }` and only needs to list items that diverge from the catalog defaults. The `minimal-removal.json` profile leverages this asymmetrically: it lists ~64 items as `skip` (to override the default-apply for items you want to KEEP) and omits the 11 items it applies (the Xbox and gaming category, the chat-icon tweak and `tweak-compact-install`) so they take the catalog's default `apply` state. An ID the catalog does not have is an error, in the wizard and with `-Config`: ignoring a typing mistake would remove an item you meant to keep.
 
 ## System requirements
 
@@ -356,6 +360,7 @@ A profile JSON has shape `{ "version": 1, "selections": { "<item-id>": "apply"|"
 - Windows PowerShell 5.1 (`powershell.exe`, built into every Windows install) is sufficient for the wizard and for scripted builds; PowerShell 7+ (`pwsh.exe`) also works for `tiny11maker.ps1`
 - Microsoft Edge WebView2 Runtime (preinstalled on Win11; on Win10, install from https://developer.microsoft.com/microsoft-edge/webview2/)
 - About 15 GB free, or more, for the scratch directory (by default on the drive with your user profile) and the output ISO. The build checks free space only on the output drive, and only when it replaces an existing ISO
+- Internet access when the build starts, unless the Deployment Tools of the Windows ADK are installed. The build then downloads `oscdimg.exe`, which writes the ISO, from Microsoft; a copy from an earlier build in the same scratch folder is used again. If the download fails, the build stops before it copies the source
 - A Windows 11 ISO (Microsoft media-creation-tool, direct ISO download, or VL/MSDN multi-edition).
 
 `tiny11options.exe` asks for administrator rights when it starts. `tiny11maker.ps1` does too, but not with `-NonInteractive`: start those runs from an elevated terminal.

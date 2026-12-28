@@ -1291,6 +1291,9 @@ function renderSourceStep() {
                 'tiny11 Core builds a smaller image, but the output is not serviceable: ' +
                 'no Windows Updates, adding languages, or enabling Windows features after install. ' +
                 'Suitable for VM testing or temporary dev environments — not a daily-driver.'),
+            el('p', { class: 'hint' },
+                'A scheduled task in the installed Windows keeps Windows Update disabled. It runs every minute as SYSTEM, ' +
+                'and is installed even when "Install post-boot cleanup task" is unchecked.'),
             el('label', { class: 'checkbox-label' },
                 el('input', {
                     id: 'enable-net35', type: 'checkbox',
