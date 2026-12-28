@@ -10,10 +10,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **`tiny11Coremaker-from-config.ps1` and `tiny11maker-from-config.ps1` say what is wrong before they start,** when you run one by hand: without administrator rights, in a PowerShell 7 that PowerShell 7 started, or with both `-ImageIndex` and `-Edition`, where the edition was ignored. An unknown item ID in the config file is refused, as in a profile.
+- **Core exports its images with DISM's integrity check,** as Standard does.
 
 ### Fixed
 
 - **A source with more than one Windows image is refused.** With both an `install.wim` and an `install.esd`, as only a self-made source has them, the build changed one and called the ISO finished, but the other could go into it with all its apps. The app now says so when you choose the source, and no build copies anything from it. For an image that is split into `install.swm` parts, which was never supported, the message now says that.
+- **A build that fails or is canceled while it writes the ISO leaves the earlier ISO of that name as it was.** The new ISO was written straight over it, so a full drive could leave a broken file under the old name. The earlier one now stays until the new one is finished, so the output drive needs room for both. The build estimates that before it copies or deletes anything, and stops with the space it needs if there is too little. A complete new ISO that cannot get its name is kept as `<name>.iso.partial`, and the message names it.
+- **`oscdimg.exe`, which writes the ISO, no longer gets a scratch path with `,` or `#` in it.** It reads both as separators, so the build could fail at its last step.
+- **A Standard build copies the whole source drive, whatever folder of it you looked into last.** Started from a Command Prompt where the current folder of drive E was `E:\sources`, it could copy only that folder, and then failed.
+- **The scripts find the item catalog when they are in a folder with `[` or `]` in its name.** They stopped at once with "Catalog file not found".
+- **The cleanup tries three times to unload a registry hive,** as the builds do. It tried once, so a virus scanner that had the file open for a moment could make it ask for a restart. When a hive stays loaded, the message names it.
+- **A failed Standard build says where its log is,** when "Log build output" is on. Only a failed Core build did.
+- **An existing scratch directory is checked for write access itself,** and not the folder above it. A drive or network share that does not exist, such as `Z:\`, is refused.
+- **Build ISO stays disabled while the output path is being checked or has an error.** It could be pressed beside the red message, and the build could then fail at its end.
+- **Running a newer `Setup.exe` over the installed app no longer resets its settings.** The window size, the theme and the place of your last profile were in the folder that Setup replaces. They are now in `%LOCALAPPDATA%\tiny11options-data`, which an uninstall leaves behind. An update from within the app takes them over. A newer `Setup.exe` run over version 1.0.32 or older still resets them that one time, because Setup deletes the old folder.
 - **The Source field takes a drive letter without the colon.** `E` was looked up as a file and not found; only `E:` worked.
 
 ## [1.0.32] - 2026-12-28
