@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A selected app that is not in the image is no longer passed over in silence.** The log names all of them in one line, which is normal: the catalog has apps of many versions of Windows. When one seems to be there under a new name, as happened with "Cross Device", the build warns and names both.
 - **The wizard and the README say what "Fast build" does with the other editions.** A Standard build with it changes only the edition you choose: every other edition in the ISO keeps all its apps. The wizard said that both ways give the same result.
 
+### For contributors
+
+- **The American-spelling gate in CI is at v1.1.1.** It was at v1.0.2.
+
 ## [1.0.32] - 2026-12-28
 
 Builds remove the apps you select. In our test, a Standard build made with 1.0.31 left them all in the ISO and still said it had finished; earlier versions probably do the same. Build such ISOs again with this version.
