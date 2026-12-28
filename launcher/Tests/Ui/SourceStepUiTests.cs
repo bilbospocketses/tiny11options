@@ -172,4 +172,16 @@ public class SourceStepUiTests : UiTest
         await Expect(ui.Page.GetByText(OutputProblem)).ToBeVisibleAsync();
         await Expect(ui.Next).ToBeDisabledAsync();
     });
+
+    [Fact]
+    public Task TheFastBuildHint_SaysWhatHappensToTheOtherEditions() => RunAsync(async ui =>
+    {
+        const string others = "every other edition in the ISO keeps all its apps";
+        await Expect(ui.Page.GetByText(others)).ToBeVisibleAsync();
+        await Expect(ui.Page.GetByText("functionally identical")).ToHaveCountAsync(0);
+        // A Core ISO holds one edition in both ways.
+        await ui.Page.Locator("#core-mode").CheckAsync();
+        await Expect(ui.Page.GetByText("narrows install.wim to your selected edition")).ToBeVisibleAsync();
+        await Expect(ui.Page.GetByText(others)).ToHaveCountAsync(0);
+    });
 }

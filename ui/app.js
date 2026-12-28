@@ -1280,8 +1280,9 @@ function renderSourceStep() {
         : 'Skips DISM /Cleanup-Image and /Export-Image /Compress:recovery. ' +
           'Saves 25–40 minutes per build. With fast build the output ISO is typically ' +
           '7–8 GB; leaving fast build off enables recovery compression and shrinks the ' +
-          'ISO by roughly 2 GB. Both produce functionally identical installs. Recommended ' +
-          'for VM testing or iterative builds where ISO size doesn\'t matter.';
+          'ISO by roughly 2 GB. The edition you choose installs the same either way, but fast ' +
+          'build changes only that one: every other edition in the ISO keeps all its apps. ' +
+          'Recommended for VM testing or iterative builds where ISO size doesn\'t matter.';
 
     // Core drawer (renders only when coreMode is on; expands inside right column).
     const coreDrawer = state.coreMode
