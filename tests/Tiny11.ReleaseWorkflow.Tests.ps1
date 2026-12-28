@@ -198,12 +198,30 @@ Describe 'assert-release-tag.ps1' {
 }
 
 Describe 'assert-release-assets.ps1' {
+    BeforeAll {
+        $script:licenseFiles = 'lib/app/LICENSE', 'lib/app/THIRD-PARTY-NOTICES.md'
+        function New-FullPackage {
+            param([string[]]$Files, [string]$Text = 'x')
+            $package = Join-Path $script:dist 'tiny11options-1.2.3-full.nupkg'
+            Remove-Item -LiteralPath $package -ErrorAction SilentlyContinue
+            $zip = [System.IO.Compression.ZipFile]::Open($package, 'Create')
+            try {
+                foreach ($file in $Files) {
+                    $writer = [System.IO.StreamWriter]::new($zip.CreateEntry($file).Open())
+                    $writer.Write($Text)
+                    $writer.Dispose()
+                }
+            } finally { $zip.Dispose() }
+        }
+    }
+
     BeforeEach {
         $script:dist = Join-Path $script:work ([guid]::NewGuid().ToString())
         New-Item -ItemType Directory -Path $script:dist -Force | Out-Null
-        foreach ($f in 'tiny11options-1.2.3-full.nupkg', 'tiny11options-win-Setup.exe', 'RELEASES', 'releases.win.json', 'tiny11options-win-Portable.zip') {
+        foreach ($f in 'tiny11options-win-Setup.exe', 'RELEASES', 'releases.win.json', 'tiny11options-win-Portable.zip') {
             Set-Content -LiteralPath (Join-Path $script:dist $f) -Value 'x'
         }
+        New-FullPackage -Files (@('lib/app/tiny11options.exe') + $script:licenseFiles)
     }
 
     It 'accepts one of each' {
@@ -222,6 +240,19 @@ Describe 'assert-release-assets.ps1' {
         (Invoke-ReleaseScript -Name 'assert-release-assets.ps1' -Arguments '-Path', $script:dist).ExitCode | Should -Be 1
         Set-Content -LiteralPath (Join-Path $script:dist 'releases.win.json') -Value 'x'
         Set-Content -LiteralPath (Join-Path $script:dist 'tiny11options-1.2.2-full.nupkg') -Value 'x'
+        (Invoke-ReleaseScript -Name 'assert-release-assets.ps1' -Arguments '-Path', $script:dist).ExitCode | Should -Be 1
+    }
+
+    It 'refuses a package without <_>, and names it' -ForEach 'lib/app/LICENSE', 'lib/app/THIRD-PARTY-NOTICES.md' {
+        $missing = $_
+        New-FullPackage -Files (@('lib/app/tiny11options.exe') + @($script:licenseFiles | Where-Object { $_ -ne $missing }))
+        $r = Invoke-ReleaseScript -Name 'assert-release-assets.ps1' -Arguments '-Path', $script:dist
+        $r.ExitCode | Should -Be 1
+        $r.Output | Should -Match ([regex]::Escape($missing))
+    }
+
+    It 'refuses a package whose license files are empty' {
+        New-FullPackage -Files (@('lib/app/tiny11options.exe') + $script:licenseFiles) -Text ''
         (Invoke-ReleaseScript -Name 'assert-release-assets.ps1' -Arguments '-Path', $script:dist).ExitCode | Should -Be 1
     }
 }

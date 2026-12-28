@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The installed app comes with its license and the notices of the software it contains,** as `LICENSE` and `THIRD-PARTY-NOTICES.md` in its folder.
+
 ### Changed
 
 - **`tiny11Coremaker-from-config.ps1` and `tiny11maker-from-config.ps1` say what is wrong before they start,** when you run one by hand: without administrator rights, in a PowerShell 7 that PowerShell 7 started, or with both `-ImageIndex` and `-Edition`, where the edition was ignored. An unknown item ID in the config file is refused, as in a profile.
