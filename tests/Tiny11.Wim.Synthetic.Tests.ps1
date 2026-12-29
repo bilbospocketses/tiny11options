@@ -25,7 +25,7 @@ Describe 'Tiny11.Wim synthetic-WIM harness' -Tag 'Synthetic' -Skip:(-not $script
             $command = Get-Command -Name $name
             if ($command.CommandType -eq 'Function' -or $command.ModuleName -ne 'Dism') {
                 $problem = "$name is not the real DISM command but a $($command.CommandType) from '$($command.ModuleName)'. Another test file left a stand-in behind."
-                Write-Host $problem     # Pester 6.1.0 replaces the message of a throw in BeforeAll
+                Write-Host $problem     # Pester 6.1.0 replaced the message of a throw in BeforeAll; 6.2.0 and later report it
                 throw $problem
             }
         }

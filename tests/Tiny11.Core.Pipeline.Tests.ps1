@@ -46,7 +46,7 @@ Describe 'Invoke-Tiny11CoreBuildPipeline' {
             $left = Get-Command -Name $n -CommandType Function -ErrorAction SilentlyContinue
             if ($left -and $left.Definition -match 'Tiny11TestMounts') {
                 $problem = "The stand-in for $n is still there, and every later test file would use it."
-                Write-Host $problem     # Pester 6.1.0 replaces the message of a throw in AfterAll
+                Write-Host $problem     # written out here too; Pester 6.3.0 also reports the message of a throw in AfterAll
                 throw $problem
             }
         }
