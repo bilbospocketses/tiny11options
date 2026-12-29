@@ -31,12 +31,12 @@ a parameter so CI can read it and so `-PesterVersion` can trial a newer engine.
 .EXAMPLE
 pwsh -NoProfile -File tests/Run-Tests.ps1                    # whole suite
 pwsh -NoProfile -File tests/Run-Tests.ps1 -ExcludeTag Synthetic # without administrator rights
-pwsh -NoProfile -File tests/Run-Tests.ps1 -PesterVersion 6.2.0
+pwsh -NoProfile -File tests/Run-Tests.ps1 -PesterVersion 6.4.0
 #>
 [CmdletBinding()]
 param(
     # THE pin. CI parses this exact line by its PESTER_PIN tag; keep the single-quoted literal form.
-    [string]$PesterVersion = '6.1.0',   # PESTER_PIN
+    [string]$PesterVersion = '6.3.0',   # PESTER_PIN
     [string[]]$Tag,
     [string[]]$ExcludeTag,
     # Internal: set when this script has re-launched itself in the fresh process.
