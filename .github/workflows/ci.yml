@@ -114,14 +114,6 @@ jobs:
           pwsh -NoProfile -File tests/Run-Tests.ps1
           if ($LASTEXITCODE -ne 0) { throw "tests/Run-Tests.ps1 exited $LASTEXITCODE" }
 
-      - name: "Proof, taken out again: the same suite under Pester 6.1.0"
-        shell: pwsh
-        # For this commit only: the totals of the old and the new version stand in one log.
-        run: |
-          Install-Module Pester -RequiredVersion 6.1.0 -Force -SkipPublisherCheck -Scope CurrentUser -ErrorAction Stop
-          pwsh -NoProfile -File tests/Run-Tests.ps1 -PesterVersion 6.1.0
-          if ($LASTEXITCODE -ne 0) { throw "tests/Run-Tests.ps1 -PesterVersion 6.1.0 exited $LASTEXITCODE" }
-
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
