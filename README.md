@@ -192,7 +192,7 @@ The task:
 
 - Is **tailored per build** -- your selections at Step 2 of the launcher determine exactly what gets re-removed. Items you chose to keep are never touched.
 - Is **idempotent** -- already-correct state is a fast read-and-skip; only restaged items get the work done. Logged to `C:\Windows\Logs\tiny11-cleanup.log` (two files of 5000 lines, about the last 25 to 50 runs: one to three weeks for most PCs). In the same folder, the script that sets up the task writes `tiny11-cleanup-setup.log` (`tiny11-postboot.log` in Core), and Core's `Keep WU Disabled` task writes `tiny11-wu-enforce.log`.
-- Runs as **SYSTEM** at boot, at sign-in, daily and on every WU EventID 19. Default execution time limit 30 minutes. One run at a time; a run that could not do something says `FAILED` in the log and ends with result `0x1` in Task Scheduler.
+- Runs as **SYSTEM** at boot, at sign-in, daily and on every WU EventID 19. Default execution time limit 30 minutes. One run at a time; a run that could not do something says `FAILED` in the log and ends with result `0x1` in Task Scheduler. An emptied folder that is still in use is no failure.
 - Corrects per-user settings only for **signed-in users** and for profiles created later. A signed-out user is corrected at their next sign-in, which is why the task also runs then.
 - Is **opt-out**. Uncheck "Install post-boot cleanup task" in Step 1 of the launcher, or pass `-NoPostBootCleanup` on the CLI. In Core mode, `Keep WU Disabled` is a second task, and it is [installed either way](#tiny11-core-smaller-non-serviceable).
 
@@ -322,7 +322,7 @@ This is **not** a generic "remove all Edge stuff" script. We strip the Edge **br
 
 Why: the WebView2 Runtime is the rendering engine behind the Start menu's web-results pane, the Widgets surface, the Settings app's payment pages, and several other Win11 shell surfaces. Removing it leaves the system functional-but-broken in subtle ways (no Start search results, blank Widgets panel, etc.). Upstream tiny11builder removes both; tiny11options keeps the Runtime so the resulting OS still feels "stock Win11" minus the bloat.
 
-The catalog item `remove-edge` controls Edge browser; `remove-edge-webview` (on by default) removes `Windows\System32\Microsoft-Edge-Webview`, a separate copy inside Windows. It is not the WebView2 Runtime, which stays.
+The catalog item `remove-edge` controls Edge browser; `remove-edge-webview` (on by default) removes `Windows\System32\Microsoft-Edge-Webview`, a separate copy inside Windows. It is not the WebView2 Runtime, which stays. Windows search uses this copy when it is there, and the Runtime when it is not. A Windows update can bring the copy back. The post-boot cleanup then empties the folder at once; if the empty folder is still in use, it goes at a cleanup after the next restart.
 
 ## Catalog
 
@@ -430,7 +430,7 @@ Built ISOs target Hyper-V Generation 2 + VirtualBox + VMware. Hybrid BIOS+UEFI b
 
 Recommended verification after install:
 - Reach OOBE; complete with the local-account workaround if `tweak-bypass-nro` is applied.
-- Boot to desktop; open Start menu and search for "edge" — expect web results to render (proves WebView2 Runtime is intact).
+- Boot to desktop; open Start menu and search for "edge" — expect web results to render (proves WebView2 Runtime is intact, if `Windows\System32\Microsoft-Edge-Webview` is not there).
 - Open Widgets via the taskbar — expect content to load (also WebView2-dependent).
 - Verify the apps you removed are gone and the apps you kept (e.g., Edge if `keep-edge.json`) are present.
 

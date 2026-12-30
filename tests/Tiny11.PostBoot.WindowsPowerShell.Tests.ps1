@@ -158,6 +158,89 @@ catch [System.Threading.AbandonedMutexException] { $held = $true }
     }
 }
 
+Describe 'Remove-PathWithOwnership and a folder that another process has open' {
+    # This process holds a real handle, as a program holds the folder it runs in: others may read and write, not
+    # delete. The helper runs in the real 5.1, with the real takeown.exe and icacls.exe, on a folder of this test.
+    BeforeAll {
+        Add-Type -Namespace Tiny11Tests -Name FolderHandle -MemberDefinition @'
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+'@
+        function Open-Folder {
+            param([string]$Path)
+            # FILE_LIST_DIRECTORY; FILE_SHARE_READ and FILE_SHARE_WRITE; OPEN_EXISTING; FILE_FLAG_BACKUP_SEMANTICS.
+            $handle = [Tiny11Tests.FolderHandle]::CreateFileW($Path, 1, 3, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+            if ($handle.IsInvalid) { throw "The folder could not be opened: error $([System.Runtime.InteropServices.Marshal]::GetLastWin32Error())" }
+            $handle
+        }
+        function Invoke-Removal {
+            param([string]$Path, [bool]$Recurse)
+            Invoke-PS51 -Text ($script:logStandIns + "`n" + $script:helpers + "`n" + @"
+Remove-PathWithOwnership -Path '$Path' -Recurse `$$Recurse
+"failures `$script:cleanupFailures"
+"@)
+        }
+    }
+    BeforeEach {
+        $script:folder = Join-Path $script:work "held-$([guid]::NewGuid())"
+        New-Item -ItemType Directory -Path (Join-Path $script:folder 'sub') -Force | Out-Null
+        $script:file = Join-Path $script:folder 'a.dll'
+        foreach ($name in 'a.dll', 'b.dll', 'sub\c.dll') { [System.IO.File]::WriteAllText((Join-Path $script:folder $name), 'x') }
+        [System.IO.File]::SetAttributes($script:file, 'Hidden, System')
+    }
+
+    It 'Remove-Item gives the error of a held folder as an IOException with the code 0x80070020' {
+        $handle = Open-Folder -Path $script:folder
+        try {
+            $out = Invoke-PS51 -Text @"
+try { Remove-Item -LiteralPath '$($script:folder)' -Recurse -Force -ErrorAction Stop; 'no error' }
+catch { "`$(`$_.Exception.GetType().FullName) `$('{0:X8}' -f `$_.Exception.HResult)" }
+"@
+        } finally { $handle.Dispose() }
+        $out | Should -Be 'System.IO.IOException 80070020'
+    }
+
+    It 'removes a folder that nobody holds' {
+        $out = Invoke-Removal -Path $script:folder -Recurse $true
+        $out[-2] | Should -Be "  $($script:folder) REMOVED (with takeown)"
+        $out[-1] | Should -Be 'failures 0'
+        Test-Path -LiteralPath $script:folder | Should -BeFalse
+    }
+
+    It 'empties a held folder without a failure, and removes it in a run after it is released' {
+        $handle = Open-Folder -Path $script:folder
+        try { $out = Invoke-Removal -Path $script:folder -Recurse $true } finally { $handle.Dispose() }
+        $out[-2] | Should -Be "  $($script:folder) emptied (with takeown); the empty folder is in use and goes at a cleanup after the next restart"
+        $out[-1] | Should -Be 'failures 0'
+        Test-Path -LiteralPath $script:folder | Should -BeTrue
+        @(Get-ChildItem -LiteralPath $script:folder -Recurse -Force -File).Count | Should -Be 0
+
+        $out = Invoke-Removal -Path $script:folder -Recurse $true
+        $out[-2] | Should -Be "  $($script:folder) REMOVED (with takeown)"
+        $out[-1] | Should -Be 'failures 0'
+        Test-Path -LiteralPath $script:folder | Should -BeFalse
+    }
+
+    It 'fails when a file in the held folder is held too and stays' {
+        $handle = Open-Folder -Path $script:folder
+        try {
+            $open = [System.IO.File]::Open($script:file, 'Open', 'Read', 'Read')
+            try { $out = Invoke-Removal -Path $script:folder -Recurse $true } finally { $open.Dispose() }
+        } finally { $handle.Dispose() }
+        $out[-2] | Should -BeLike "  $($script:folder) takeown-remove FAILED: *"
+        $out[-1] | Should -Be 'failures 1'
+        Test-Path -LiteralPath $script:file | Should -BeTrue
+    }
+
+    It 'fails for a single file that is held' {
+        $open = [System.IO.File]::Open($script:file, 'Open', 'Read', 'Read')
+        try { $out = Invoke-Removal -Path $script:file -Recurse $false } finally { $open.Dispose() }
+        $out[-2] | Should -BeLike "  $($script:file) takeown-remove FAILED: *"
+        $out[-1] | Should -Be 'failures 1'
+        Test-Path -LiteralPath $script:file | Should -BeTrue
+    }
+}
+
 Describe 'The build under Windows PowerShell 5.1: removing one scheduled task from the image' {
     It 'deletes a task file, and of a folder link in its place only the link: nothing behind it changes' {
         # Remove-Item without -Recurse asks a question at a folder link in 5.1 (CI run 51747412401), and fails when

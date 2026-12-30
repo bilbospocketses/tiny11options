@@ -5,7 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.0.34] - Unreleased
+
+### Fixed
+
+- **The cleanup no longer reports a failure for an empty folder that is in use.** A Windows update can bring back `C:\Windows\System32\Microsoft-Edge-Webview`, and Windows search then uses it. The cleanup deleted its files, but not the empty folder while it was in use, so its log said `FAILED` and the task ended with an error. The log now says that the folder is emptied and goes at a cleanup after the next restart. If a file is left, it is still a failure. The README and the text of this item in the wizard now say that Windows search uses this folder when it is there. The change to the cleanup is in ISOs built with the new version.
 
 ### For contributors
 
