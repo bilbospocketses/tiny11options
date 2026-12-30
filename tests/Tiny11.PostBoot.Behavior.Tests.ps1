@@ -434,10 +434,16 @@ Describe 'Remove-PathWithOwnership when Windows refuses to delete something' {
     ) {
         $target = Join-Path $script:base 'elsewhere'
         New-Item -ItemType Directory -Path $target | Out-Null
-        New-FolderLink -Path (Join-Path $script:folder $At) -Target $target
-        Remove-PathWithOwnership -Path $script:folder -Recurse $true
-        $script:log | Should -Be @("  $script:folder takeown-remove FAILED: $script:inUse")
-        $script:cleanupFailures | Should -Be 1
+        $link = Join-Path $script:folder $At
+        try {
+            New-FolderLink -Path $link -Target $target
+            Remove-PathWithOwnership -Path $script:folder -Recurse $true
+            $script:log | Should -Be @("  $script:folder takeown-remove FAILED: $script:inUse")
+            $script:cleanupFailures | Should -Be 1
+        } finally {
+            # The recursive delete in AfterEach fails on a junction, so the link goes first. An error here must not hide a failed check.
+            try { [System.IO.Directory]::Delete($link) } catch { }
+        }
     }
 
     It 'fails when a subfolder cannot be read, though all that can be read is empty' {

@@ -192,7 +192,7 @@ The task:
 
 - Is **tailored per build** -- your selections at Step 2 of the launcher determine exactly what gets re-removed. Items you chose to keep are never touched.
 - Is **idempotent** -- already-correct state is a fast read-and-skip; only restaged items get the work done. Logged to `C:\Windows\Logs\tiny11-cleanup.log` (two files of 5000 lines, about the last 25 to 50 runs: one to three weeks for most PCs). In the same folder, the script that sets up the task writes `tiny11-cleanup-setup.log` (`tiny11-postboot.log` in Core), and Core's `Keep WU Disabled` task writes `tiny11-wu-enforce.log`.
-- Runs as **SYSTEM** at boot, at sign-in, daily and on every WU EventID 19. Default execution time limit 30 minutes. One run at a time; a run that could not do something says `FAILED` in the log and ends with result `0x1` in Task Scheduler.
+- Runs as **SYSTEM** at boot, at sign-in, daily and on every WU EventID 19. Default execution time limit 30 minutes. One run at a time; a run that could not do something says `FAILED` in the log and ends with result `0x1` in Task Scheduler. An emptied folder that is still in use is no failure.
 - Corrects per-user settings only for **signed-in users** and for profiles created later. A signed-out user is corrected at their next sign-in, which is why the task also runs then.
 - Is **opt-out**. Uncheck "Install post-boot cleanup task" in Step 1 of the launcher, or pass `-NoPostBootCleanup` on the CLI. In Core mode, `Keep WU Disabled` is a second task, and it is [installed either way](#tiny11-core-smaller-non-serviceable).
 
