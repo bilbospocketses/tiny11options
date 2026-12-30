@@ -324,6 +324,157 @@ Describe 'Remove-PathWithOwnership' {
     }
 }
 
+Describe 'Remove-PathWithOwnership when Windows refuses to delete something' {
+    # The folders, files and links are real, in a folder of this test. Only the refusal is a stand-in: Remove-Item
+    # deletes what $script:delete deletes, and then gives $script:refusal the way the real one gives its errors.
+    BeforeAll {
+        $script:inUse = 'The process cannot access the file because it is being used by another process.'
+        $script:sharingViolation = 0x80070020     # Windows' error 32
+        $script:deleteFiles = {
+            param($Folder)
+            [System.IO.Directory]::GetFiles($Folder, '*', [System.IO.SearchOption]::AllDirectories) | ForEach-Object { [System.IO.File]::Delete($_) }
+        }
+        function New-FolderLink {
+            param($Path, $Target)
+            New-Item -ItemType $(if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }) -Path $Path -Target $Target | Out-Null
+        }
+        # Nobody can list the folder until it is readable again. Works for an administrator too, but not for root.
+        function Set-FolderReadable {
+            param($Path, [bool]$Readable)
+            if (-not $IsWindows) {
+                [System.IO.File]::SetUnixFileMode($Path, $(if ($Readable) { 'UserRead, UserWrite, UserExecute' } else { 'None' }))
+                return
+            }
+            $change = if ($Readable) { '/remove:d', '*S-1-1-0' } else { '/deny', '*S-1-1-0:(RD)' }
+            & "$env:SystemRoot\System32\icacls.exe" $Path @change | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "icacls ended with $LASTEXITCODE" }
+        }
+    }
+    BeforeEach {
+        . $script:loadHelpers
+        $script:base   = Join-Path ([System.IO.Path]::GetTempPath()) "t11-held-$([guid]::NewGuid())"
+        $script:folder = Join-Path $script:base 'Webview'
+        $script:sub    = Join-Path $script:folder 'sub'
+        New-Item -ItemType Directory -Path $script:sub -Force | Out-Null
+        foreach ($file in (Join-Path $script:folder 'a.exe'), (Join-Path $script:sub 'b.dll')) { Set-Content -LiteralPath $file -Value 'x' }
+        $script:emptiedLine = "  $script:folder emptied (with takeown); the empty folder is in use and goes at a cleanup after the next restart"
+
+        $script:delete  = $script:deleteFiles
+        $script:refusal = [System.IO.IOException]::new($script:inUse, $script:sharingViolation)
+        function Remove-Item {
+            [CmdletBinding()] param($LiteralPath, [switch]$Recurse, [switch]$Force)
+            & $script:delete $LiteralPath
+            if ($script:refusal) { $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new($script:refusal, 'Refused', 'WriteError', $LiteralPath)) }
+        }
+        function Get-TakeownYesLetter { 'J' }
+        function takeown.exe { $global:LASTEXITCODE = 0 }
+        function icacls.exe  { $global:LASTEXITCODE = 0 }
+    }
+    AfterEach { [System.IO.Directory]::Delete($script:base, $true) }
+
+    It 'says REMOVED when nothing holds the folder' {
+        $script:delete  = { param($Folder) [System.IO.Directory]::Delete($Folder, $true) }
+        $script:refusal = $null
+        Remove-PathWithOwnership -Path $script:folder -Recurse $true
+        $script:log | Should -Be @("  $script:folder REMOVED (with takeown)")
+        $script:cleanupFailures | Should -Be 0
+        $script:folder | Should -Not -Exist
+    }
+
+    It 'says that a folder in use is emptied, and counts no failure, when only empty folders are left' {
+        Remove-PathWithOwnership -Path $script:folder -Recurse $true
+        $script:log | Should -Be @($script:emptiedLine)
+        $script:log[0] | Should -Not -Match 'REMOVED|FAILED'
+        $script:cleanupFailures | Should -Be 0
+        $script:sub | Should -Exist
+    }
+
+    It 'knows the error by its code: a message in another language says the same' {
+        $script:refusal = [System.IO.IOException]::new('Der Prozess kann nicht auf die Datei zugreifen, da sie von einem anderen Prozess verwendet wird.', $script:sharingViolation)
+        Remove-PathWithOwnership -Path $script:folder -Recurse $true
+        $script:log | Should -Be @($script:emptiedLine)
+        $script:cleanupFailures | Should -Be 0
+    }
+
+    It 'fails on every other error, also with an empty folder and the same message: <Name>' -ForEach @(
+        @{ Name = '145, directory not empty';    Refusal = [System.IO.IOException]::new('The process cannot access the file because it is being used by another process.', 0x80070091) }
+        @{ Name = '33, lock violation';          Refusal = [System.IO.IOException]::new('The process cannot access the file because it is being used by another process.', 0x80070021) }
+        @{ Name = 'an I/O error without a code'; Refusal = [System.IO.IOException]::new('The process cannot access the file because it is being used by another process.') }
+        @{ Name = '5, access denied';            Refusal = [System.UnauthorizedAccessException]::new('The process cannot access the file because it is being used by another process.') }
+    ) {
+        $script:refusal = $Refusal
+        Remove-PathWithOwnership -Path $script:folder -Recurse $true
+        $script:log | Should -Be @("  $script:folder takeown-remove FAILED: $script:inUse")
+        $script:cleanupFailures | Should -Be 1
+    }
+
+    It 'fails when a file is left: <Name>' -ForEach @(
+        @{ Name = 'in the folder';                         Left = 'left.dll' }
+        @{ Name = 'in a subfolder';                        Left = 'sub/left.dll' }
+        @{ Name = 'a hidden and system one';               Left = '.left' }
+        @{ Name = 'a hidden and system one in a subfolder'; Left = 'sub/.left' }
+    ) {
+        $script:left = Join-Path $script:folder $Left
+        $script:delete = {
+            param($Folder)
+            & $script:deleteFiles $Folder
+            Set-Content -LiteralPath $script:left -Value 'x'
+            # Elsewhere the dot in front of the name hides a file.
+            if ($IsWindows -and (Split-Path -Leaf $script:left) -eq '.left') { [System.IO.File]::SetAttributes($script:left, 'Hidden, System') }
+        }
+        Remove-PathWithOwnership -Path $script:folder -Recurse $true
+        $script:log | Should -Be @("  $script:folder takeown-remove FAILED: $script:inUse")
+        $script:cleanupFailures | Should -Be 1
+        $script:left | Should -Exist
+    }
+
+    It 'fails when a link to a folder is left, though that folder is empty: <Name>' -ForEach @(
+        @{ Name = 'in the folder';  At = 'link' }
+        @{ Name = 'in a subfolder'; At = 'sub/link' }
+    ) {
+        $target = Join-Path $script:base 'elsewhere'
+        New-Item -ItemType Directory -Path $target | Out-Null
+        New-FolderLink -Path (Join-Path $script:folder $At) -Target $target
+        Remove-PathWithOwnership -Path $script:folder -Recurse $true
+        $script:log | Should -Be @("  $script:folder takeown-remove FAILED: $script:inUse")
+        $script:cleanupFailures | Should -Be 1
+    }
+
+    It 'fails when a subfolder cannot be read, though all that can be read is empty' {
+        $script:delete = { param($Folder) & $script:deleteFiles $Folder; Set-FolderReadable -Path $script:sub -Readable $false }
+        try {
+            Remove-PathWithOwnership -Path $script:folder -Recurse $true
+            { [System.IO.Directory]::GetFileSystemEntries($script:sub) } | Should -Throw -Because 'this test needs a folder that cannot be read'
+        } finally { Set-FolderReadable -Path $script:sub -Readable $true }
+        $script:log | Should -Be @("  $script:folder takeown-remove FAILED: $script:inUse")
+        $script:cleanupFailures | Should -Be 1
+    }
+
+    It 'fails when the folder is not there any more: <Name>' -ForEach @(
+        @{ Name = 'Get-Item gives an error';             Silent = $false }
+        @{ Name = 'Get-Item gives no item and no error'; Silent = $true }
+    ) {
+        $script:delete = { param($Folder) [System.IO.Directory]::Delete($Folder, $true) }
+        if ($Silent) { function Get-Item { [CmdletBinding()] param($LiteralPath, [switch]$Force) } }
+        Remove-PathWithOwnership -Path $script:folder -Recurse $true
+        $script:log | Should -Be @("  $script:folder takeown-remove FAILED: $script:inUse")
+        $script:cleanupFailures | Should -Be 1
+    }
+
+    It 'fails as before for an item that is not removed with everything in it: <Name>' -ForEach @(
+        @{ Name = 'a file in use';          Item = 'Webview/a.exe' }
+        @{ Name = 'an empty folder in use'; Item = 'Webview/empty' }
+    ) {
+        New-Item -ItemType Directory -Path (Join-Path $script:folder 'empty') | Out-Null
+        $script:delete = { }
+        $path = Join-Path $script:base $Item
+        Remove-PathWithOwnership -Path $path -Recurse $false
+        $script:log | Should -Be @("  $path takeown-remove FAILED: $script:inUse")
+        $script:cleanupFailures | Should -Be 1
+        $path | Should -Exist
+    }
+}
+
 Describe 'The whole generated script, run in its own process' {
     BeforeAll {
         # Everything Windows-only is replaced; the file system and the run lock are real.
@@ -339,14 +490,14 @@ function reg.exe { [IO.File]::AppendAllText($env:T11_REG, "$($args[0])`n"); $glo
         $script:runLog = 'Windows/Logs/tiny11-cleanup.log'
 
         function New-RunFolder {
-            param([object[]]$Items)
+            param([object[]]$Items, [string]$MoreStandIns)
             $root = Join-Path ([System.IO.Path]::GetTempPath()) "t11-run-$([guid]::NewGuid())"
             New-Item -ItemType Directory -Path (Join-Path $root 'Users/Default') -Force | Out-Null
             Set-Content -LiteralPath (Join-Path $root 'Users/Default/NTUSER.DAT') -Value 'x'
             $resolved = @{}
             foreach ($i in $Items) { $resolved[$i.id] = [pscustomobject]@{ EffectiveState = 'apply' } }
             $text = New-Tiny11PostBootCleanupScript -Catalog ([pscustomobject]@{ Items = $Items }) -ResolvedSelections $resolved
-            Set-Content -LiteralPath (Join-Path $root 'run.ps1') -Value ($script:standIns + "`n" + $text)
+            Set-Content -LiteralPath (Join-Path $root 'run.ps1') -Value ($script:standIns + "`n" + $MoreStandIns + "`n" + $text)
             $root
         }
         function Invoke-Run {
@@ -384,6 +535,29 @@ function reg.exe { [IO.File]::AppendAllText($env:T11_REG, "$($args[0])`n"); $glo
         Invoke-Run -Root $root -Fail | Should -Be 1
         $log = Get-Content -LiteralPath (Join-Path $root $script:runLog) -Raw
         $log | Should -Match '1 step\(s\) FAILED'
+        $log | Should -Match '==== tiny11-cleanup done ===='
+    }
+
+    It 'exits <Code> when a folder in use cannot be deleted and <Name>' -ForEach @(
+        @{ Name = 'is empty';           Left = $null;      Code = 0; Line = 'emptied \(with takeown\); the empty folder is in use' }
+        @{ Name = 'still has a file'; Left = 'left.dll'; Code = 1; Line = 'takeown-remove FAILED: in use' }
+    ) {
+        $held = [pscustomobject]@{ id = 'h'; displayName = 'H'; actions = @([pscustomobject]@{ type = 'filesystem'; op = 'takeown-and-remove'; path = 'Windows\Held'; recurse = $true }) }
+        $script:roots += $root = New-RunFolder -Items @($held) -MoreStandIns @'
+function takeown.exe { $global:LASTEXITCODE = 0 }
+function icacls.exe  { $global:LASTEXITCODE = 0 }
+function Remove-Item {
+    [CmdletBinding()] param($LiteralPath, [switch]$Recurse, [switch]$Force)
+    $PSCmdlet.WriteError([System.Management.Automation.ErrorRecord]::new([System.IO.IOException]::new('in use', 0x80070020), 'Refused', 'WriteError', $LiteralPath))
+}
+'@
+        $folder = Join-Path $root 'Windows/Held'
+        New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        if ($Left) { Set-Content -LiteralPath (Join-Path $folder $Left) -Value 'x' }
+        Invoke-Run -Root $root | Should -Be $Code
+        $log = Get-Content -LiteralPath (Join-Path $root $script:runLog) -Raw
+        $log | Should -Match $Line
+        $log -match 'step\(s\) FAILED' | Should -Be ($Code -eq 1)
         $log | Should -Match '==== tiny11-cleanup done ===='
     }
 
