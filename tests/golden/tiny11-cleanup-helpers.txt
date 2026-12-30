@@ -183,7 +183,36 @@ function Remove-PathWithOwnership {
         else          { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop }
         Write-CleanupLog "  $Path REMOVED (with takeown)"
     } catch {
-        Write-CleanupFailure "  $Path takeown-remove FAILED: $($_.Exception.Message)"
+        # Windows deletes the files of a folder, but not the folder itself while a program has it open.
+        # An empty folder that is left is no failure: a cleanup after the next restart removes it.
+        # That is so only for error 32 (sharing violation), known by its code because the message is
+        # localized, and only when the whole folder could be read and holds no file and no link.
+        $failure = $_.Exception
+        $emptied = $false
+        if ($Recurse -and $failure.HResult -eq 0x80070020) {
+            try {
+                # In 5.1 Get-Item can give neither an item nor an error for a path that is not there.
+                $level = @(Get-Item -LiteralPath $Path -Force -ErrorAction Stop)
+                if ($level.Count -ne 1) { throw 'the folder is not there' }
+                # One level at a time, so that a link is seen before anything goes into it.
+                # GetFileSystemInfos lists hidden and system items too, and throws when it cannot read.
+                while ($level.Count -gt 0) {
+                    foreach ($item in $level) {
+                        if ($item -isnot [System.IO.DirectoryInfo]) { throw 'a file is left' }
+                        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { throw 'a link is left' }
+                    }
+                    $level = @(foreach ($item in $level) { $item.GetFileSystemInfos() })
+                }
+                $emptied = $true
+            } catch {
+                # A file, a link or something that could not be read: the failure below.
+            }
+        }
+        if ($emptied) {
+            Write-CleanupLog "  $Path emptied (with takeown); the empty folder is in use and goes at a cleanup after the next restart"
+        } else {
+            Write-CleanupFailure "  $Path takeown-remove FAILED: $($failure.Message)"
+        }
     }
 }
 

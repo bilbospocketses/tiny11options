@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The cleanup no longer reports a failure for an empty folder that is in use.** A Windows update can bring back `C:\Windows\System32\Microsoft-Edge-Webview`, and Windows search then uses it. The cleanup deleted its files, but not the empty folder while it was in use, so its log said `FAILED` and the task ended with an error. The log now says that the folder is emptied and goes at a cleanup after the next restart. If a file is left, it is still a failure. The README and the text of this item in the wizard now say that Windows search uses this folder when it is there. The change to the cleanup is in ISOs built with the new version.
+
 ### For contributors
 
 - **Pester is pinned at 6.3.0.** It was at 6.1.0. When the setup of a test file (`BeforeAll`) throws, the log now names that error; 6.1.0 wrote a message about a loop label in its place.

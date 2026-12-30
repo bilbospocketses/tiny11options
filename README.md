@@ -322,7 +322,7 @@ This is **not** a generic "remove all Edge stuff" script. We strip the Edge **br
 
 Why: the WebView2 Runtime is the rendering engine behind the Start menu's web-results pane, the Widgets surface, the Settings app's payment pages, and several other Win11 shell surfaces. Removing it leaves the system functional-but-broken in subtle ways (no Start search results, blank Widgets panel, etc.). Upstream tiny11builder removes both; tiny11options keeps the Runtime so the resulting OS still feels "stock Win11" minus the bloat.
 
-The catalog item `remove-edge` controls Edge browser; `remove-edge-webview` (on by default) removes `Windows\System32\Microsoft-Edge-Webview`, a separate copy inside Windows. It is not the WebView2 Runtime, which stays.
+The catalog item `remove-edge` controls Edge browser; `remove-edge-webview` (on by default) removes `Windows\System32\Microsoft-Edge-Webview`, a separate copy inside Windows. It is not the WebView2 Runtime, which stays. Windows search uses this copy when it is there, and the Runtime when it is not. A Windows update can bring the copy back. The post-boot cleanup then empties the folder at once; if the empty folder is still in use, it goes at a cleanup after the next restart.
 
 ## Catalog
 
@@ -430,7 +430,7 @@ Built ISOs target Hyper-V Generation 2 + VirtualBox + VMware. Hybrid BIOS+UEFI b
 
 Recommended verification after install:
 - Reach OOBE; complete with the local-account workaround if `tweak-bypass-nro` is applied.
-- Boot to desktop; open Start menu and search for "edge" — expect web results to render (proves WebView2 Runtime is intact).
+- Boot to desktop; open Start menu and search for "edge" — expect web results to render (proves WebView2 Runtime is intact, if `Windows\System32\Microsoft-Edge-Webview` is not there).
 - Open Widgets via the taskbar — expect content to load (also WebView2-dependent).
 - Verify the apps you removed are gone and the apps you kept (e.g., Edge if `keep-edge.json`) are present.
 
