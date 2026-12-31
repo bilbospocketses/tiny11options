@@ -272,7 +272,9 @@ Describe 'ui/app.js -- cleanup wiring' {
             $script:content | Should -Match 'dism /cleanup-mountpoints'
             $script:content | Should -Match 'takeown /F \$at /A /R /SKIPSL /D \$yes'
             $script:content | Should -Match "icacls \`$at /grant '\*S-1-5-32-544:F' /T /C /L"
-            $script:content | Should -Match 'Remove-Item -LiteralPath \$at [\s\S]{0,1200}Remove-Item -LiteralPath \$source '
+            # The mount folder goes before the source folder, both in the text of this one function.
+            $recipe = [regex]::Match($script:content, '(?m)^function buildCleanupCommands\([\s\S]*?^\}').Value
+            $recipe | Should -Match 'Remove-Item -LiteralPath \$at [\s\S]*Remove-Item -LiteralPath \$source '
         }
     }
 

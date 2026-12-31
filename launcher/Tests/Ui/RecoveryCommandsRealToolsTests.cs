@@ -103,13 +103,13 @@ public sealed class RecoveryCommandsRealToolsTests : UiTest, IDisposable
         return moved;
     }
 
-    private async Task<string> RunCommandsAsync()
+    private async Task<string> RunCommandsAsync(params string[] goes)
     {
         // With long paths on, a pass would prove nothing. CI switches them off, as on a user's PC.
         Assert.Equal(0, Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\FileSystem", "LongPathsEnabled", 0));
         var commands = "";
         await RunAsync(async ui => commands = await RecoveryCommands.FromPageAsync(ui, _mount, _source));
-        return await RecoveryCommands.RunAsync(Path.Combine(_root, "commands.ps1"), Tools + commands);
+        return await RecoveryCommands.RunAsync(Path.Combine(_root, "commands.ps1"), Tools + commands, goes: goes);
     }
 
     private static IdentityReference? Owner(string folder) => new DirectoryInfo(folder).GetAccessControl().GetOwner(typeof(SecurityIdentifier));
@@ -126,6 +126,22 @@ public sealed class RecoveryCommandsRealToolsTests : UiTest, IDisposable
         Assert.Empty(Directory.GetFileSystemEntries(_scratch));
         Assert.Equal("host data", File.ReadAllText(Path.Combine(_outside, "mine.txt")));
         Assert.Equal(owner, Owner(_outside));
+    }
+
+    [Theory]
+    [InlineData(@"mount\Program Files (x86)\Microsoft")]
+    [InlineData("")]  // the scratch folder itself
+    public async Task TheShortLinkOfAKilledBuild_IsRemoved_WhenItLeadsIntoTheMountFolder_OrToTheScratchFolder(string leadsTo)
+    {
+        using var left = new LeftLinks();
+        var folder = left.Add(Path.GetFullPath(Path.Combine(_scratch, leadsTo)));
+        MakeLockedTree(below: 100);
+
+        var output = await RunCommandsAsync(goes: folder);
+        Assert.Contains("Cleanup complete.", output);
+        Assert.DoesNotContain("whichabuildleft", string.Concat(output.Split()));
+        Assert.Empty(Directory.GetFileSystemEntries(_scratch));
+        Assert.Equal("host data", File.ReadAllText(Path.Combine(_outside, "mine.txt")));
     }
 
     [Fact]

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The cleanup no longer reports a failure for an empty folder that is in use.** A Windows update can bring back `C:\Windows\System32\Microsoft-Edge-Webview`, and Windows search then uses it. The cleanup deleted its files, but not the empty folder while it was in use, so its log said `FAILED` and the task ended with an error. The log now says that the folder is emptied and goes at a cleanup after the next restart. If a file is left, it is still a failure. The README and the text of this item in the wizard now say that Windows search uses this folder when it is there. The change to the cleanup is in ISOs built with the new version.
+- **The cleanup commands that the app shows for pasting also remove the small folder that a killed build can leave in `C:\ProgramData`.** Its name is `t11-` and eight more characters, and it holds only a link into the work folders. The commands said "Cleanup complete." and left it there. The cleanup button and the next build already removed it.
 
 ### For contributors
 

@@ -49,11 +49,11 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
     private const string AskForLock = "\n$other = [powershell]::Create(); $null = $other.AddScript('(New-Object Threading.Mutex($false, \"" + RecoveryCommands.BuildLock
         + "\")).WaitOne(0)'); $asked = $other.BeginInvoke(); \"lock free: $($other.EndInvoke($asked))\"";
 
-    private async Task<string> RunCommandsAsync(string extraTools, string? lockName = null)
+    private async Task<string> RunCommandsAsync(string extraTools, string? lockName = null, params string[] goes)
     {
         var commands = "";
         await RunAsync(async ui => commands = await RecoveryCommands.FromPageAsync(ui, _mount, _source));
-        return await RecoveryCommands.RunAsync(Path.Combine(Path.GetDirectoryName(_root)!, "commands.ps1"), Tools + extraTools + "\n" + commands + AskForLock, lockName);
+        return await RecoveryCommands.RunAsync(Path.Combine(Path.GetDirectoryName(_root)!, "commands.ps1"), Tools + extraTools + "\n" + commands + AskForLock, lockName, goes);
     }
 
     private void AssertNothingWasChanged(string output)
@@ -347,5 +347,134 @@ public sealed class RecoveryCommandsUiTests : UiTest, IDisposable
         Assert.True(File.Exists(Path.Combine(_source, "install.wim")));
         Assert.True(File.Exists(_mount + ".tiny11"));
         Assert.True(File.Exists(_source + ".tiny11"));
+    }
+
+    // A place in or around the scratch folder, with the separators of this system.
+    private string At(string below) => Path.GetFullPath(Path.Combine(_root, below));
+
+    [Theory]
+    [InlineData("mount")]
+    [InlineData("mount/Program Files (x86)/Microsoft")]
+    [InlineData("MOUNT/Windows")]
+    [InlineData("source")]
+    [InlineData("source/sources")]
+    [InlineData("")]  // the scratch folder itself
+    public async Task TheShortLinkOfAKilledBuild_IsRemoved_WhenItLeadsToAWorkFolder_IntoOne_OrToTheFolderAroundThem(string leadsTo)
+    {
+        using var left = new LeftLinks();
+        var folder = left.Add(At(leadsTo));
+        var output = await RunCommandsAsync("function Get-WindowsImage { }", goes: folder);
+        Assert.Contains("Cleanup complete.", output);
+        Assert.DoesNotContain("whichabuildleft", string.Concat(output.Split()));
+        Assert.True(File.Exists(Path.Combine(_outside, "mine.txt")));
+    }
+
+    [Theory]
+    [InlineData("mount2")]
+    [InlineData("mount2/Windows")]
+    [InlineData("source.old/sources")]
+    [InlineData("Users")]
+    [InlineData("..")]
+    public async Task AShortLinkToAnotherFolder_BelongsToAnotherBuild_AndStays(string leadsTo)
+    {
+        using var left = new LeftLinks();
+        var folder = left.Add(At(leadsTo));
+        var output = await RunCommandsAsync("function Get-WindowsImage { }");
+        Assert.Contains("Cleanup complete.", output);
+        Assert.Equal(At(leadsTo), new DirectoryInfo(Path.Combine(folder, "l")).LinkTarget);
+    }
+
+    [Theory]
+    [InlineData("O:MED:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)")]                         // another owner
+    [InlineData("O:BAD:(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)")]                          // takes the rights of ProgramData too
+    [InlineData("O:BAD:P(A;OICI;FA;;;BA)(A;OICI;FA;;;SY)(A;OICI;0x1200a9;;;BU)")]  // one more group
+    public async Task AFolderWithAnotherOwnerOrOtherRights_IsNotOfABuild_AndStays(string sddl)
+    {
+        using var left = new LeftLinks();
+        var folder = left.Add(_mount, sddl);
+        var output = await RunCommandsAsync("function Get-WindowsImage { }");
+        Assert.Contains("Cleanup complete.", output);
+        Assert.Equal(_mount, new DirectoryInfo(Path.Combine(folder, "l")).LinkTarget);
+    }
+
+    [Fact]
+    public async Task AFolderWhoseRightsCannotBeRead_Stays()
+    {
+        using var left = new LeftLinks();
+        var folder = left.Add(_mount);
+        var output = await RunCommandsAsync($$"""
+            function Get-WindowsImage { }
+            function Get-ChildItem { param($LiteralPath, [switch]$Directory, [switch]$Force, $ErrorAction)
+                foreach ($item in Microsoft.PowerShell.Management\Get-ChildItem @PSBoundParameters) {
+                    if ($item.Name -eq '{{Path.GetFileName(folder)}}') { Say 'found'; $item | Add-Member -Force -MemberType ScriptMethod -Name GetAccessControl -Value { throw 'Access is denied.' } }
+                    $item } }
+            """);
+        Assert.Contains("call found", output);
+        Assert.Contains("Cleanup complete.", output);
+        Assert.Equal(_mount, new DirectoryInfo(Path.Combine(folder, "l")).LinkTarget);
+    }
+
+    [Fact]
+    public async Task AFolderWithAnotherKindOfName_Stays()
+    {
+        using var left = new LeftLinks();
+        var folders = new[] { LeftLinks.NewName() + "0", LeftLinks.NewName()[..^1], LeftLinks.NewName()[..^1] + "g" }.Select(name => left.Add(_mount, name: name)).ToArray();
+        var output = await RunCommandsAsync("function Get-WindowsImage { }");
+        Assert.Contains("Cleanup complete.", output);
+        Assert.All(folders, folder => Assert.Equal(_mount, new DirectoryInfo(Path.Combine(folder, "l")).LinkTarget));
+    }
+
+    [Fact]
+    public async Task ALinkInThePlaceOfTheFolder_Stays_AndSoDoesWhatItLeadsTo()
+    {
+        using var left = new LeftLinks();
+        var real = Path.Combine(_outside, "real");
+        left.AddLinkTo(real, _mount);
+        var output = await RunCommandsAsync("function Get-WindowsImage { }");
+        Assert.Contains("Cleanup complete.", output);
+        Assert.Equal(_mount, new DirectoryInfo(Path.Combine(real, "l")).LinkTarget);
+    }
+
+    [Fact]
+    public async Task AFolderWithSomethingElseInIt_Stays_WithAWarning_AndTheRestIsCleanedUp()
+    {
+        using var left = new LeftLinks();
+        var folder = left.Add(_mount);
+        File.WriteAllText(Path.Combine(folder, "keep.txt"), "data of the user");
+        var output = await RunCommandsAsync("function Get-WindowsImage { }");
+        Assert.Equal("data of the user", File.ReadAllText(Path.Combine(folder, "keep.txt")));
+        Assert.Contains($"{folder},whichabuildleft,couldnotberemoved.", string.Concat(output.Split()));
+        Assert.Contains("Cleanup complete.", output);
+        Assert.Equal(new[] { "Users" }, Directory.GetFileSystemEntries(_root).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public async Task AShortLinkThatCannotBeRemoved_GivesAWarning_AndTheRestIsCleanedUp()
+    {
+        using var left = new LeftLinks();
+        var folders = new[] { left.Add(_mount), left.Add(_mount) }.Order().ToArray();
+        // The first one refuses. It also says whether the marker files are still there at that time.
+        var output = await RunCommandsAsync($$"""
+            function Get-WindowsImage { }
+            function Get-Item { param($LiteralPath, [switch]$Force, $ErrorAction)
+                $item = Microsoft.PowerShell.Management\Get-Item @PSBoundParameters
+                if ($LiteralPath -like '*{{Path.GetFileName(folders[0])}}?l') { $item | Add-Member -Force -MemberType ScriptMethod -Name Delete -Value { Say "markers $(Test-Path -LiteralPath "$mount.tiny11") $(Test-Path -LiteralPath "$source.tiny11")"; throw 'Access is denied.' } }
+                $item }
+            """, goes: folders[1]);
+        Assert.Contains("call markers True True", output);
+        Assert.Contains($"{folders[0]},whichabuildleft,couldnotberemoved.", string.Concat(output.Split()));
+        Assert.Contains("Accessisdenied.", string.Concat(output.Split()));
+        Assert.Contains("Cleanup complete.", output);
+        Assert.Equal(new[] { "Users" }, Directory.GetFileSystemEntries(_root).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public async Task WhileTheImageMayStillBeMounted_TheShortLinkOfAKilledBuildStaysToo()
+    {
+        using var left = new LeftLinks();
+        left.Add(_mount);
+        var output = await RunCommandsAsync("function Get-WindowsImage { [pscustomobject]@{ Path = $mount } }");
+        Assert.Contains("Nothingwasdeleted", string.Concat(output.Split()));
+        Assert.DoesNotContain("Cleanup complete.", output);
     }
 }

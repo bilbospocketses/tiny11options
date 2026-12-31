@@ -28,8 +28,9 @@ internal static class RecoveryCommands
     /// The lock that the commands share with the builds.
     public const string BuildLock = @"Global\tiny11options-build";
 
-    /// Runs with a lock of its own, so that a build another test runs at the same time makes no difference.
-    public static async Task<string> RunAsync(string scriptPath, string script, string? lockName = null)
+    /// Runs with a lock of its own, so that a build another test runs at the same time makes no difference. `goes` are the
+    /// folders of LeftLinks that the commands have to remove.
+    public static async Task<string> RunAsync(string scriptPath, string script, string? lockName = null, params string[] goes)
     {
         script = script.Replace(BuildLock, lockName ?? NewLockName());
         var before = Links();
@@ -37,8 +38,8 @@ internal static class RecoveryCommands
         await File.WriteAllTextAsync(scriptPath, $"$env:ProgramData = '{ProgramData}'\n" + Adapt(script), new UTF8Encoding(true));
         var result = await GuardedScript.RunAsync(scriptPath);
         Assert.Equal("", result.Stderr.Trim());
-        // Whatever happened, no link may stay behind.
-        Assert.Equal(before, Links());
+        // Whatever happened, no link may stay behind, and none may go but these.
+        Assert.Equal(before.Except(goes), Links());
         return result.Stdout;
     }
 

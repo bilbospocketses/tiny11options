@@ -621,7 +621,11 @@ function renderIdleCtaCard() {
 //      letter from subst will not do: takeown refuses it. New-Item can read [ ] in a target as a wildcard, so the link
 //      counts only when it leads to the right folder. Without a link, the real path has to do. A whole image can be
 //      too deep even so; the scripts then delete it folder by folder, which is too much for a block to paste.
-//   4. The source folder goes only after the mount folder has gone. A marker goes only after its folder, or a later
+//   4. A build that was killed can leave a short link of its own under ProgramData. It goes as in Remove-Tiny11ShortLink
+//      (src/Tiny11.Hives.psm1): only from a folder with the name, owner and rights that a build gives it, first the link
+//      and then the folder, never recursively. The link has to lead to one of the two folders, into one, or to the folder
+//      around them; any other belongs to another build. What it leads to is mostly gone by now, so its text decides.
+//   5. The source folder goes only after the mount folder has gone. A marker goes only after its folder, or a later
 //      folder of the user's with that name would count as the build's.
 // takeown wants the letter for "yes" of the display language, which choice.exe shows in its prompt. *S-1-5-32-544 is the
 // Administrators group, whose name is translated too.
@@ -701,6 +705,20 @@ function buildCleanupCommands(mount, source) {
         '    } finally { if ($dir) { Get-ChildItem -LiteralPath $dir -Force | ForEach-Object { $_.Delete() }; [IO.Directory]::Delete($dir) } }',
         '}',
         'if (Test-Path -LiteralPath $mount) { Write-Warning "STOPPED: $mount is still in use. $source was kept, because DISM may need it. Restart the PC and paste this again."; return }',
+        '$around = foreach ($folder in $mount, $source) { & $plain (Split-Path -Parent $folder) }',
+        'foreach ($old in Get-ChildItem -LiteralPath $env:ProgramData -Directory -Force -ErrorAction SilentlyContinue) {',
+        '    try {',
+        '        if ($old.Name -notmatch "^t11-[0-9a-f]{8}$" -or ($old.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }',
+        '        $acl = $old.GetAccessControl([Security.AccessControl.AccessControlSections]"Owner, Access"); $sid = [Security.Principal.SecurityIdentifier]',
+        '        if (-not $acl.AreAccessRulesProtected -or $acl.GetOwner($sid).Value -ne "S-1-5-32-544") { continue }',
+        '        if ($acl.GetAccessRules($true, $true, $sid) | Where-Object { $_.IdentityReference.Value -notin "S-1-5-32-544", "S-1-5-18" }) { continue }',
+        '        $link = Get-Item -LiteralPath "$($old.FullName)\\l" -Force -ErrorAction SilentlyContinue',
+        '        if (-not ($link.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }',
+        '        $leads = & $plain (@($link.Target)[0] -replace "^\\\\(\\?\\?|\\\\\\?)\\\\", "")',
+        '        if ($leads -notin $around -and -not $leads.StartsWith($ours[0], "OrdinalIgnoreCase") -and -not $leads.StartsWith($ours[1], "OrdinalIgnoreCase")) { continue }',
+        '    } catch { continue }',
+        '    try { $link.Delete(); [IO.Directory]::Delete($old.FullName) } catch { Write-Warning "$($old.FullName), which a build left, could not be removed. $_" }',
+        '}',
         'if (Test-Path -LiteralPath "$mount.tiny11") { Remove-Item -LiteralPath "$mount.tiny11" -Force }',
         'if (Test-Path -LiteralPath $source) { Remove-Item -LiteralPath $source -Recurse -Force }',
         'if (Test-Path -LiteralPath $source) { Write-Warning "$source could not be deleted completely. Restart the PC and paste this again."; return }',
