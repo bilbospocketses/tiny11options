@@ -19,9 +19,22 @@ internal sealed class LeftLinks : IDisposable
     /// Let a system without Windows permissions and junctions put its own in their place. "O:ME" is the user of the test.
     public static Action<string, string> CreateFolder { get; set; } = (path, sddl) =>
     {
-        var rights = new DirectorySecurity();
-        rights.SetSecurityDescriptorSddlForm(sddl.Replace("O:ME", "O:" + WindowsIdentity.GetCurrent().User));
-        new DirectoryInfo(path).Create(rights);
+        var (folder, wanted) = (new DirectoryInfo(path), RightsFrom(sddl));
+        folder.Create(wanted);
+        if (wanted.AreAccessRulesProtected) return;
+        // Inheritance is turned on afterwards, so that the rights of the folder above really come in.
+        var rights = folder.GetAccessControl();
+        rights.SetAccessRuleProtection(isProtected: false, preserveInheritance: true);
+        folder.SetAccessControl(rights);
+    };
+
+    /// Reads the folder back from the disk and fails when it does not have the owner and the rights that a test asked for.
+    public static Action<string, string> CheckFolder { get; set; } = (path, sddl) =>
+    {
+        var (asked, onDisk) = (RightsFrom(sddl), new DirectoryInfo(path).GetAccessControl());
+        var wanted = Describe(asked, inherits: !asked.AreAccessRulesProtected);
+        var found = Describe(onDisk, inherits: onDisk.GetAccessRules(false, true, typeof(SecurityIdentifier)).Count > 0);
+        Assert.True(wanted == found, $"{path} is not the folder that the test asked for.\nWanted: {wanted}\nFound:  {found}");
     };
 
     public static Action<string, string> CreateJunction { get; set; } = (link, target) =>
@@ -35,6 +48,22 @@ internal sealed class LeftLinks : IDisposable
         mklink.WaitForExit();
         Assert.Equal(0, mklink.ExitCode);
     };
+
+    private static DirectorySecurity RightsFrom(string sddl)
+    {
+        var rights = new DirectorySecurity();
+        rights.SetSecurityDescriptorSddlForm(sddl.Replace("O:ME", "O:" + WindowsIdentity.GetCurrent().User));
+        return rights;
+    }
+
+    // In words, because Windows can write the same rights as different SDDL.
+    private static string Describe(DirectorySecurity rights, bool inherits)
+    {
+        var own = rights.GetAccessRules(true, false, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>()
+            .Select(r => $"{r.AccessControlType} {r.IdentityReference.Value} 0x{(int)r.FileSystemRights:x} [{r.InheritanceFlags}; {r.PropagationFlags}]");
+        return $"owner {rights.GetOwner(typeof(SecurityIdentifier))?.Value}; inheritance {(rights.AreAccessRulesProtected ? "off" : "on")}; "
+            + $"inherited entries: {(inherits ? "yes" : "no")}; own entries: {string.Join(", ", own.Order(StringComparer.Ordinal))}";
+    }
 
     private readonly List<string> _folders = new();
 
@@ -68,6 +97,7 @@ internal sealed class LeftLinks : IDisposable
     private static void Fill(string folder, string target, string sddl)
     {
         CreateFolder(folder, sddl);
+        CheckFolder(folder, sddl);
         Directory.CreateDirectory(target);
         CreateJunction(Path.Combine(folder, "l"), target);
         Assert.Equal(target, new DirectoryInfo(Path.Combine(folder, "l")).LinkTarget, ignoreCase: true);
