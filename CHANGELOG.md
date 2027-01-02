@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **The scheduled tasks you choose to remove are gone from the ISO, with the post-boot cleanup on or off.** Windows protects some of their registry entries in the image, also from administrators, so the build could only warn about them, and the tasks stayed until the cleanup removed them. The build now deletes these entries too, in Standard and in Core, and leaves other tasks alone. If an entry still stays, the build log names it. Windows can add tasks again after the installation, and only the cleanup removes those; the wizard and the README now say so.
+
 ## [1.0.34] - 2026-12-31
 
 ### Fixed
@@ -100,7 +106,7 @@ Builds are safer: tiny11options no longer deletes folders of your own, says so w
 - **The setting that stops the Teams chat app from being installed is where Windows Setup reads it.** It sat outside every section of `autounattend.xml`, so Setup ignored it.
 - **"Cross Device" is removed.** The catalog looked for `Microsoft.Windows.CrossDevice`; the package is `MicrosoftWindows.CrossDevice`, so the item did nothing, in the build and after it.
 - **Removing Windows Terminal no longer also removes Windows Terminal Preview.** The build, and the cleanup task in the installed Windows, took every app whose name begins the same. Both now remove an app only when its whole name matches.
-- **Removed scheduled tasks are also unregistered in the image, if it has them.** Only their XML files were deleted, but Task Scheduler reads its tasks from the registry. A current Windows 11 image does not have the five telemetry tasks yet; Windows adds them later, and the post-boot cleanup task removes them.
+- **Removed scheduled tasks are also unregistered in the image, if it has them.** Only their XML files were deleted, but Task Scheduler reads its tasks from the registry. A current Windows 11 image does have telemetry tasks, but Windows refuses to delete some of them; the post-boot cleanup task removes those.
 - **Paths of more than 260 characters no longer stop a build.** Windows limits most programs to that length, and a Windows image has deep folders: with the default scratch folder and a user name of 20 characters, the longest path in `WinSxS` has 303. The build now reaches such a folder through a short, temporary folder link in `C:\ProgramData\t11-...` that only administrators can change, and checks where the link leads before it uses it. A link that a killed build left behind is removed by the cleanup and by the next build.
 - **Builds also work when the app is started from PowerShell 7.** Windows PowerShell, which runs the builds, the checks and the cleanup, inherited the module folders of PowerShell 7 and could not load what it found there. It now always uses its own modules.
 - **An unreadable file on the source ends the build.** robocopy's default is a million retries, 30 seconds apart, so the app stayed on "Copying ISO contents" for good. It now tries twice more, and the error shows what robocopy said.

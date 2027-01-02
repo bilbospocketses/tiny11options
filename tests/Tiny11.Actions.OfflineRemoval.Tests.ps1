@@ -1,4 +1,5 @@
 Import-Module "$PSScriptRoot/Tiny11.TestHelpers.psm1" -Force
+Import-Tiny11Module -Name 'Tiny11.Core'
 Import-Tiny11Module -Name 'Tiny11.Actions'
 
 Describe 'Invoke-Takeown / Invoke-Icacls' {
@@ -118,6 +119,13 @@ Describe 'Invoke-ScheduledTaskAction clears the offline task registration' {
             }
             [pscustomobject]@{ ExitCode = $code; Output = $out }
         }
+        # What the delete with the restore right does: fail, work, or only say that it worked.
+        $script:locked = 'fails'
+        Mock -CommandName 'Invoke-LockedKeyDelete' -ModuleName 'Tiny11.Actions.ScheduledTask' -MockWith {
+            $key = 'HKLM\' + ($Names -join '\')
+            if ($script:locked -eq 'fails') { throw 'Access is denied' }
+            if ($script:locked -eq 'works') { foreach ($k in @($script:keys | Where-Object { $_ -eq $key -or $_.StartsWith("$key\") })) { $null = $script:keys.Remove($k) } }
+        }
     }
     It 'removes a folder with every task in it, and leaves other tasks alone' {
         Invoke-ScheduledTaskAction -Action @{ type='scheduled-task'; op='remove'; path='Microsoft/Windows/CEIP'; recurse=$true } -ScratchDir $script:tmp
@@ -135,6 +143,66 @@ Describe 'Invoke-ScheduledTaskAction clears the offline task registration' {
         Invoke-ScheduledTaskAction -Action @{ type='scheduled-task'; op='remove'; path='Microsoft/Windows/WER/Queue'; recurse=$false } -ScratchDir $script:tmp -WarningVariable w -WarningAction SilentlyContinue
         "$w" | Should -Match 'still registered'
     }
+    It 'removes what Windows refuses to delete, without a warning, and leaves the folder above and other tasks' {
+        $script:refuse = '*'
+        $script:locked = 'works'
+        Invoke-ScheduledTaskAction -Action @{ type='scheduled-task'; op='remove'; path='Microsoft/Windows/WER/Queue'; recurse=$false } -ScratchDir $script:tmp -WarningVariable w -WarningAction SilentlyContinue
+        $w | Should -BeNullOrEmpty
+        @($script:keys | Where-Object { $_ -match 'WER\\Queue|3333' }) | Should -BeNullOrEmpty
+        $script:keys.Count | Should -Be 7
+        $script:keys | Should -Contain "$script:cache\Tree\Microsoft\Windows\WER"
+        $script:keys | Should -Contain "$script:cache\Tasks\{11111111-1111-1111-1111-111111111111}"
+    }
+    It 'takes the restore right only for a key that the plain delete left' {
+        $script:refuse = '*\Tasks\*'
+        $script:locked = 'works'
+        Invoke-ScheduledTaskAction -Action @{ type='scheduled-task'; op='remove'; path='Microsoft/Windows/CEIP'; recurse=$true } -ScratchDir $script:tmp
+        @($script:keys | Where-Object { $_ -match 'CEIP|1111|2222' }) | Should -BeNullOrEmpty
+        Should -Invoke -CommandName 'Invoke-LockedKeyDelete' -ModuleName 'Tiny11.Actions.ScheduledTask' -Times 2 -Exactly
+        Should -Invoke -CommandName 'Invoke-LockedKeyDelete' -ModuleName 'Tiny11.Actions.ScheduledTask' -Times 2 -Exactly -ParameterFilter { $Names[-2] -eq 'Tasks' }
+    }
+    It 'warns once, with the task and the key, about a key that stays, and goes on (the delete <Locked>)' -ForEach @(@{ Locked = 'fails'; Reason = 'Access is denied' }, @{ Locked = 'says it worked'; Reason = '' }) {
+        $script:refuse = '*\Tasks\*'
+        $script:locked = $Locked
+        Invoke-ScheduledTaskAction -Action @{ type='scheduled-task'; op='remove'; path='Microsoft/Windows/WER/Queue'; recurse=$false } -ScratchDir $script:tmp -WarningVariable w -WarningAction SilentlyContinue
+        @($w).Count | Should -Be 1
+        "$w" | Should -BeLike "*'Microsoft\Windows\WER\Queue' is still registered*$script:cache\Tasks\{33333333-3333-3333-3333-333333333333}*$Reason*"
+        $script:keys | Should -Not -Contain "$script:cache\Tree\Microsoft\Windows\WER\Queue"     # the key after it
+    }
+    It 'removes the whole list of a Core build the same way' {
+        $script:refuse = '*'
+        $script:locked = 'works'
+        $targets = @(Get-Tiny11CoreScheduledTaskTargets)
+        $targets.Count | Should -BeGreaterThan 0
+        $number = 0
+        foreach ($t in $targets) {
+            $number++
+            $id = '{{44444444-4444-4444-4444-{0:d12}}}' -f $number
+            $task = "$script:cache\Tree\$($t.RelPath)$(if ($t.Recurse) { '\A task' })"
+            $script:ids[$task] = $id
+            $script:keys.Add($task)
+            $script:keys.Add("$script:cache\Tasks\$id")
+            $script:keys.Add("$script:cache\Plain\$id")
+        }
+        foreach ($t in $targets) { Remove-Tiny11OfflineTaskRegistration -RelPath $t.RelPath -WarningVariable +w -WarningAction SilentlyContinue }
+        $w | Should -BeNullOrEmpty
+        @($script:keys | Where-Object { $_ -match '4444' }) | Should -BeNullOrEmpty
+        foreach ($t in $targets) { @($script:keys | Where-Object { $_.StartsWith("$script:cache\Tree\$($t.RelPath)") }) | Should -BeNullOrEmpty }
+        $script:keys.Count | Should -Be 9     # the tasks of the other rows
+    }
+    It 'refuses the key <Key> before it takes a right' -ForEach @(
+        @{ Key = 'HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{33333333-3333-3333-3333-333333333333}' }
+        @{ Key = 'HKLM\zSYSTEM\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{33333333-3333-3333-3333-333333333333}' }
+        @{ Key = 'HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache' }
+        @{ Key = 'HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree' }
+        @{ Key = 'HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tree\' }
+        @{ Key = 'HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Other\Queue' }
+        @{ Key = 'HKLM\zSOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCacheOther\Tree\Queue' }
+    ) {
+        $script:locked = 'works'
+        { & (Get-Module Tiny11.Actions.ScheduledTask) { param($Key) Remove-LockedTaskKey -Key $Key } $Key } | Should -Throw '*nothing was done*'
+        Should -Invoke -CommandName 'Invoke-LockedKeyDelete' -ModuleName 'Tiny11.Actions.ScheduledTask' -Times 0 -Exactly
+    }
     It 'does nothing, silently, for a task the image does not have' {
         $before = $script:keys.Count
         Invoke-ScheduledTaskAction -Action @{ type='scheduled-task'; op='remove'; path='Microsoft/Windows/Ghost'; recurse=$true } -ScratchDir $script:tmp -WarningVariable w -WarningAction SilentlyContinue
@@ -147,6 +215,131 @@ Describe 'Invoke-ScheduledTaskAction clears the offline task registration' {
         New-Item -ItemType File -Path $xml -Force | Out-Null
         Invoke-ScheduledTaskAction -Action @{ type='scheduled-task'; op='remove'; path='Microsoft/T1'; recurse=$false } -ScratchDir $scratch
         Test-Path -LiteralPath $xml | Should -BeFalse
+    }
+}
+
+Describe 'Deleting a key that Windows protects' {
+    # The code that calls Windows, with a small registry in memory in the place of Windows. Every
+    # key in it refuses an open without the backup and restore rights, or without the two options.
+    BeforeAll {
+        $code = & (Get-Module Tiny11.Actions.ScheduledTask) { $script:LockedKeyCode }
+        $standIn = @'
+namespace Tiny11Test
+{
+    public static class Native
+    {
+        public static List<string> Keys = new List<string>();
+        public static List<string> Links = new List<string>();
+        public static List<string> Rights = new List<string>();
+        public static List<string> Asked = new List<string>();
+        public static Dictionary<long, string> Open = new Dictionary<long, string>();
+        public static string Refuse, Lacking;
+        static long last = 100;
+        static int error;
+        static readonly string[] Names = { "SeBackupPrivilege", "SeRestorePrivilege" };
+
+        static string At(IntPtr key) { return key.ToInt64() == unchecked((int)0x80000002) ? "" : Open[key.ToInt64()] + "\\"; }
+        static IntPtr Add(string what) { Open[++last] = what; return new IntPtr(last); }
+        public static IntPtr GetCurrentProcess() { return new IntPtr(-1); }
+        public static bool OpenProcessToken(IntPtr process, int access, out IntPtr token) { token = Add("token"); return true; }
+        public static bool LookupPrivilegeValue(string system, string name, out long id) { id = Array.IndexOf(Names, name); return id >= 0; }
+        public static bool AdjustTokenPrivileges(IntPtr token, bool none, ref Privilege wanted, int size, out Privilege before, out int needed)
+        {
+            string name = Names[wanted.Id];
+            needed = 16;
+            before = new Privilege();
+            error = name == Lacking ? 1300 : 0;     // Windows says true here too
+            if (error != 0) return true;
+            bool on = Rights.Contains(name), turnOn = (wanted.Attributes & 2) != 0;
+            if (on == turnOn) return true;
+            before.Count = 1; before.Id = wanted.Id; before.Attributes = on ? 2 : 0;
+            if (turnOn) Rights.Add(name); else Rights.Remove(name);
+            return true;
+        }
+        public static int LastError() { return error; }
+        public static bool CloseHandle(IntPtr handle) { return Open.Remove(handle.ToInt64()); }
+        public static int RegCloseKey(IntPtr key) { return Open.Remove(key.ToInt64()) ? 0 : 6; }
+        public static int RegOpenKeyEx(IntPtr parent, string name, int options, int access, out IntPtr key)
+        {
+            key = IntPtr.Zero;
+            string path = At(parent) + name;
+            Asked.Add(path);
+            if (Rights.Count != 2 || options != 12 || path == Refuse) return 5;
+            if (!Keys.Contains(path)) return 2;
+            key = Add(path);
+            return 0;
+        }
+        public static int RegQueryValueEx(IntPtr key, string name, IntPtr reserved, out int type, IntPtr data, IntPtr size)
+        {
+            type = 6;
+            return name == "SymbolicLinkValue" && Links.Contains(Open[key.ToInt64()]) ? 0 : 2;
+        }
+        public static int RegEnumKeyEx(IntPtr key, int index, StringBuilder name, ref int length, IntPtr reserved, IntPtr type, IntPtr typeLength, IntPtr written)
+        {
+            foreach (string k in Keys)
+            {
+                if (!k.StartsWith(At(key)) || k.Substring(At(key).Length).Contains("\\") || index-- > 0) continue;
+                name.Append(k.Substring(At(key).Length));
+                return 0;
+            }
+            return 259;
+        }
+        public static int NtDeleteKey(IntPtr key)
+        {
+            foreach (string k in Keys) if (k.StartsWith(At(key))) return 5;     // has keys below it
+            Keys.Remove(Open[key.ToInt64()]);
+            return 0;
+        }
+        public static int RtlNtStatusToDosError(int status) { return status; }
+    }
+}
+'@
+        $code = $code.Replace('namespace Tiny11', 'namespace Tiny11Test').Replace('using System;', "using System;`nusing System.Collections.Generic;")
+        Add-Type -TypeDefinition ($code + $standIn) -ErrorAction Stop
+    }
+    BeforeEach {
+        $script:native = [Tiny11Test.Native]
+        $native::Keys.Clear(); $native::Links.Clear(); $native::Rights.Clear(); $native::Asked.Clear(); $native::Open.Clear()
+        $native::Refuse = $null; $native::Lacking = $null
+        foreach ($k in 'z', 'z\Tree', 'z\Tree\CEIP', 'z\Tree\CEIP\One', 'z\Tree\CEIP\Two', 'z\Tree\CEIP\Two\Deep', 'z\Tree\CEIP2', 'z\Tree\WER', 'z\Tree\WER\Queue') { $native::Keys.Add($k) }
+    }
+    AfterEach {
+        $native::Open.Count | Should -Be 0 -Because 'an open handle would keep the hive loaded'
+        $native::Rights | Should -BeNullOrEmpty -Because 'the rights are switched off again'
+    }
+    It 'deletes the key with everything below it, and nothing else' {
+        [Tiny11Test.LockedKey]::Delete(@('z', 'Tree', 'CEIP'))
+        $native::Keys | Should -Be @('z', 'z\Tree', 'z\Tree\CEIP2', 'z\Tree\WER', 'z\Tree\WER\Queue')
+    }
+    It 'does nothing for a key that is not there' {
+        [Tiny11Test.LockedKey]::Delete(@('z', 'Tree', 'Ghost', 'One'))
+        $native::Keys.Count | Should -Be 9
+    }
+    It 'stops at a registry link on the way, and opens nothing behind it' {
+        $native::Links.Add('z\Tree')
+        { [Tiny11Test.LockedKey]::Delete(@('z', 'Tree', 'CEIP')) } | Should -Throw '*link*'
+        $native::Keys.Count | Should -Be 9
+        $native::Asked | Should -Be @('z', 'z\Tree')
+    }
+    It 'stops with an error, and closes everything, when a key below cannot be opened' {
+        $native::Refuse = 'z\Tree\CEIP\Two\Deep'
+        { [Tiny11Test.LockedKey]::Delete(@('z', 'Tree', 'CEIP')) } | Should -Throw
+        $native::Keys | Should -Contain 'z\Tree\CEIP\Two\Deep'
+    }
+    It 'touches no key when the build does not have the right <_>' -ForEach 'SeBackupPrivilege', 'SeRestorePrivilege' {
+        $native::Lacking = $_
+        { [Tiny11Test.LockedKey]::Delete(@('z', 'Tree', 'CEIP')) } | Should -Throw
+        $native::Asked | Should -BeNullOrEmpty
+    }
+    It 'leaves a right on that was on before' {
+        $native::Rights.Add('SeBackupPrivilege')
+        [Tiny11Test.LockedKey]::Delete(@('z', 'Tree', 'CEIP'))
+        $native::Rights | Should -Be @('SeBackupPrivilege')
+        $native::Rights.Clear()     # for the check after each row
+    }
+    It 'is written in the C# of Windows PowerShell 5.1' {
+        $code, $windows = & (Get-Module Tiny11.Actions.ScheduledTask) { $script:LockedKeyCode; $script:LockedKeyWindows }
+        { Add-Type -TypeDefinition (($code + $windows).Replace('namespace Tiny11', 'namespace Tiny11As5')) -CompilerOptions '/langversion:5' -ErrorAction Stop } | Should -Not -Throw
     }
 }
 

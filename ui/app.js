@@ -1453,6 +1453,7 @@ function renderSourceStep() {
         ),
         el('p', { class: 'hint' },
             'Re-removes apps and re-applies tweaks if Windows Update brings them back. ' +
+            'Windows can also add removed scheduled tasks again after the installation, and only this cleanup removes those. ' +
             'Adds a scheduled task that runs 10 minutes after boot, 1 minute after every sign-in, ' +
             'daily at 03:00, and when Windows Update has installed an update. Tailored to your catalog selections; idempotent.'
         ),
