@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The scheduled tasks you choose to remove are gone from the ISO, with the post-boot cleanup on or off.** In a current Windows 11 image, Windows refuses to let `reg.exe` delete the registry entries of these tasks, so the build could only warn about them, and the tasks stayed until the cleanup removed them. The build now deletes the entries in another way, in Standard and in Core, and leaves other tasks alone. If an entry still stays, the build log names it. Windows can add tasks again after the installation, and only the cleanup removes those; the wizard and the README now say so.
+- **The scheduled tasks you choose to remove are gone from the ISO, with the post-boot cleanup on or off.** In a current Windows 11 image, Windows refuses to let `reg.exe` delete the registry entries of these tasks, so the build could only warn about them, and the tasks stayed until the cleanup removed them. The build now deletes the entries in another way, in Standard and in Core, and leaves other tasks alone. If an entry still stays, the build log names it. Windows can add telemetry tasks again after the installation, and only the cleanup removes those; the wizard and the README now say so.
 
 ## [1.0.34] - 2026-12-31
 
