@@ -4,119 +4,67 @@ Import-Module "$PSScriptRoot/Tiny11.Actions.Filesystem.psm1" -DisableNameCheckin
 
 $script:TaskCache = "$(Get-Tiny11HiveMountKey -Hive 'SOFTWARE')\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache"
 
-# ---------- Keys that Windows does not let an administrator delete ----------
-# Some task keys in an image have another owner and give administrators no right to delete them.
-# An administrator has the backup and the restore right, and a key that is opened with
-# REG_OPTION_BACKUP_RESTORE under both may be read and deleted whoever owns it. So no owner and no
-# permission in the image is changed. reg.exe has no such option, so this is the one place where
-# the build itself opens keys of an offline hive. These are plain Windows handles, closed on every
-# path before the call returns, and not the .NET registry classes, which keep theirs open for an
-# unknown time (see Invoke-Tiny11RegExe).
+# ---------- Keys that reg.exe cannot delete ----------
+# In a current image (Windows 11, build 26300, x64), administrators own the keys of the tasks and may
+# read and delete them, but not write to them. Windows refuses "reg.exe delete" for them all the same.
+# It does not refuse an open that asks for no more than to read and to delete, so that is what this
+# does. No extra right is switched on, and no owner and no permission in the image is changed. reg.exe
+# has no switch for it, so this is the one place where the build itself opens keys of an offline hive.
+# These are plain Windows handles, closed on every path before the call returns, and not the .NET
+# registry classes, which keep theirs open for an unknown time (see Invoke-Tiny11RegExe).
 #
 # In two parts, so that a test can put a registry of its own in the place of Windows. Windows
 # PowerShell 5.1 compiles it, so it is C# 5.
 $script:LockedKeyCode = @'
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Tiny11
 {
-    [StructLayout(LayoutKind.Sequential, Pack = 4)]
-    public struct Privilege     // TOKEN_PRIVILEGES with one entry
-    {
-        public int Count;
-        public long Id;
-        public int Attributes;
-    }
-
     public static class LockedKey
     {
         // Deletes a key and everything below it. The names lead to it from HKEY_LOCAL_MACHINE.
-        public static void Delete(string[] names)
-        {
-            IntPtr token;
-            // TOKEN_ADJUST_PRIVILEGES, TOKEN_QUERY
-            if (!Native.OpenProcessToken(Native.GetCurrentProcess(), 0x28, out token)) throw new Win32Exception(Native.LastError());
-            Privilege backup = new Privilege(), restore = new Privilege();
-            try
-            {
-                backup = SwitchOn(token, "SeBackupPrivilege");
-                restore = SwitchOn(token, "SeRestorePrivilege");
-                DeleteAt(new IntPtr(unchecked((int)0x80000002)), names, 0);
-            }
-            finally
-            {
-                SwitchBack(token, restore);
-                SwitchBack(token, backup);
-                Native.CloseHandle(token);
-            }
-        }
+        public static void Delete(string[] names) { DeleteAt(new IntPtr(unchecked((int)0x80000002)), names, 0); }
 
-        // Returns what it was before. Count is 0 when it was on already.
-        static Privilege SwitchOn(IntPtr token, string name)
-        {
-            Privilege wanted = new Privilege(), before;
-            int needed;
-            if (!Native.LookupPrivilegeValue(null, name, out wanted.Id)) throw new Win32Exception(Native.LastError());
-            wanted.Count = 1;
-            wanted.Attributes = 2;     // SE_PRIVILEGE_ENABLED
-            bool done = Native.AdjustTokenPrivileges(token, false, ref wanted, 16, out before, out needed);
-            int error = Native.LastError();
-            if (!done || error == 1300) throw new Win32Exception(error);     // ERROR_NOT_ALL_ASSIGNED: this process does not have it
-            return before;
-        }
-
-        static void SwitchBack(IntPtr token, Privilege before)
-        {
-            Privilege ignored;
-            int needed;
-            if (before.Count == 1) Native.AdjustTokenPrivileges(token, false, ref before, 16, out ignored, out needed);
-        }
-
-        // One name at a time, because Windows follows a registry link in the middle of a path.
+        // One name at a time, because Windows follows a registry link in the middle of a path. A link ends it, wherever it is.
         static void DeleteAt(IntPtr parent, string[] names, int index)
         {
+            bool last = index == names.Length - 1;
             IntPtr key;
-            int error = Open(parent, names[index], out key);
+            // REG_OPTION_OPEN_LINK (8) opens a link itself and not what it leads to. KEY_READ, and for the key to be deleted also DELETE.
+            int error = Native.RegOpenKeyEx(parent, names[index], 8, last ? 0x30019 : 0x20019, out key);
             if (error == 2) return;     // ERROR_FILE_NOT_FOUND
             if (error != 0) throw new Win32Exception(error);
             try
             {
-                if (index == names.Length - 1) { DeleteTree(key); return; }
                 int type;
                 error = Native.RegQueryValueEx(key, "SymbolicLinkValue", IntPtr.Zero, out type, IntPtr.Zero, IntPtr.Zero);
                 if (error == 0 && type == 6) throw new InvalidOperationException("'" + names[index] + "' is a registry link, and it can lead out of the image.");     // REG_LINK
                 if (error != 0 && error != 2) throw new Win32Exception(error);
-                DeleteAt(key, names, index + 1);
+                if (!last) { DeleteAt(key, names, index + 1); return; }
+                foreach (string below in Below(key)) DeleteAt(key, new string[] { below }, 0);
             }
             finally { Native.RegCloseKey(key); }
+            error = Native.RegDeleteKeyEx(parent, names[index], 0x0100, 0);     // KEY_WOW64_64KEY
+            if (error != 0) throw new Win32Exception(error);
         }
 
-        // A link here or below is deleted itself. It has no keys of its own, and Open does not follow it.
-        static void DeleteTree(IntPtr key)
+        static List<string> Below(IntPtr key)
         {
+            List<string> names = new List<string>();
             while (true)
             {
                 StringBuilder name = new StringBuilder(256);
                 int length = name.Capacity;
-                int error = Native.RegEnumKeyEx(key, 0, name, ref length, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-                if (error == 259) break;     // ERROR_NO_MORE_ITEMS
+                int error = Native.RegEnumKeyEx(key, names.Count, name, ref length, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                if (error == 259) return names;     // ERROR_NO_MORE_ITEMS
                 if (error != 0) throw new Win32Exception(error);
-                IntPtr child;
-                error = Open(key, name.ToString(), out child);
-                if (error != 0) throw new Win32Exception(error);
-                try { DeleteTree(child); }
-                finally { Native.RegCloseKey(child); }
+                names.Add(name.ToString());
             }
-            // By the open key. RegDeleteKeyEx takes a name and asks for permission again.
-            int status = Native.NtDeleteKey(key);
-            if (status != 0) throw new Win32Exception(Native.RtlNtStatusToDosError(status));
         }
-
-        // REG_OPTION_BACKUP_RESTORE (4), REG_OPTION_OPEN_LINK (8); KEY_READ and DELETE
-        static int Open(IntPtr parent, string name, out IntPtr key) { return Native.RegOpenKeyEx(parent, name, 12, 0x30019, out key); }
     }
 }
 
@@ -126,27 +74,6 @@ namespace Tiny11
 {
     static class Native
     {
-        public static int LastError() { return Marshal.GetLastWin32Error(); }
-
-        [DllImport("kernel32.dll", ExactSpelling = true)]
-        public static extern IntPtr GetCurrentProcess();
-
-        [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool CloseHandle(IntPtr handle);
-
-        [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
-
-        [DllImport("advapi32.dll", EntryPoint = "LookupPrivilegeValueW", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool LookupPrivilegeValue(string system, string name, out long id);
-
-        [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        public static extern bool AdjustTokenPrivileges(IntPtr token, [MarshalAs(UnmanagedType.Bool)] bool none, ref Privilege wanted, int size, out Privilege before, out int needed);
-
         [DllImport("advapi32.dll", EntryPoint = "RegOpenKeyExW", CharSet = CharSet.Unicode, ExactSpelling = true)]
         public static extern int RegOpenKeyEx(IntPtr parent, string name, int options, int access, out IntPtr key);
 
@@ -159,11 +86,8 @@ namespace Tiny11
         [DllImport("advapi32.dll", EntryPoint = "RegEnumKeyExW", CharSet = CharSet.Unicode, ExactSpelling = true)]
         public static extern int RegEnumKeyEx(IntPtr key, int index, StringBuilder name, ref int length, IntPtr reserved, IntPtr type, IntPtr typeLength, IntPtr written);
 
-        [DllImport("ntdll.dll", ExactSpelling = true)]
-        public static extern int NtDeleteKey(IntPtr key);
-
-        [DllImport("ntdll.dll", ExactSpelling = true)]
-        public static extern int RtlNtStatusToDosError(int status);
+        [DllImport("advapi32.dll", EntryPoint = "RegDeleteKeyExW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        public static extern int RegDeleteKeyEx(IntPtr parent, string name, int view, int reserved);
     }
 }
 '@

@@ -48,7 +48,7 @@ Cmd 'Test-Path msedge.exe' { Test-Path 'C:\Program Files (x86)\Microsoft\Edge\Ap
 Section 'Test 4: no Post-Boot Cleanup task on a -NoPostBootCleanup build' 'Expected: PASS'
 Assert-NoTask '\tiny11options\' 'Post-Boot Cleanup'
 
-Section 'Test 5: telemetry tasks on a build without the cleanup task' 'For the record, no pass or fail: a current Windows image does not hold these tasks yet, Windows adds them after installation, and only the cleanup task would unregister them'
+Section 'Test 5: telemetry tasks on a build without the cleanup task' 'For the record, no pass or fail: the build removes these tasks from the image, but Windows can add them again after installation, and only the cleanup task would unregister them'
 Cmd 'CEIP and QueueReporting tasks' { Get-ScheduledTask -TaskPath '\Microsoft\Windows\Customer Experience Improvement Program\', '\Microsoft\Windows\Windows Error Reporting\' -ErrorAction SilentlyContinue | Format-Table -AutoSize TaskPath, TaskName, State }
 
 Write-Host ''
